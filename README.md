@@ -1,0 +1,233 @@
+<p align="center">
+  <img src="docs/images/icon.png" alt="im 小明 icon" width="88" />
+</p>
+
+<h1 align="center">im 小明</h1>
+
+<p align="center">
+  <strong>A human-friendly AI workbench built on a Dialogue-Hub &amp; Multi-Spoke architecture</strong><br />
+  Single-binary Go server · Vue 3 Liquid Glass SPA · Native macOS &amp; Android clients · Multi-agent ACP orchestration
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue.svg" alt="License: PolyForm Noncommercial 1.0.0" /></a>
+  <img src="https://img.shields.io/badge/Go-1.25+-00ADD8.svg" alt="Go 1.25+" />
+  <img src="https://img.shields.io/badge/Vue-3.5-4FC08D.svg" alt="Vue 3.5" />
+  <img src="https://img.shields.io/badge/Protocol-ACP-6366F1.svg" alt="Agent Client Protocol" />
+</p>
+
+<p align="center">
+  <img src="docs/images/hero-cover.jpg" alt="im 小明 hero cover" width="100%" />
+</p>
+
+---
+
+## Overview
+
+**im 小明** turns local and CLI AI coding agents into a calm, collaborative, cross-device studio. Instead of trapping you in raw terminal logs or disconnected chat tabs, it keeps **dialogue as the primary hub** and opens three natural spokes only when needed:
+
+- **Dialogue Hub & Multi-Agent Collaboration** — Connect real ACP-compatible agents (`Antigravity`, `OpenAI Codex`, `Kimi Code`, `Claude Code`, `Pi Agent`, `OpenCode`, and custom ACP backends). Mention `@agent` in the same thread to hand off or collaborate across models, queue messages idempotently, and approve tool calls or answer interactive questions inline.
+- **Interactive Whiteboard** — Highlight any confusing concept or ask directly to launch progressive *"draw-while-teaching"* SVG explanations (`steps` / `draw`), self-contained sandboxed interactive simulations (`interactive`), and closed-book **Feynman retell** evaluation.
+- **Instant-Edit Canvas & Visual Pointing** — Open Markdown, code, DOCX (with tracked redline co-editing), PDF, spreadsheets, live HTML previews, Git diffs, media, or sandboxed PTY terminals beside the conversation. Point directly at rendered DOM elements or highlight passages to instruct agents with proofread annotations and accept changes via in-place red/green diffs.
+- **Scratchpad** — Capture non-linear notes in a journal-backed inbox and pull them straight back into any conversation.
+- **Event-Sourced Kernel, Sandboxing & Privacy Guard** — Per-tenant append-only SQLite WAL journal (`lastSeq` catch-up & gzip snapshots), automatic Git workspace snapshots (`refs/im-xiaoming/snapshots`), Linux `bwrap` namespace isolation, in-app coding-agent authentication & relay management, and optional reversible PII/secret masking (**Privacy Guard** / **PrivacyFS** / `privacy-mcp`).
+
+---
+
+## Visual Tour
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/dialogue-day.jpg" alt="Multi-agent dialogue in day mode" width="100%" />
+      <p align="center"><sub><b>Dialogue Hub (Day)</b> — Multi-agent <code>@mention</code> collaboration in Titanium Glacier Liquid Glass</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/whiteboard.jpg" alt="Interactive whiteboard step-by-step teaching" width="100%" />
+      <p align="center"><sub><b>Interactive Whiteboard</b> — Step-by-step progressive SVG explanations &amp; Feynman retell</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/canvas-pointing.jpg" alt="Live canvas and visual DOM pointing" width="100%" />
+      <p align="center"><sub><b>Live Canvas &amp; Pointing (Night)</b> — Click any rendered element to give surgical instructions</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/canvas-diff.jpg" alt="In-place red and green diff acceptance" width="100%" />
+      <p align="center"><sub><b>Instant-Edit Diff</b> — In-place red/green diff review with one-click acceptance</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>More screenshots (Night Ambient Attention Queue &amp; Split Workspace)</summary>
+<br />
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/dialogue-night.jpg" alt="Night ambient starry sky and attention queue" width="100%" />
+      <p align="center"><sub><b>Night Mode &amp; Attention Queue</b> — Background agent runs &amp; pending acceptances at a glance</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/workspace-dark.jpg" alt="Dark mode split dialogue and live web preview" width="100%" />
+      <p align="center"><sub><b>Split Workspace</b> — Dialogue and interactive web preview side-by-side</sub></p>
+    </td>
+  </tr>
+</table>
+</details>
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Go** `1.25+` (matching [`go.mod`](go.mod))
+- **Node.js** `20+` and **npm**
+- **Git** (for automatic workspace snapshots)
+- *(Optional, Linux)* **`bwrap`** (`bubblewrap`) for OS-level namespace sandboxing
+- *(Optional)* One or more ACP-compatible agent CLIs installed on the host (auto-discovered on startup, or configured in **Settings → ACP Agents**).
+
+### Build & Run
+
+```bash
+git clone https://github.com/OnRightPath/im-xiaoming.git
+cd im-xiaoming
+
+# 1. Install frontend dependencies
+(cd web && npm ci)
+
+# 2. Typecheck, test, build frontend, embed SPA, vet & test Go, build single binaries
+./scripts/build.sh
+
+# 3. Start the server (defaults to http://127.0.0.1:20204)
+./bin/im-xiaoming
+```
+
+On first boot, if `IM_XIAOMING_ADMIN_PASS` is not set, a cryptographically random password for the bootstrap admin (`admin` by default) is generated and printed once in the startup log.
+
+To run with custom host/port or data directory:
+
+```bash
+IM_XIAOMING_ADMIN_USER=admin \
+IM_XIAOMING_ADMIN_PASS="change-this-password" \
+./bin/im-xiaoming --host 127.0.0.1 --port 20204 --data-dir ~/.im-xiaoming
+```
+
+---
+
+## Configuration
+
+Key environment variables (all optional; CLI flags `--host`, `--port`, `--data-dir`, `--web-dist`, `--studio-agent` override defaults):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `IM_XIAOMING_HOST` | `127.0.0.1` | Bind host address |
+| `IM_XIAOMING_PORT` | `20204` | HTTP/WebSocket listen port |
+| `IM_XIAOMING_DATA_DIR` | `~/.im-xiaoming` | Control DB, tenant journals, snapshots, and state |
+| `IM_XIAOMING_WORKSPACES` | `<DATA_DIR>/workspaces` | Default workspace root for tenants |
+| `IM_XIAOMING_ADMIN_USER` | `admin` | Bootstrap admin username |
+| `IM_XIAOMING_ADMIN_PASS` | *(random once)* | Bootstrap admin password |
+| `IM_XIAOMING_COOKIE_SECURE` | `false` | Set `true` behind HTTPS reverse proxy |
+| `IM_XIAOMING_ALLOWED_ORIGINS` | *(same-origin)* | Comma-separated extra WebSocket/CORS origins |
+| `IM_XIAOMING_SANDBOX` | `auto` | Linux `bwrap` sandbox mode: `auto` \| `strict` \| `disabled` |
+| `IM_XIAOMING_NON_ADMIN_AUTH_POLICY` | `isolated` | Non-admin agent credential policy: `isolated` \| `shared-ro` |
+| `IM_XIAOMING_PRIVACY_ENABLED` | `true` | Enable reversible PII & secret masking in Privacy Guard |
+| `IM_XIAOMING_PRIVACY_URL` | `http://127.0.0.1:20205` | Optional local [PasteGuard](https://github.com/sgasser/pasteguard) NER endpoint |
+| `IM_XIAOMING_PRIVACY_FAIL_CLOSED` | `false` | Block requests if external PasteGuard sidecar is unreachable |
+
+---
+
+## Architecture & Code Map
+
+The Go backend manages workspaces, multi-tenant SQLite event journals, sandboxing, and ACP agent lifecycles; the embedded Vue 3 workbench fetches initial history over HTTP and streams incremental updates over WebSocket.
+
+```text
+im-xiaoming/
+├── cmd/
+│   ├── im-xiaoming/        # Main HTTP/WS server & privacy-mcp stdio subcommand
+│   └── acp-studio-agent/   # Lightweight mock ACP agent for integration tests
+├── internal/
+│   ├── kernel/
+│   │   ├── actor/          # Turn scheduling, idempotent queue, streaming, whiteboard prompts, handoffs
+│   │   ├── journal/        # Append-only SQLite WAL event store & snapshots
+│   │   ├── projection/     # Monotonic state reducer & restart recovery
+│   │   ├── workspace/      # Git tree/commit snapshots & file operations
+│   │   ├── policy/         # Quota & permission gates
+│   │   ├── sandbox/        # Linux bubblewrap (bwrap) isolation
+│   │   ├── privacy/        # Reversible PII/secret vault + PasteGuard integration
+│   │   ├── privacyfs/      # Optional FUSE privacy filesystem
+│   │   ├── privacyexec/    # Privacy-aware MCP execution broker
+│   │   ├── tenant/         # Multi-tenant isolation & safe env allowlists
+│   │   └── workbench/      # Command dispatch & auto-archiving
+│   ├── adapter/
+│   │   ├── acp/            # ACP connection pool, process lifecycle, terminal, agent auth & relays
+│   │   ├── docx/           # DOCX parsing & tracked-changes redline co-editing
+│   │   ├── preview/        # Safe workspace artifact & web preview server
+│   │   ├── pricing/        # Model pricing catalog & llmapiprices.xyz sync
+│   │   ├── quota/          # Upstream provider quota polling
+│   │   ├── pty/            # Sandboxed interactive terminal
+│   │   └── sysmon/         # Host & container telemetry
+│   ├── transport/          # HTTP API, WebSocket hub, uploads, auth cookies
+│   └── webui/              # go:embed SPA handler
+├── web/                    # Vue 3 + Pinia + Vite + TypeScript workbench
+└── clients/
+    ├── macos/              # Native Swift / AppKit / WKWebView client
+    ├── android/            # Lightweight Android WebView client
+    └── android-gecko/      # Android client powered by Mozilla GeckoView (MPL-2.0)
+```
+
+### Native Clients
+
+All native clients connect to your self-hosted `im 小明` server and support switching server URLs at runtime:
+
+- **macOS (`Swift` + `AppKit` + `WKWebView`)**: [`clients/macos/README.md`](clients/macos/README.md)
+- **Android (`WebView`)**: [`clients/android/README.md`](clients/android/README.md)
+- **Android GeckoView (`Firefox/NSS` engine)**: [`clients/android-gecko/README.md`](clients/android-gecko/README.md)
+
+---
+
+## Development & Testing
+
+```bash
+# Full build + frontend typecheck/tests + go vet + full Go test suite
+./scripts/build.sh
+
+# Targeted backend kernel race tests
+./scripts/go.sh test -race -count=1 ./internal/kernel/actor ./internal/kernel/journal ./internal/kernel/projection
+
+# Targeted frontend tests
+(cd web && npm test -- src/stores src/kernel/projector.test.ts src/chrome/AmbientBackdrop.test.ts)
+```
+
+When adding new journal events, update [`internal/kernel/journal/event.go`](internal/kernel/journal/event.go), [`internal/kernel/projection/reducer.go`](internal/kernel/projection/reducer.go), and [`web/src/kernel/projector.ts`](web/src/kernel/projector.ts) together so initial hydration, live WebSocket streaming, and reconnect replay remain consistent.
+
+---
+
+## References & Credits
+
+`im 小明` stands on the shoulders of excellent open-source projects and design research. Full license texts and dependency attributions are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+- **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *(MIT)* — Inspired the interactive whiteboard's evidence-backed multimedia pedagogy, progressive *"draw-while-teaching"* SVG format, and closed-book Feynman retell loop (grounded in Mayer, Fiorella, Bisra, Dunlosky, and Ainsworth).
+- **[T3 Code](https://github.com/pingdotgg/t3code)** *(MIT)* — Adapted provider authentication contracts (`browser`, `deviceCode`, `terminal`, `credentials`), flow lifecycle, credential binding, and ACP `authMethods` discovery.
+- **[PasteGuard](https://github.com/sgasser/pasteguard)** *(Apache-2.0)* — Optional local GLiNER multilingual NER sidecar integrated with Privacy Guard.
+- **[Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol) & [`coder/acp-go-sdk`](https://github.com/coder/acp-go-sdk)** *(Apache-2.0)* — Unified agent session, streaming, tool, and permission protocol.
+- **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *(MIT)* — Agent SVG icons in [`web/src/assets/agent-icons/`](web/src/assets/agent-icons/ATTRIBUTION.md).
+- **Typography (SIL OFL 1.1)** — Inter, JetBrains Mono, and Noto Sans CJK SC ([`LICENSE-OFL.txt`](web/src/assets/fonts/LICENSE-OFL.txt)).
+- **Pricing Catalog** — Default snapshot and optional sync powered by [llmapiprices.xyz](https://llmapiprices.xyz).
+
+---
+
+## License
+
+Copyright 2026 **OnRightPath** (<https://github.com/OnRightPath/im-xiaoming>).
+
+Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`).
+
+- **Permitted:** Personal use, study, research, noncommercial organizations, modification, derivative works, and noncommercial redistribution (with [`LICENSE`](LICENSE) and the `Required Notice:` line from [`NOTICE`](NOTICE) preserved).
+- **Not Permitted without permission:** Commercial use. For commercial licensing inquiries, please contact the author via the repository.
+- **Third-Party Components:** Embedded fonts, icons, dependencies, and referenced upstream modules retain their own respective licenses (see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).

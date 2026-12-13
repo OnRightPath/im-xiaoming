@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.onrightpath.imxiaoming'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "io.github.onrightpath.imxiaoming"
+        minSdk 26
+        targetSdk 35
+        versionCode 4
+        versionName "2.1.0"
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = project.findProperty("RELEASE_STORE_FILE") ?: System.getenv("IMX_KEYSTORE_FILE")
+            if (ksPath != null && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword project.findProperty("RELEASE_STORE_PASSWORD") ?: System.getenv("IMX_KEYSTORE_PASS") ?: "changeit"
+                keyAlias project.findProperty("RELEASE_KEY_ALIAS") ?: System.getenv("IMX_KEY_ALIAS") ?: "imxiaoming"
+                keyPassword project.findProperty("RELEASE_KEY_PASSWORD") ?: System.getenv("IMX_KEY_PASS") ?: "changeit"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.activity:activity:1.8.0'
+    implementation 'com.google.android.material:material:1.12.0'
+}

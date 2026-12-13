@@ -1,0 +1,207 @@
+<p align="center">
+  <img src="docs/images/icon.png" alt="im 小明 图标" width="88" />
+</p>
+
+<h1 align="center">im 小明</h1>
+
+<p align="center">
+  <strong>对人类友好的 AI 工作台 · 对话中枢 + 多分支工作面</strong><br />
+  单二进制 Go 服务端 · Vue 3 液态玻璃工作台 · 原生 macOS / Android 客户端 · 多代理 ACP 协作
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue.svg" alt="License: PolyForm Noncommercial 1.0.0" /></a>
+  <img src="https://img.shields.io/badge/Go-1.25+-00ADD8.svg" alt="Go 1.25+" />
+  <img src="https://img.shields.io/badge/Vue-3.5-4FC08D.svg" alt="Vue 3.5" />
+  <img src="https://img.shields.io/badge/Protocol-ACP-6366F1.svg" alt="Agent Client Protocol" />
+</p>
+
+<p align="center">
+  <img src="docs/images/hero-cover.jpg" alt="im 小明 封面" width="100%" />
+</p>
+
+---
+
+## 项目简介
+
+**im 小明** 把本地与命令行里的各类 Coding / 推理代理，组织成一套克制、顺手、可跨设备协同的个人与团队 AI 工作台。项目坚持**以对话为唯一主角**，并在需要时自然展开三个工作面：
+
+- **对话中枢与多代理协作** — 基于 Agent Client Protocol（ACP）接入真实代理（`Antigravity`、`OpenAI Codex`、`Kimi Code`、`Claude Code`、`Pi Agent`、`OpenCode` 及自定义 ACP 代理）。支持在同一会话中 `@代理` 点名协作、无缝热切换代理、幂等排队（`clientId`）、行内工具权限审批与结构化提问。
+- **交互式白板讲解** — 划选任意没看懂的段落，或直接发起提问，即可触发「边讲边画」分步 SVG 图解（`steps` / `draw`）、无外网沙箱交互仿真实验台（`interactive`）以及闭卷**费曼复述**评分。
+- **所见即精修画板与「指点」** — 在对话旁直接打开 Markdown、代码、Word 文档（`.docx` 支持修订红线协同编辑）、PDF、电子表格、HTML 实时预览、Git 变更、媒体文件或沙箱终端。划选文字或点击页面元素（「指点」）即可下达精准修改指令，并通过原地红绿 Diff 一键验收。
+- **灵感草稿箱** — 由持久化事件日志驱动的非线性草稿收件箱，随时写下念头并一键带回当前对话。
+- **事件溯源内核、沙箱隔离与隐私保护** — 每租户独立追加式 SQLite WAL 事件日志（单调 `lastSeq` 断线续传 + 无锁 gzip 快照）、自动 Git 工作区快照（`refs/im-xiaoming/snapshots`）、Linux `bwrap` 命名空间沙箱、应用内 Coding Agent 登录与中转配置管理，以及可选的可逆脱敏引擎（**Privacy Guard** / **PrivacyFS** / `privacy-mcp`）。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/dialogue-day.jpg" alt="日间模式多代理对话协作" width="100%" />
+      <p align="center"><sub><b>对话中枢（日景）</b> — 钛冰川液态玻璃视觉与多代理 <code>@点名</code> 协同</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/whiteboard.jpg" alt="交互式白板边讲边画" width="100%" />
+      <p align="center"><sub><b>交互白板讲解</b> — 分步「边讲边画」SVG 图解与闭卷费曼复述</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/canvas-pointing.jpg" alt="实时网页预览与指点修改" width="100%" />
+      <p align="center"><sub><b>实时画板与「指点」（夜景）</b> — 直接点选渲染元素下达精准改动</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/canvas-diff.jpg" alt="原地红绿差异验收" width="100%" />
+      <p align="center"><sub><b>所见即精修</b> — 原地红绿 Diff 审阅与一键绿色验收</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>更多截图（夜景星图与关注队列 / 分屏实时预览）</summary>
+<br />
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/dialogue-night.jpg" alt="夜景星图与待验收队列" width="100%" />
+      <p align="center"><sub><b>夜景与关注队列</b> — 后台运行任务与待验收会话一目了然</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/workspace-dark.jpg" alt="深色分屏对话与实时预览" width="100%" />
+      <p align="center"><sub><b>分屏工作台</b> — 对话区与交互网页产物实时同屏</sub></p>
+    </td>
+  </tr>
+</table>
+</details>
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **Go** `1.25+`（与 [`go.mod`](go.mod) 一致）
+- **Node.js** `20+` 与 **npm**
+- **Git**（用于自动工作区快照）
+- *（可选，Linux）* **`bwrap`**（`bubblewrap`），用于操作系统级命名空间沙箱隔离
+- *（可选）* 宿主机上已安装一个或多个支持 ACP 的代理 CLI（启动时自动发现，也可在 **设置 → ACP 代理** 中手动配置）。
+
+### 编译与运行
+
+```bash
+git clone https://github.com/OnRightPath/im-xiaoming.git
+cd im-xiaoming
+
+# 1. 安装前端依赖
+(cd web && npm ci)
+
+# 2. 执行完整构建（前端类型检查、单测、打包内嵌、go vet、Go 单测与二进制生成）
+./scripts/build.sh
+
+# 3. 启动服务（默认监听 http://127.0.0.1:20204）
+./bin/im-xiaoming
+```
+
+首次启动时，若未设置 `IM_XIAOMING_ADMIN_PASS`，程序会自动生成高强度随机管理员密码并在启动日志中打印一次（默认管理员用户名为 `admin`）。
+
+也可以显式指定监听地址、数据目录和初始管理员密码：
+
+```bash
+IM_XIAOMING_ADMIN_USER=admin \
+IM_XIAOMING_ADMIN_PASS="请替换为你的密码" \
+./bin/im-xiaoming --host 127.0.0.1 --port 20204 --data-dir ~/.im-xiaoming
+```
+
+---
+
+## 常用环境变量
+
+所有配置均可选，命令行参数 `--host`、`--port`、`--data-dir`、`--web-dist`、`--studio-agent` 优先级高于环境变量：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `IM_XIAOMING_HOST` | `127.0.0.1` | 绑定监听地址 |
+| `IM_XIAOMING_PORT` | `20204` | HTTP / WebSocket 服务端口 |
+| `IM_XIAOMING_DATA_DIR` | `~/.im-xiaoming` | 控制库、租户事件日志与快照目录 |
+| `IM_XIAOMING_WORKSPACES` | `<DATA_DIR>/workspaces` | 租户默认工作区根目录 |
+| `IM_XIAOMING_ADMIN_USER` | `admin` | 初始管理员用户名 |
+| `IM_XIAOMING_ADMIN_PASS` | *（首次随机生成）* | 初始管理员密码 |
+| `IM_XIAOMING_COOKIE_SECURE` | `false` | 经 HTTPS 反向代理部署时设为 `true` |
+| `IM_XIAOMING_ALLOWED_ORIGINS` | *（同源）* | 额外允许的 WebSocket / CORS 源（逗号分隔） |
+| `IM_XIAOMING_SANDBOX` | `auto` | Linux `bwrap` 沙箱策略：`auto` \| `strict` \| `disabled` |
+| `IM_XIAOMING_NON_ADMIN_AUTH_POLICY` | `isolated` | 非管理员代理凭据隔离策略：`isolated` \| `shared-ro` |
+| `IM_XIAOMING_PRIVACY_ENABLED` | `true` | 是否开启可逆脱敏引擎（Privacy Guard） |
+| `IM_XIAOMING_PRIVACY_URL` | `http://127.0.0.1:20205` | 可选的本地 [PasteGuard](https://github.com/sgasser/pasteguard) NER 伴生服务地址 |
+| `IM_XIAOMING_PRIVACY_FAIL_CLOSED` | `false` | 外部 PasteGuard 不可达时是否严格拦截请求 |
+
+---
+
+## 原生客户端
+
+所有原生客户端均复用同一套 Web 工作台，并支持在应用内切换自建服务端地址：
+
+- **macOS 客户端（Swift / AppKit / WKWebView）**：[`clients/macos/README.md`](clients/macos/README.md)
+- **Android 极简客户端（系统 WebView）**：[`clients/android/README.md`](clients/android/README.md)
+- **Android GeckoView 客户端（独立 Firefox / NSS 内核）**：[`clients/android-gecko/README.md`](clients/android-gecko/README.md)
+
+---
+
+## 架构入口与会话一致性
+
+Go 服务管理工作区、会话和代理执行，Vue 工作台通过 HTTP 获取历史记录，通过 WebSocket 接收增量事件。
+
+### 按问题定位代码
+
+| 问题 | 入口 |
+| --- | --- |
+| 排队、取消、切换代理 | [调度](internal/kernel/actor/runtime.go) · [队列](internal/kernel/actor/thread_queue.go) · [上下文](internal/kernel/actor/turn_prompt.go) |
+| 回复内容、工具调用、用量 | [流式处理](internal/kernel/actor/turn_stream.go) · [回合写入](internal/kernel/actor/turn_journal.go) |
+| ACP 连接、执行与登录 | [连接池](internal/adapter/acp/adapter.go) · [进程](internal/adapter/acp/process.go) · [连接](internal/adapter/acp/connection.go) · [执行](internal/adapter/acp/run_turn.go) · [认证](internal/adapter/acp/agent_auth.go) · [终端](internal/adapter/acp/terminal.go) |
+| 历史记录与实时同步 | [历史合并](web/src/stores/threadHistory.ts) · [增量缓冲](web/src/stores/streamDeltas.ts) · [同步测试](web/src/stores/threadSync.test.ts) |
+| 交互白板与画板指点 | [白板规范](web/src/kernel/whiteboardSpec.ts) · [白板视图](web/src/stages/WhiteboardStage.vue) · [指点系统](web/src/pointing/usePointing.ts) |
+| 对话背景与光效 | [动画调度](web/src/chrome/AmbientBackdrop.vue) · [日景](web/src/chrome/ambient/DayScene.vue) · [夜景](web/src/chrome/ambient/NightScene.vue) |
+
+### 会话一致性约束
+
+- 同一用户重试同一条 `thread.send` 时复用 `clientId`。服务端在日志中保留首次提交回执，重复请求返回 `duplicate: true`，不会再次执行、插队或中断当前任务。
+- 回合成功时，`turn.completed` 和 `usage.recorded` 在同一事务内提交；写入失败时记录 `turn.interrupted`，不自动重跑可能已修改文件的代理任务。
+- 全局事件序号 `lastSeq` 控制断线续传，`hydratedSeqByThread` 仅表示单个会话的历史覆盖位置。新增事件时需同步更新 [`internal/kernel/journal/event.go`](internal/kernel/journal/event.go)、[`internal/kernel/projection/reducer.go`](internal/kernel/projection/reducer.go) 与 [`web/src/kernel/projector.ts`](web/src/kernel/projector.ts)。
+
+### 本地定向验证
+
+```bash
+./scripts/go.sh test -race -count=1 ./internal/kernel/actor ./internal/kernel/journal ./internal/kernel/projection
+(cd web && npm test -- src/stores src/kernel/projector.test.ts src/chrome/AmbientBackdrop.test.ts)
+```
+
+---
+
+## 引用与致谢
+
+本项目在研发过程中参考、复用了以下优秀的开源项目、资源与协议，完整的第三方协议与归属清单见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：
+
+- **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *（MIT）* — 交互白板的教学法设计、「边讲边画」分步 SVG 图解规范与闭卷费曼复述流程均参考自 Vibe Learning 及其背后的多媒体学习研究（Mayer、Fiorella、Bisra、Dunlosky、Ainsworth）。
+- **[T3 Code](https://github.com/pingdotgg/t3code)** *（MIT）* — 应用内 Coding Agent 登录流程沿用并适配了 T3 Code 的认证交互契约（`browser` / `deviceCode` / `terminal` / `credentials`）、凭据绑定与通用 ACP `authMethods` 探测设计。
+- **[PasteGuard](https://github.com/sgasser/pasteguard)** *（Apache-2.0）* — Privacy Guard 可选集成的本地 GLiNER 多语言 NER 脱敏伴生服务。
+- **[Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol) 与 [`coder/acp-go-sdk`](https://github.com/coder/acp-go-sdk)** *（Apache-2.0）* — 统一代理会话、流式事件、工具调用与权限回调协议。
+- **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *（MIT）* — 内置代理 SVG 图标来源（见 [`web/src/assets/agent-icons/ATTRIBUTION.md`](web/src/assets/agent-icons/ATTRIBUTION.md)）。
+- **开源字体（SIL OFL 1.1）** — Inter、JetBrains Mono 与 Noto Sans CJK SC（见 [`LICENSE-OFL.txt`](web/src/assets/fonts/LICENSE-OFL.txt)）。
+- **模型定价数据** — 默认价格快照与可选同步源来自 [llmapiprices.xyz](https://llmapiprices.xyz)。
+
+---
+
+## 开源协议
+
+Copyright 2026 **OnRightPath**（<https://github.com/OnRightPath/im-xiaoming>）。
+
+本项目采用 **[PolyForm Noncommercial License 1.0.0](LICENSE)**（`PolyForm-Noncommercial-1.0.0`）发布：
+
+- **允许**：个人使用、学习研究、非营利/科研/教育机构使用，以及在**非商业用途**下自由修改、二次创作与再分发（再分发时须保留 [`LICENSE`](LICENSE) 及 [`NOTICE`](NOTICE) 中的 `Required Notice:` 声明）。
+- **禁止未经授权的商业用途**：如需商业授权，请通过仓库联系作者。
+- **第三方组件**：内嵌字体、图标、依赖库及参考的上游模块仍遵循各自原有开源协议，详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

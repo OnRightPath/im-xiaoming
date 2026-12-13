@@ -1,0 +1,471 @@
+.sky-specks {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: min(870px, 86vw);
+  height: min(810px, 100%);
+  opacity: 0.86;
+  pointer-events: none;
+}
+.polar-haze {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 31% 39% at 86% 28%, rgba(69, 132, 226, 0.26), transparent),
+    radial-gradient(ellipse 43% 54% at 96% 4%, rgba(25, 61, 140, 0.3), transparent 90%),
+    radial-gradient(ellipse 36% 49% at 66% 12%, #364c9a28, transparent),
+    radial-gradient(ellipse 50% 51% at 16% 95%, #168fa929, transparent),
+    radial-gradient(ellipse 32% 38% at 43% 100%, #654bcc26, transparent);
+  pointer-events: none;
+}
+.star-throb {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: ray-twinkle 3.9s ease infinite alternate;
+}
+@keyframes ray-twinkle {
+  0% {
+    opacity: 0.48;
+    transform: scale(0.66);
+  }
+  60% {
+    opacity: 0.87;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+.sky-map {
+  animation: glow-in 0.58s ease both;
+}
+@keyframes glow-in {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.sky-touch {
+  position: absolute;
+  pointer-events: none;
+  width: 0;
+  height: 0;
+  z-index: 1;
+  color: #fff0b4;
+  --pulse: #ffd66d;
+  --haze: #edb24380;
+}
+.touch-night svg {
+  position: absolute;
+  inset: -21px;
+  overflow: visible;
+  filter: drop-shadow(0 0 5px var(--pulse)) drop-shadow(0 0 14px var(--haze));
+  animation: found 1.8s ease both;
+}
+.touch-day svg {
+  position: absolute;
+  left: -50px;
+  top: -32px;
+  overflow: visible;
+}
+.sun-kiss { animation: day-warmth 760ms ease-out both; }
+.sun-streak { animation: day-glint 630ms ease-out both; }
+.water-echo { animation: day-echo 830ms ease-out both; }
+.water-echo.second { animation-delay: 120ms; }
+@keyframes day-warmth {
+  from { transform: rotate(-14deg) scale(.28); }
+  to { transform: rotate(-14deg) scale(1.7); opacity: 0; }
+}
+@keyframes day-glint {
+  from { transform: translate(-4px, 1px) scale(.22); }
+  35% { opacity: 1; }
+  to { transform: translate(12px, -5px) scale(1.16); opacity: 0; }
+}
+@keyframes day-echo {
+  from { transform: scale(.12); opacity: .95; }
+  to { transform: scale(1.1); opacity: 0; }
+}
+.sky-touch b,
+.sky-touch span {
+  position: absolute;
+  inset: -31px;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  border: 1px solid var(--pulse);
+  opacity: 0;
+  animation: wave-touch 1.25s ease-out 0.24s both;
+}
+.sky-touch span {
+  animation-delay: 0.46s;
+  border-color: #ffffffca;
+}
+.sky-touch .comet-rest {
+  position: absolute;
+  inset: -1px auto auto 0;
+  height: 2px;
+  width: 136px;
+  transform-origin: left center;
+  animation: falling 0.56s ease-out both;
+  background: linear-gradient(90deg, #fffbdd, #ffd68dcf 10%, #ffd58257 43%, transparent);
+  clip-path: polygon(0 0, 100% 44%, 100% 56%, 0% 100%);
+  filter: drop-shadow(0 0 4px #fed98c);
+}
+@keyframes falling {
+  0% {
+    transform: rotate(-32deg) translateX(166px) scaleX(0.25);
+    opacity: 0;
+  }
+  22% {
+    opacity: 1;
+  }
+  68% {
+    transform: rotate(-32deg) translateX(0) scaleX(1.25);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(-32deg) translateX(0) scaleX(0.1);
+    opacity: 0;
+  }
+}
+@keyframes found {
+  0% {
+    opacity: 0.12;
+    transform: scale(0.25);
+  }
+  15% {
+    opacity: 0.8;
+    transform: scale(0.38);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1.13);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(0.7) rotate(90deg);
+  }
+  85% {
+    opacity: 0.84;
+    transform: scale(0.64) rotate(90deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.08) rotate(90deg);
+  }
+}
+@keyframes wave-touch {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+html #app {
+  .scene-night {
+    background: linear-gradient(122deg, #101e4418, #08204e44 74%, #051f4a4f);
+  }
+  .night-wash-idle {
+    background:
+      radial-gradient(ellipse 43% 46% at 78% 29%, #3761be47, transparent 94%),
+      radial-gradient(ellipse 48% 46% at 18% 88%, #5376ce2b, #62b4d00c 56%, transparent);
+  }
+  .night-wash-run {
+    background:
+      radial-gradient(ellipse 48% 56% at 81% 22%, #6849b748, #377ab54a 41%, transparent),
+      radial-gradient(ellipse 44% 45% at 18% 90%, #34dcc439, #9770fd1c 46%, transparent);
+  }
+  .sky-map {
+    opacity: 0.86;
+  }
+  .running .sky-map {
+    opacity: 0.58;
+  }
+  .night-aurora-svg {
+    overflow: visible;
+  }
+  #cb-night-aurora-idle stop:nth-child(1) {
+    stop-color: rgba(66, 219, 212, 0.24);
+  }
+  #cb-night-aurora-idle stop:nth-child(2) {
+    stop-color: rgba(103, 156, 247, 0.33);
+  }
+  #cb-night-aurora-run-a stop:nth-child(1) {
+    stop-color: rgba(44, 225, 210, 0.26);
+  }
+  #cb-night-aurora-run-a stop:nth-child(2) {
+    stop-color: rgba(141, 120, 251, 0.42);
+  }
+  #cb-night-aurora-run-a stop:nth-child(3) {
+    stop-color: rgba(255, 200, 111, 0.14);
+  }
+  .night-aurora-wave-b .idle-layer {
+    stroke: rgba(122, 190, 255, 0.24);
+    stroke-width: 24px;
+  }
+  .night-aurora-wave-a .idle-layer {
+    stroke: url(#cb-aurora-switch-glow);
+    stroke-width: 1.3px;
+  }
+  .night-aurora-wave-a .run-layer {
+    stroke: url(#cb-aurora-switch-glow);
+    stroke-width: 1.6px;
+  }
+  .orbit-svg > .night-orbit-pose .night-dial-rotor > circle {
+    stroke: #b8d8ff39;
+  }
+  .night-dial-rotor > :is(circle, line) {
+    opacity: 0.48;
+  }
+  .star-chart > g > g[opacity='0.44']:nth-child(3n + 1) {
+    opacity: 0.68;
+  }
+  .star-chart > g > g[opacity='0.44']:nth-child(3n) {
+    opacity: 0.32;
+  }
+  .orbit-svg .constellation-star-flare circle:first-child {
+    fill: #ffe9a230;
+  }
+  .orbit-svg .constellation-star-flare > path {
+    stroke: #fff7d1;
+    stroke-width: 1.15;
+  }
+  .orbit-svg .constellation-edge-beam {
+    height: 1.25px;
+  }
+  .night-rotor-inner > g > g > circle.idle-layer[r='3.6'] {
+    fill: #d6edff;
+  }
+  .night-rotor-inner > g > g > circle.idle-layer[r='18'] {
+    r: 27px;
+  }
+  .scene-day {
+    background:
+      radial-gradient(ellipse at 87% 14%, #83c1ff52 0%, #b6defd24 43%, transparent 69%),
+      radial-gradient(ellipse 66% 64% at 36% 45%, #f8fcff6b, transparent), linear-gradient(#dfefff32, #8fbcf22b);
+  }
+  .day-wash-idle {
+    background:
+      radial-gradient(ellipse 27% 33% at 94% 11%, #ffeda6aa, transparent 90%),
+      radial-gradient(ellipse 37% 35% at 8% 100%, #78aee843, transparent),
+      radial-gradient(ellipse 32% 32% at 96% 88%, #84ccea48, transparent);
+  }
+  #cb-sun-core-idle stop:nth-child(2) {
+    stop-color: #fff2bb;
+  }
+  #cb-sun-core-idle stop:nth-child(3) {
+    stop-color: #ffda8866;
+  }
+  #cb-bl-mtn-shade stop:first-child {
+    stop-color: #7099d1b0;
+  }
+  #cb-bl-mtn-shade stop:nth-child(2) {
+    stop-color: #81a8d582;
+  }
+  #cb-br-water-idle stop:first-child {
+    stop-color: #5aadd7c4;
+  }
+  #cb-br-water-idle stop:nth-child(2) {
+    stop-color: #71c6e8a6;
+  }
+  #cb-br-water-run stop:first-child {
+    stop-color: #469cd3d9;
+  }
+  #cb-br-water-run stop:nth-child(2) {
+    stop-color: #60bde2c4;
+  }
+  #cb-br-hill-shade stop:first-child {
+    stop-color: #6e9bd09c;
+  }
+  .day-tr-svg .day-sun-wrap circle[r='62'] {
+    stroke: #fff9df55;
+    stroke-width: 0.9px;
+  }
+  .day-tr-svg #cb-anime-cloud-idle stop:first-child {
+    stop-color: #fffbedeb;
+  }
+  .day-cloud-tr-a path,
+  .day-cloud-tr-b path {
+    stroke: #ffffff65;
+    stroke-width: 1px;
+  }
+  .day-cloud-tr-a path.idle-layer {
+    stroke: #fffef4bc;
+  }
+  .day-br-svg .run-only-motion {
+    opacity: 0.6;
+  }
+  .running .day-br-svg .run-only-motion {
+    opacity: 1;
+  }
+  .day-br-svg :is(.pool-ripple, .day-river-sparkle, .day-melt-drop-br) {
+    animation-play-state: var(--ambient-day-play);
+    animation-duration: 3.8s;
+  }
+  .day-river-sparkle {
+    stroke-width: 1.4px;
+  }
+  .day-br-svg .br-river-visitor {
+    animation-name: drift-along;
+  }
+  .river-bob {
+    filter: drop-shadow(0 1px 1px #2e6ba780);
+  }
+  .day-br-svg {
+    mask-image: linear-gradient(to right, transparent, transparent 12%, #000 40%);
+  }
+  .day-tr-svg {
+    mask-image: linear-gradient(to right, transparent, #000 26%);
+  }
+}
+@keyframes drift-along {
+  0% {
+    opacity: 0;
+    transform: translate(466px, 304px) scale(0.9);
+  }
+  11% {
+    opacity: 1;
+    transform: translate(447px, 311px) scale(1.16);
+  }
+  56% {
+    opacity: 1;
+    transform: translate(398px, 327px) scale(1.38);
+  }
+  88% {
+    opacity: 0.9;
+    transform: translate(321px, 335px) scale(1.36);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(249px, 354px) scale(1.17);
+  }
+}
+@media (max-width: 1120px) {
+  html #app .day-br-svg {
+    height: min(460px, 60vh);
+    width: min(544px, 45vw);
+  }
+  html #app .orbit-svg .sky-map,
+  html #app .orbit-svg .star-chart {
+    transform-box: view-box;
+    transform-origin: 100% 40%;
+    transform: scale(0.78);
+  }
+}
+@media (max-width: 768px) {
+  html #app .day-tr-svg {
+    width: min(350px, 76vw);
+    height: min(330px, 44vh);
+  }
+  html #app .day-br-svg {
+    width: min(480px, 95vw);
+    height: min(440px, 56vh);
+  }
+  html #app .day-bl-svg {
+    width: min(350px, 68vw);
+    height: min(342px, 43vh);
+  }
+  html #app .sky-specks {
+    height: 100%;
+    width: 100%;
+  }
+  html #app .orbit-svg .sky-map,
+  html #app .orbit-svg .star-chart {
+    transform-box: view-box;
+    transform-origin: 100% 40%;
+    transform: translate(25px, -65px) scale(0.8);
+  }
+  html #app .day-tr-svg .day-sun-wrap {
+    transform: translate(0, 13px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .star-throb,
+  .sky-map {
+    animation: none !important;
+  }
+}
+html #app {
+  .orbital-lights {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: block;
+    width: min(760px, 86vw);
+    height: min(760px, 86vw);
+    pointer-events: none;
+  }
+  .orbit-svg {
+    overflow: visible;
+  }
+  .orbit-svg .sky-map,
+  .orbit-svg .star-chart {
+    transform-box: view-box;
+    transform-origin: 0 0;
+    transform: var(--chart-pose, translate(42px, 20px));
+    opacity: var(--chart-alpha, 1);
+    transition:
+      opacity 0.35s,
+      transform 0.62s cubic-bezier(0.18, 0.8, 0.26, 1);
+  }
+  .orbit-svg .sky-map {
+    animation: none;
+  }
+  .pole {
+    transform: translate(590px, 69px);
+  }
+  .scene-night:has(.constellation-cycle) .sky-map {
+    opacity: calc(0.42 * var(--chart-alpha, 1));
+  }
+  .night-aurora-wave-b .idle-layer {
+    stroke: #76baff33;
+  }
+  @media (max-width: 768px) {
+    .orbital-lights {
+      width: min(480px, 94vw);
+      height: min(480px, 94vw);
+    }
+    .pole {
+      transform: translate(589px, 112px);
+    }
+    .sky-specks {
+      width: 108%;
+      height: 60%;
+      opacity: 0.64;
+    }
+    .polar-haze {
+      background:
+        radial-gradient(ellipse 60% 40% at 94% 15%, #325fba49, transparent),
+        radial-gradient(ellipse 74% 40% at 88% 78%, #1754ae80, transparent),
+        radial-gradient(ellipse 75% 34% at 12% 99%, #4cc0d04c, transparent);
+    }
+    .scene-day .day-br-svg {
+      bottom: 103px;
+      width: min(460px, 92vw);
+      height: min(390px, 56vh);
+      mask-image:
+        linear-gradient(to right, transparent 8%, #000 42%), linear-gradient(to top, transparent, #000 9.4%);
+      mask-composite: intersect;
+      -webkit-mask-composite: source-in;
+    }
+    .scene-day .day-tr-svg {
+      top: -5px;
+      right: -5px;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .star-throb,
+  .sky-map {
+    animation: none !important;
+  }
+  #app .orbit-svg :is(.sky-map, .star-chart) {
+    transition: none !important;
+  }
+}

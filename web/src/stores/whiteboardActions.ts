@@ -1,0 +1,83 @@
+import type { ComputedRef, Ref } from 'vue'
+import type { Agent, ThreadView, WorkspaceView } from '@/kernel/types'
+import { buildInitialWhiteboardPrompt } from '@/kernel/whiteboardSpec'
+import { storeWhiteboardSeed, type AgentPref } from '@/utils/userPrefs'
+import { useStageStore } from './stageStore'
+import { useUiStore } from './uiStore'
+
+interface WhiteboardDeps {
+  activeThread: ComputedRef<ThreadView | null>
+  activeWorkspace: ComputedRef<WorkspaceView | null>
+  agents: Ref<Agent[]>
+  getAgentPref: (agentId: string) => AgentPref
+  sendMessage: (content: string) => Promise<void>
+}
+
+export function createWhiteboardActions({ activeThread, activeWorkspace, agents, getAgentPref, sendMessage }: WhiteboardDeps) {
+  const ui = useUiStore()
+  const stage = useStageStore()
+
+  function makeSeed(quote: string, surroundingContext?: string) {
+    return {
+      quote: quote.trim().slice(0, 2400),
+      surroundingContext: surroundingContext?.slice(0, 1800) || undefined,
+      sourceTitle: activeThread.value?.title || activeWorkspace.value?.name || '',
+    }
+  }
+
+  function openWhiteboardExplain(quote: string, surroundingContext?: string) {
+    ui.selectionDraft = null
+    const seed = makeSeed(quote, surroundingContext)
+    if (!seed.quote) return
+    stage.openWhiteboard(seed)
+    if (ui.isMobile) {
+      ui.railOpen = false
+    }
+  }
+
+  function openWhiteboardInNewTab(
+    quote: string,
+    surroundingContext?: string,
+    existingThreadId?: string,
+  ) {
+    ui.selectionDraft = null
+    const seed = makeSeed(quote, surroundingContext)
+    if (!seed.quote && !existingThreadId) return
+    const wsId = activeWorkspace.value?.id || 'ws-default'
+    const agentId = activeThread.value?.agentId || agents.value[0]?.id || ''
+    const ag = agents.value.find((a) => a.id === agentId)
+    const agPref = agentId ? getAgentPref(agentId) : {}
+    const urlParams = new URLSearchParams({ view: 'whiteboard' })
+    if (seed.quote) {
+      const sid = storeWhiteboardSeed({
+        ...seed,
+        workspaceId: wsId,
+        agentId,
+        model: activeThread.value?.model || ag?.defaultModel || agPref.model || '',
+        mode: activeThread.value?.mode || agPref.mode || '',
+        autoApprove: activeThread.value?.autoApprove ?? agPref.autoApprove ?? false,
+        createdAt: Date.now(),
+      })
+      if (!sid && !existingThreadId) {
+        stage.openWhiteboard(seed)
+        return
+      }
+      if (sid) urlParams.set('sid', sid)
+    }
+    if (existingThreadId) {
+      urlParams.set('threadId', existingThreadId)
+    }
+    const url = `${window.location.origin}/?${urlParams.toString()}`
+    const win = window.open(url, '_blank')
+    if (!win && !existingThreadId && seed.quote) {
+      void askWhiteboardExplain(seed.quote, surroundingContext)
+    }
+  }
+
+  async function askWhiteboardExplain(quote: string, surroundingContext?: string) {
+    ui.selectionDraft = null
+    await sendMessage(buildInitialWhiteboardPrompt(makeSeed(quote, surroundingContext)))
+  }
+
+  return { openWhiteboardExplain, openWhiteboardInNewTab, askWhiteboardExplain }
+}

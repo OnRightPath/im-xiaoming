@@ -1,0 +1,396 @@
+package acp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	sdk "github.com/coder/acp-go-sdk"
+
+	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
+)
+
+// ProbeAgent connects to an ACP agent once, captures its real live models, modes,
+// and config options, caches them, and keeps no dangling subprocess.
+func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd string) (*actor.AgentMeta, error) {
+	if ag == nil {
+		return nil, errors.New("agent required")
+	}
+	if tc == nil {
+		return nil, tenant.ErrUnauthenticated
+	}
+	binding := ""
+	if a.agentAuth != nil {
+		binding = a.agentAuth.binding(tc, ag)
+	}
+	key := agentMetaKey(tc, ag.ID)
+	dir := sessionCWD(tc, cwd)
+	a.mu.Lock()
+	if a.authChanging[binding] {
+		a.mu.Unlock()
+		return nil, ErrAuthBusy
+	}
+	epoch := a.authEpoch[binding]
+	cached, ok := a.metaCache[key]
+	a.mu.Unlock()
+	if ok && cached.cwd == dir && cached.binding == binding {
+		return cached.meta, nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req := actor.RunRequest{
+		Tenant:   tc,
+		ThreadID: "probe-" + ag.ID,
+		Agent:    ag,
+		CWD:      cwd,
+	}
+	c, err := a.spawnConn(probeCtx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	defer c.close()
+
+	if _, _, err := c.ensureSession(probeCtx, req); err != nil {
+		return nil, err
+	}
+	meta := c.snapshotMeta()
+	meta.AgentID = ag.ID
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.authChanging[binding] || a.authEpoch[binding] != epoch {
+		return nil, ErrAuthBusy
+	}
+	a.metaCache[key] = cachedAgentMeta{cwd: dir, binding: binding, meta: meta}
+	return meta, nil
+}
+
+func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
+	if req.Tenant == nil {
+		return nil, tenant.ErrUnauthenticated
+	}
+	if req.Agent == nil {
+		return nil, errors.New("agent required")
+	}
+	start := time.Now()
+	key := poolKey{userID: req.Tenant.UserID, threadID: req.ThreadID, agentID: req.Agent.ID}
+	c, err := a.acquireConn(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		c.touch()
+		if c.inFlight.Add(-1) == 0 && c.privacyActive != a.privacyEnabledFor(req.Tenant) {
+			a.evictIfSame(key, c)
+			c.close()
+		}
+	}()
+
+	stopSessWatch := c.watchCancel(ctx, a.cancelGrace(), func() {
+		a.evictIfSame(key, c)
+		c.close()
+	})
+	acpSID, freshSession, err := c.ensureSession(ctx, req)
+	stopSessWatch()
+	if err != nil {
+		a.evictIfSame(key, c)
+		c.close()
+		return nil, err
+	}
+
+	refreshMetaCache := func() *actor.AgentMeta {
+		snap := c.snapshotMeta()
+		snap.AgentID = req.Agent.ID
+		a.mu.Lock()
+		if a.conns[key] == c {
+			a.metaCache[agentMetaKey(req.Tenant, req.Agent.ID)] = cachedAgentMeta{
+				cwd: sessionCWD(req.Tenant, req.CWD), binding: c.authBinding, meta: snap,
+			}
+		}
+		a.mu.Unlock()
+		return snap
+	}
+
+	// Cache fresh metadata from live connection.
+	meta := refreshMetaCache()
+
+	handleConfigRPCErr := func(kind, target string, rpcErr error) error {
+		if ctx.Err() != nil {
+			a.evictIfSame(key, c)
+			c.close()
+			return ctx.Err()
+		}
+		if !c.isAlive() {
+			a.evictIfSame(key, c)
+			c.close()
+		}
+		return fmt.Errorf("acp set %s %q: %w", kind, target, rpcErr)
+	}
+
+	stopCfgWatch := c.watchCancel(ctx, a.cancelGrace(), func() {
+		a.evictIfSame(key, c)
+		c.close()
+	})
+	cfgWatchActive := true
+	endCfgWatch := func() {
+		if cfgWatchActive {
+			cfgWatchActive = false
+			stopCfgWatch()
+		}
+	}
+	defer endCfgWatch()
+
+	curMode, curModel, _ := c.appliedConfig()
+	effectiveMode := curMode
+	if effectiveMode == "" {
+		effectiveMode = meta.CurrentMode
+	}
+	if req.Mode != "" && req.Mode != effectiveMode {
+		hasModes := len(meta.Modes) > 0 || meta.CurrentMode != ""
+		if _, modeErr := c.rpc.SetSessionMode(ctx, sdk.SetSessionModeRequest{
+			SessionId: sdk.SessionId(acpSID),
+			ModeId:    sdk.SessionModeId(req.Mode),
+		}); modeErr != nil {
+			if !(!hasModes && isMethodNotFoundErr(modeErr)) {
+				endCfgWatch()
+				return nil, handleConfigRPCErr("mode", req.Mode, modeErr)
+			}
+		} else {
+			c.setAppliedMode(req.Mode)
+			meta = refreshMetaCache()
+		}
+	}
+
+	if req.Model != "" {
+		modelOptID := findModelConfigOptionID(meta)
+		hasModelOption := modelOptID != ""
+		targetModelConfigID := modelOptID
+		if targetModelConfigID == "" {
+			targetModelConfigID = "model"
+		}
+		effectiveModel := curModel
+		if effectiveModel == "" && modelOptID != "" {
+			effectiveModel = findConfigOptionCurrentValue(meta, modelOptID)
+		}
+		if req.Model != effectiveModel {
+			cfgResp, cfgErr := c.rpc.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
+				ValueId: &sdk.SetSessionConfigOptionValueId{
+					SessionId: sdk.SessionId(acpSID),
+					ConfigId:  sdk.SessionConfigId(targetModelConfigID),
+					Value:     sdk.SessionConfigValueId(req.Model),
+				},
+			})
+			if cfgErr != nil {
+				if !(!hasModelOption && isMethodNotFoundErr(cfgErr)) {
+					endCfgWatch()
+					return nil, handleConfigRPCErr("model", req.Model, cfgErr)
+				}
+			} else if len(cfgResp.ConfigOptions) > 0 {
+				updated := extractConfigOptions(cfgResp.ConfigOptions)
+				c.stateMu.Lock()
+				c.meta.ConfigOptions = updated
+				confirmedID := findModelConfigOptionID(c.meta)
+				if confirmedID == "" {
+					confirmedID = targetModelConfigID
+				}
+				confirmedModel := findConfigOptionCurrentValue(c.meta, confirmedID)
+				if confirmedModel != "" {
+					c.appliedModel = confirmedModel
+				} else {
+					c.appliedModel = req.Model
+				}
+				if effID := findEffortConfigOptionID(c.meta); effID != "" {
+					if liveEff := findConfigOptionCurrentValue(c.meta, effID); liveEff != "" {
+						c.appliedEffort = liveEff
+					}
+				}
+				c.stateMu.Unlock()
+				meta = refreshMetaCache()
+				if confirmedModel != "" && confirmedModel != req.Model {
+					endCfgWatch()
+					return nil, fmt.Errorf("acp set model %q rejected: session remains on %q", req.Model, confirmedModel)
+				}
+			} else {
+				c.setAppliedModel(req.Model)
+				if hasModelOption {
+					c.updateConfigOptionCurrentValue(modelOptID, req.Model)
+					meta = refreshMetaCache()
+				}
+			}
+		}
+	}
+
+	if req.ThinkingEffort != "" {
+		if effortID := findEffortConfigOptionID(meta); effortID != "" {
+			_, _, curEffort := c.appliedConfig()
+			effectiveEffort := curEffort
+			if effectiveEffort == "" {
+				effectiveEffort = findConfigOptionCurrentValue(meta, effortID)
+			}
+			if req.ThinkingEffort != effectiveEffort {
+				effResp, effErr := c.rpc.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
+					ValueId: &sdk.SetSessionConfigOptionValueId{
+						SessionId: sdk.SessionId(acpSID),
+						ConfigId:  sdk.SessionConfigId(effortID),
+						Value:     sdk.SessionConfigValueId(req.ThinkingEffort),
+					},
+				})
+				if effErr != nil {
+					endCfgWatch()
+					return nil, handleConfigRPCErr("thinking effort", req.ThinkingEffort, effErr)
+				}
+				if len(effResp.ConfigOptions) > 0 {
+					updated := extractConfigOptions(effResp.ConfigOptions)
+					c.stateMu.Lock()
+					c.meta.ConfigOptions = updated
+					confirmedEffort := findConfigOptionCurrentValue(c.meta, effortID)
+					if confirmedEffort != "" {
+						c.appliedEffort = confirmedEffort
+					} else {
+						c.appliedEffort = req.ThinkingEffort
+					}
+					if mID := findModelConfigOptionID(c.meta); mID != "" {
+						if liveModel := findConfigOptionCurrentValue(c.meta, mID); liveModel != "" {
+							c.appliedModel = liveModel
+						}
+					}
+					c.stateMu.Unlock()
+					meta = refreshMetaCache()
+					if confirmedEffort != "" && confirmedEffort != req.ThinkingEffort {
+						endCfgWatch()
+						return nil, fmt.Errorf("acp set thinking effort %q rejected: session remains on %q", req.ThinkingEffort, confirmedEffort)
+					}
+				} else {
+					c.setAppliedEffort(req.ThinkingEffort)
+					c.updateConfigOptionCurrentValue(effortID, req.ThinkingEffort)
+					meta = refreshMetaCache()
+				}
+			}
+		}
+	}
+	endCfgWatch()
+
+	// Some agents reset the model when applying a reasoning preset. Verify
+	// the final effective settings before submitting a potentially billable prompt.
+	finalMode, finalModel, finalEffort := c.appliedConfig()
+	if req.Model != "" && finalModel != "" && finalModel != req.Model {
+		return nil, fmt.Errorf("acp requested model %q but session switched to %q", req.Model, finalModel)
+	}
+	if req.Mode != "" && finalMode != "" && finalMode != req.Mode {
+		return nil, fmt.Errorf("acp requested mode %q but session switched to %q", req.Mode, finalMode)
+	}
+	if req.ThinkingEffort != "" && finalEffort != "" && finalEffort != req.ThinkingEffort {
+		return nil, fmt.Errorf("acp requested thinking effort %q but session switched to %q", req.ThinkingEffort, finalEffort)
+	}
+	turn := c.beginTurn(req)
+	defer c.endTurn()
+
+	promptText := req.Prompt
+	if freshSession && strings.TrimSpace(req.FreshSessionPrompt) != "" {
+		promptText = req.FreshSessionPrompt
+	}
+	if c.privacyActive && a.privacy != nil {
+		maskedPrompt, count, maskErr := a.privacy.MaskPrompt(ctx, req.Tenant.UserID, req.ThreadID, promptText)
+		if maskErr != nil {
+			return nil, maskErr
+		}
+		promptText = maskedPrompt
+		if c.privacyExecToken != "" && (count > 0 || (freshSession && a.privacy.VaultSize(req.Tenant.UserID, req.ThreadID) > 0)) {
+			promptText = "[Privacy Guard Notice: Sensitive values are masked as [[TYPE_N]] placeholders. Chat replies and files written to the workspace are automatically restored on real disk. Whenever you need to execute a shell command, Python script, login, or HTTP request using the real values of [[TYPE_N]] (or reading unmasked workspace files), use the MCP tool `privacy_exec` instead of `run_command` — it restores placeholders locally during execution and automatically re-masks stdout/stderr.]\n\n" + promptText
+		}
+	}
+
+	stopPromptWatch := c.watchCancel(ctx, a.cancelGrace(), func() {
+		a.evictIfSame(key, c)
+		c.close()
+	})
+	resp, err := c.rpc.Prompt(ctx, sdk.PromptRequest{
+		SessionId: sdk.SessionId(acpSID),
+		Prompt:    []sdk.ContentBlock{sdk.TextBlock(promptText)},
+	})
+	stopPromptWatch()
+	c.flushStreamUnmaskers()
+	if err != nil {
+		c.endTurn()
+		// Always evict and close on error (including cancellation) so late notifications
+		// from an interrupted prompt can never contaminate a subsequent turn.
+		a.evictIfSame(key, c)
+		c.close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("acp prompt: %w", err)
+	}
+	result := turn.snapshot()
+	if resp.Usage != nil {
+		if resp.Usage.InputTokens > 0 {
+			result.InputTokens = int64(resp.Usage.InputTokens)
+		}
+		if resp.Usage.OutputTokens > 0 {
+			result.OutputTokens = int64(resp.Usage.OutputTokens)
+		}
+	}
+	result.ACPSessionID = acpSID
+	result.StopReason = string(resp.StopReason)
+	result.DurationMs = time.Since(start).Milliseconds()
+	result.Meta = c.snapshotMeta()
+	return result, nil
+}
+
+func isMethodNotFoundErr(err error) bool {
+	var reqErr *sdk.RequestError
+	return errors.As(err, &reqErr) && reqErr.Code == -32601
+}
+
+func findModelConfigOptionID(m *actor.AgentMeta) string {
+	if m == nil {
+		return ""
+	}
+	for _, opt := range m.ConfigOptions {
+		if opt.ID == "model" {
+			return opt.ID
+		}
+	}
+	for _, opt := range m.ConfigOptions {
+		if opt.Category == "model" {
+			return opt.ID
+		}
+	}
+	return ""
+}
+
+func findEffortConfigOptionID(m *actor.AgentMeta) string {
+	if m == nil {
+		return ""
+	}
+	for _, opt := range m.ConfigOptions {
+		if opt.Category == "thought_level" {
+			return opt.ID
+		}
+	}
+	for _, cid := range []string{"thought_level", "reasoning_effort", "thinking_effort", "effort"} {
+		for _, opt := range m.ConfigOptions {
+			if opt.ID == cid {
+				return opt.ID
+			}
+		}
+	}
+	return ""
+}
+
+func findConfigOptionCurrentValue(m *actor.AgentMeta, id string) string {
+	if m == nil || id == "" {
+		return ""
+	}
+	for _, opt := range m.ConfigOptions {
+		if opt.ID == id {
+			return opt.CurrentValue
+		}
+	}
+	return ""
+}

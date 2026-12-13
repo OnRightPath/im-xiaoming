@@ -1,0 +1,359 @@
+/* ==========================================================================
+   Original im 小明 Liquid Glass Prose, Floating Inline Chips, Glass Code Cards
+   ========================================================================== */
+
+.prose {
+  font-size: 14.5px;
+  line-height: var(--chat-prose-line-height, 1.76);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  word-break: break-word;
+}
+
+.prose > *:first-child { margin-top: 0; }
+.prose > *:last-child { margin-bottom: 0; }
+
+.prose h1, .prose h2, .prose h3, .prose h4 {
+  font-weight: 600;
+  line-height: 1.38;
+  margin: 1.1em 0 0.45em;
+  letter-spacing: 0;
+  text-wrap: balance;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+.prose h1 { font-size: 1.32em; }
+.prose h2 { font-size: 1.16em; }
+.prose h3 { font-size: 1.04em; }
+
+.prose p {
+  margin: 0.58em 0;
+  text-wrap: pretty;
+}
+.prose strong {
+  font-weight: 600;
+  color: var(--prose-strong-color, var(--vibrancy-text-primary, var(--ink-primary)));
+  letter-spacing: 0;
+}
+.prose ul, .prose ol { margin: 0.5em 0; padding-left: 1.45em; }
+.prose li { margin: 0.28em 0; }
+
+.prose blockquote {
+  margin: 0.78em 0;
+  padding: 6px 12px 6px 14px;
+  border-left: 3px solid color-mix(in srgb, var(--link-color) 58%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--glass-bg-subtle);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+}
+
+/* Tactile convex monochrome glacier micro-capsules (Braille-like raised relief) */
+.prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.91em;
+  font-weight: 500;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  background: var(--glass-inline-chip-sheen), var(--glass-inline-code-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-inline-code-border);
+  border-top-color: var(--glass-inline-chip-rim-top);
+  border-left-color: var(--glass-inline-chip-rim-left);
+  border-bottom-color: var(--glass-inline-chip-rim-bottom);
+  box-shadow: var(--glass-inline-chip-shadow);
+  padding: 0.08em 0.44em;
+  margin: 0 0.14em;
+  border-radius: 6.5px;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  text-shadow: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  vertical-align: baseline;
+  transition:
+    background 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.prose a {
+  color: var(--prose-link-color, var(--link-color));
+  text-decoration: underline;
+  text-decoration-color: var(--prose-link-underline, color-mix(in srgb, var(--link-color) 56%, transparent));
+  text-decoration-thickness: 1.25px;
+  text-underline-offset: 3.5px;
+  transition: text-decoration-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.prose a:hover {
+  color: var(--prose-link-hover, var(--link-hover, var(--link-color)));
+  text-decoration-color: var(--prose-link-underline-hover, var(--link-hover, var(--link-color)));
+}
+
+/* Clickable file links and file-path inline capsules */
+.prose .file-ref-link {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--prose-link-color, var(--link-color));
+}
+.prose .file-ref-link:hover {
+  color: var(--prose-link-hover, var(--link-hover, var(--link-color)));
+}
+.prose :not(pre) > code.file-ref-code,
+.prose a.file-ref-link > code {
+  display: inline-block;
+  line-height: 1.32;
+  padding: 0.04em 0.44em;
+  vertical-align: baseline;
+  overflow: clip;
+  cursor: pointer;
+  color: var(--prose-chip-link-color, var(--link-color));
+  background: var(--prose-chip-link-bg, var(--glass-inline-code-bg));
+  border-color: var(--prose-chip-link-border, var(--glass-inline-code-border));
+  border-top-color: color-mix(in srgb, var(--link-color) 28%, var(--glass-inline-chip-rim-top));
+  border-left-color: var(--prose-chip-link-border, var(--glass-inline-chip-rim-left));
+  border-bottom-color: var(--prose-chip-link-border-bottom, var(--link-color));
+  box-shadow: var(--prose-chip-link-shadow, var(--glass-inline-chip-shadow));
+  transition:
+    background 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    box-shadow 160ms var(--ease-liquid),
+    color 140ms var(--ease-out),
+    filter 140ms var(--ease-out);
+}
+.prose :not(pre) > code.file-ref-code:hover,
+.prose a.file-ref-link:hover > code {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--link-color) 20%, transparent) 0%, var(--glass-inline-code-bg) 100%);
+  border-color: color-mix(in srgb, var(--link-color) 48%, var(--glass-inline-code-border));
+  border-top-color: color-mix(in srgb, var(--link-color) 42%, var(--glass-inline-chip-rim-top));
+  border-bottom-color: var(--prose-link-underline-hover, var(--link-color));
+  box-shadow: var(--glass-inline-chip-shadow-hover);
+  color: var(--prose-chip-link-hover, var(--link-hover, var(--link-color)));
+}
+.prose :not(pre) > code.file-ref-code:active,
+.prose :not(pre) > code.file-ref-code[data-pressed='true'] {
+  filter: brightness(1.07);
+  border-color: color-mix(in srgb, var(--link-color) 58%, var(--glass-inline-code-border));
+  box-shadow: var(--glass-refract-rim), var(--glass-refract-glow);
+  transition-duration: 85ms;
+}
+
+.prose pre {
+  margin: 0.75em 0;
+  padding: 0;
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.56;
+}
+.prose pre code {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  font-size: inherit;
+  font-variant-ligatures: none;
+  border-radius: 0;
+}
+
+/* Tables with frosted header */
+.prose table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0.85em 0;
+  font-size: 13px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--glass-bg-subtle);
+}
+.prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+.prose .katex-display,
+.math-text .katex-display,
+.wb-formula-tex .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35em 0;
+  margin: 0.65em 0;
+  -webkit-overflow-scrolling: touch;
+}
+.wb-formula-tex .katex-display {
+  margin: 0.15em 0;
+}
+.prose .katex,
+.math-text .katex {
+  font-size: 1.08em;
+  color: inherit;
+}
+.math-text .katex {
+  white-space: normal;
+}
+.math-text .katex-display {
+  display: block;
+  white-space: normal;
+}
+.user-bubble .katex-display,
+.thinking-body .katex-display,
+.step-thought-body .katex-display {
+  margin: 0.3em 0;
+}
+.katex .katex-mathml {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.prose code.math-pending,
+.math-text code.math-pending,
+.wb-formula-tex code.math-pending {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0 0.15em;
+  margin: 0;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  opacity: 0.85;
+}
+.prose pre.math-pending,
+.math-text pre.math-pending,
+.wb-formula-tex pre.math-pending {
+  margin: 0.6em 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-bg-subtle);
+  text-align: center;
+  white-space: pre-wrap;
+}
+.prose th, .prose td {
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--glass-border);
+  text-align: left;
+}
+.prose tr:last-child td {
+  border-bottom: none;
+}
+.prose th {
+  background: var(--glass-header-bg);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  font-weight: 600;
+  font-size: 12px;
+}
+
+/* Unified diff styling */
+.diff-view {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+.diff-line {
+  padding: 1px 12px;
+  white-space: pre;
+}
+.diff-line.add {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.diff-line.del {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.diff-line.hunk {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* Interactive SVG Whiteboard Semantic Palette & Dynamic Step/Say Engine */
+.wb-svg-scope {
+  --ink: #16202b;
+  --ink-2: #465363;
+  --ink-3: #7a8491;
+  --rule: #dce1e7;
+  --sheet: #ffffff;
+  --paper: #f2f4f7;
+  --code-bg: #edf0f4;
+  --accent: #2e44c6;
+  --accent-soft: #e8ebfb;
+  --marker: #ffe07a;
+  --ok: #1c7a51;
+  --r-causes: #b4590a;
+  --r-contrast: #b3261e;
+}
+[data-theme='dark'] .wb-svg-scope,
+[data-theme-base='dark'] .wb-svg-scope {
+  --ink: #e4e9ef;
+  --ink-2: #a1aab8;
+  --ink-3: #626b7a;
+  --rule: #282f3b;
+  --sheet: #191d25;
+  --paper: #11141a;
+  --code-bg: #1e242f;
+  --accent: #7aa2ff;
+  --accent-soft: #202a44;
+  --marker: #e3be4a;
+  --ok: #4ec992;
+  --r-causes: #f0a35e;
+  --r-contrast: #f2867c;
+}
+.wb-stage svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+.wb-stage svg text {
+  fill: var(--ink);
+}
+.wb-stage [data-step],
+.wb-stage [data-say] {
+  transition: opacity 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+.wb-stage.wb-streaming [data-step],
+.wb-stage.wb-streaming [data-say] {
+  transition: none;
+}
+.wb-stage .st-said {
+  opacity: 0.34 !important;
+}
+.wb-stage .st-off {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+@media (max-width: 768px) {
+  .prose {
+    font-size: 14px;
+  }
+  .prose pre {
+    padding: 10px 12px;
+    font-size: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .prose table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    font-size: 12.5px;
+  }
+  .prose th,
+  .prose td {
+    padding: 6px 9px;
+    white-space: nowrap;
+  }
+  .prose blockquote {
+    padding: 5px 10px 5px 12px;
+  }
+  .diff-view {
+    font-size: 11.5px;
+    -webkit-overflow-scrolling: touch;
+  }
+}

@@ -1,0 +1,309 @@
+package acp
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
+)
+
+func TestBuildAgentSandboxMounts_IsolatedDefaultZeroHostCredentialsAndZeroRW(t *testing.T) {
+	tmp := t.TempDir()
+	tc := &tenant.Context{
+		UserID:        4,
+		Username:      "alice",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(tmp, "ws-alice"),
+		SkillsRoot:    filepath.Join(tmp, "skills-alice"),
+		RuntimeRoot:   filepath.Join(tmp, "runtime-alice"),
+	}
+
+	// Admin gets no extra bwrap mounts (runs directly).
+	adminTC := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin}
+	require.Nil(t, buildAgentSandboxMounts(adminTC, &store.AgentRecord{ID: "codex", Backend: "codex"}, nil, AuthPolicyIsolated))
+
+	agents := []*store.AgentRecord{
+		{ID: "codex", Backend: "codex", Command: "/home/u/.local/share/im-xiaoming/codex-acp-bin/npx"},
+		{ID: "antigravity", Backend: "antigravity", Command: "/home/u/.local/bin/agy"},
+		{ID: "kimi", Backend: "kimi", Command: "/home/u/.kimi-code/bin/kimi"},
+		{ID: "claude", Backend: "claude", Command: "/home/u/.local/bin/claude"},
+		{ID: "pi", Backend: "pi", Command: "/usr/bin/npx"},
+		{ID: "opencode", Backend: "opencode", Command: "/home/u/.local/bin/opencode"},
+		{ID: "minimax", Backend: "minimax", Command: "/home/u/.local/bin/mcode"},
+		{ID: "commandcode", Backend: "commandcode", Command: "/home/u/.local/bin/cmdc"},
+	}
+
+	for _, ag := range agents {
+		mounts := buildAgentSandboxMounts(tc, ag, map[string]string{
+			"IM_XIAOMING_HOST_CODEX_HOME": "/home/u/.codex",
+		}, AuthPolicyIsolated)
+		for _, m := range mounts {
+			require.True(t, m.ReadOnly, "agent %s must NEVER receive RW host mount: %+v", ag.ID, m)
+			require.NotContains(t, m.Src, "agent-accounts")
+			require.NotContains(t, m.Src, "auth.json")
+			require.NotContains(t, m.Src, "credentials")
+			require.NotContains(t, m.Src, "oauth")
+			require.NotContains(t, m.Src, "acp_token")
+			require.NotContains(t, m.Src, "config.yaml")
+			require.NotContains(t, m.Src, "config.toml")
+			require.NotContains(t, m.Src, "hooks.json")
+			require.NotContains(t, m.Src, "mcp_config.json")
+		}
+	}
+}
+
+func TestBuildAgentSandboxMounts_SharedROStagesLeafAuthAndNeverMountsHostAuthRW(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHostCodex := filepath.Join(tmp, "host-codex")
+	require.NoError(t, os.MkdirAll(fakeHostCodex, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(fakeHostCodex, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-test"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(fakeHostCodex, "history.jsonl"), []byte("admin-secret-chat\n"), 0o600))
+
+	tc := &tenant.Context{
+		UserID:        4,
+		Username:      "alice",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(tmp, "ws-alice"),
+		SkillsRoot:    filepath.Join(tmp, "skills-alice"),
+		RuntimeRoot:   filepath.Join(tmp, "runtime-alice"),
+	}
+	require.NoError(t, tc.EnsureDirs())
+
+	// Codex stages ONLY auth.json & config.toml into tenant's isolated .codex; never mounts host .codex or copies history.
+	codexMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "codex", Backend: "codex", Command: "/home/u/.local/share/im-xiaoming/codex-acp-bin/npx"}, map[string]string{
+		"IM_XIAOMING_HOST_CODEX_HOME": fakeHostCodex,
+	}, AuthPolicySharedRO)
+	for _, m := range codexMounts {
+		require.True(t, m.ReadOnly, "shared-ro must NEVER return RW mount: %+v", m)
+		require.NotContains(t, m.Src, "agent-accounts")
+		require.NotEqual(t, fakeHostCodex, m.Src, "must not mount entire host .codex directory")
+	}
+	stagedAuth := filepath.Join(tc.RuntimeRoot, "home", ".codex", "auth.json")
+	raw, err := os.ReadFile(stagedAuth)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "sk-test")
+	// Admin history must NEVER be staged into tenant runtime.
+	_, histErr := os.Stat(filepath.Join(tc.RuntimeRoot, "home", ".codex", "history.jsonl"))
+	require.True(t, os.IsNotExist(histErr))
+
+	// Modifying the tenant's staged copy must NEVER affect the host file.
+	require.NoError(t, os.WriteFile(stagedAuth, []byte("tenant-tampered"), 0o600))
+	hostRaw, err := os.ReadFile(filepath.Join(fakeHostCodex, "auth.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(hostRaw), "sk-test")
+
+	// Admin-only agent-accounts must never be staged or mounted even in shared-ro mode.
+	teamDir := filepath.Join(tmp, "agent-accounts", "codex-1")
+	require.NoError(t, os.MkdirAll(teamDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(teamDir, "auth.json"), []byte("team-secret"), 0o600))
+	tc2 := &tenant.Context{
+		UserID:        5,
+		Username:      "bob",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(tmp, "ws-bob"),
+		SkillsRoot:    filepath.Join(tmp, "skills-bob"),
+		RuntimeRoot:   filepath.Join(tmp, "runtime-bob"),
+	}
+	require.NoError(t, tc2.EnsureDirs())
+	teamMounts := buildAgentSandboxMounts(tc2, &store.AgentRecord{ID: "codex-team", Backend: "codex"}, map[string]string{
+		"IM_XIAOMING_HOST_CODEX_HOME": teamDir,
+	}, AuthPolicySharedRO)
+	for _, m := range teamMounts {
+		require.True(t, m.ReadOnly)
+		require.NotContains(t, m.Src, "agent-accounts")
+	}
+	_, teamStagedErr := os.Stat(filepath.Join(tc2.RuntimeRoot, "home", ".codex", "auth.json"))
+	require.True(t, os.IsNotExist(teamStagedErr))
+
+	// Antigravity mounts only immutable bin/builtin RO, never ~/.gemini or hooks/mcp/conversations.
+	agMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "antigravity", Backend: "antigravity", Command: "/home/u/.local/bin/agy"}, nil, AuthPolicySharedRO)
+	for _, m := range agMounts {
+		require.True(t, m.ReadOnly, "antigravity mount must be read-only: %+v", m)
+		require.False(t, strings.HasSuffix(m.Src, "/.gemini"), "must not mount entire ~/.gemini dir")
+		require.NotContains(t, m.Src, "hooks.json")
+		require.NotContains(t, m.Src, "mcp_config.json")
+		require.NotContains(t, m.Src, "conversations")
+	}
+
+	// Claude never mounts ~/.claude or settings.json.
+	claudeMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "claude", Backend: "claude", Command: "/home/u/.local/bin/claude"}, nil, AuthPolicySharedRO)
+	for _, m := range claudeMounts {
+		require.True(t, m.ReadOnly)
+		require.False(t, strings.HasSuffix(m.Src, "/.claude"))
+		require.NotContains(t, m.Src, "settings.json")
+	}
+}
+
+func TestInjectCodexEnv_IsolatesNonAdminCodexHome(t *testing.T) {
+	tmp := t.TempDir()
+	tc := &tenant.Context{
+		UserID:        7,
+		Username:      "bob",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(tmp, "ws"),
+		SkillsRoot:    filepath.Join(tmp, "skills"),
+		RuntimeRoot:   filepath.Join(tmp, "rt"),
+	}
+	env := map[string]string{"CODEX_HOME": "/host/admin/.codex"}
+	injectCodexEnv(tc, env, AuthPolicyIsolated)
+
+	require.Equal(t, filepath.Join(tc.RuntimeRoot, "home", ".codex"), env["CODEX_HOME"])
+	require.Empty(t, env["IM_XIAOMING_HOST_CODEX_HOME"])
+	require.Empty(t, env["OPENAI_API_KEY"])
+}
+
+func TestSandbox_WithMountsKeepsOtherTenantWorkspaceHidden(t *testing.T) {
+	eng := sandbox.NewEngine(sandbox.ModeStrict, false)
+	_, ok := eng.Probe()
+	if !ok {
+		t.Skip("bwrap unavailable in this environment")
+	}
+
+	tmp := t.TempDir()
+	aliceWS := filepath.Join(tmp, "ws-alice")
+	bobWS := filepath.Join(tmp, "ws-bob")
+	require.NoError(t, os.MkdirAll(aliceWS, 0o755))
+	require.NoError(t, os.MkdirAll(bobWS, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(aliceWS, "ok.txt"), []byte("alice-data"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bobWS, "secret.txt"), []byte("bob-secret"), 0o644))
+
+	tc := &tenant.Context{
+		UserID:        4,
+		Username:      "alice",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: aliceWS,
+		SkillsRoot:    filepath.Join(tmp, "skills-alice"),
+		RuntimeRoot:   filepath.Join(tmp, "runtime-alice"),
+	}
+
+	script := "cat ok.txt && test ! -e " + bobWS + "/secret.txt"
+	spec, err := eng.WrapCommandWithMounts(tc, aliceWS, "/bin/sh", []string{"-c", script}, nil, nil)
+	require.NoError(t, err)
+	require.True(t, spec.Sandboxed)
+
+	cmd := exec.Command(spec.Binary, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = spec.Env
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "output: %s", string(out))
+	require.Equal(t, "alice-data", strings.TrimSpace(string(out)))
+}
+
+func TestLiveNonAdminAgentProbesInStrictBwrap(t *testing.T) {
+	if os.Getenv("IM_XIAOMING_LIVE_NONADMIN_PROBE") == "" {
+		t.Skip("set IM_XIAOMING_LIVE_NONADMIN_PROBE=1 to probe live host ACP agents as non-admin")
+	}
+	dataDir := os.Getenv("IM_XIAOMING_DATA_DIR")
+	if dataDir == "" {
+		dataDir = filepath.Join(os.Getenv("HOME"), ".im-xiaoming")
+	}
+	ctrl, err := store.NewControlStore(dataDir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+
+	tmp := t.TempDir()
+	tc := &tenant.Context{
+		UserID:        999,
+		Username:      "smoke-nonadmin",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(tmp, "ws"),
+		SkillsRoot:    filepath.Join(tmp, "skills"),
+		RuntimeRoot:   filepath.Join(tmp, "rt"),
+	}
+	ad := NewAdapter(policy.NewGate(nil), sandbox.NewEngine(sandbox.ModeStrict, false))
+	ad.SetNonAdminAuthPolicy(AuthPolicySharedRO)
+	defer ad.CloseAll()
+
+	agents, err := ctrl.ListAgents()
+	require.NoError(t, err)
+	for _, ag := range agents {
+		if !ag.Enabled || ag.AdminOnly || ag.ID == "commandcode" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		meta, err := ad.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot)
+		cancel()
+		require.NoError(t, err, "agent %s (%s) failed non-admin bwrap probe", ag.ID, ag.Name)
+		t.Logf("OK %s (%s): modes=%d opts=%d", ag.ID, ag.Name, len(meta.Modes), len(meta.ConfigOptions))
+	}
+}
+
+func TestLiveNonAdminAgentTurnsInStrictBwrap(t *testing.T) {
+	if os.Getenv("IM_XIAOMING_LIVE_NONADMIN_TURN") == "" {
+		t.Skip("set IM_XIAOMING_LIVE_NONADMIN_TURN=1 to run live non-admin turns in strict bwrap")
+	}
+	dataDir := os.Getenv("IM_XIAOMING_DATA_DIR")
+	if dataDir == "" {
+		dataDir = filepath.Join(os.Getenv("HOME"), ".im-xiaoming")
+	}
+	ctrl, err := store.NewControlStore(dataDir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+
+	tmp := t.TempDir()
+	tc := &tenant.Context{
+		UserID:        999,
+		Username:      "smoke-nonadmin",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(tmp, "ws"),
+		SkillsRoot:    filepath.Join(tmp, "skills"),
+		RuntimeRoot:   filepath.Join(tmp, "rt"),
+	}
+	require.NoError(t, tc.EnsureDirs())
+
+	ad := NewAdapter(policy.NewGate(nil), sandbox.NewEngine(sandbox.ModeStrict, false))
+	ad.SetNonAdminAuthPolicy(AuthPolicySharedRO)
+	defer ad.CloseAll()
+
+	filterRaw := strings.TrimSpace(os.Getenv("IM_XIAOMING_LIVE_NONADMIN_AGENTS"))
+	filter := map[string]bool{}
+	if filterRaw != "" {
+		for _, id := range strings.Split(filterRaw, ",") {
+			if s := strings.TrimSpace(id); s != "" {
+				filter[s] = true
+			}
+		}
+	}
+
+	agents, err := ctrl.ListAgents()
+	require.NoError(t, err)
+	for _, ag := range agents {
+		if !ag.Enabled || ag.AdminOnly {
+			continue
+		}
+		if len(filter) > 0 && !filter[ag.ID] {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		var out strings.Builder
+		res, runErr := ad.RunTurn(ctx, actor.RunRequest{
+			Tenant:   tc,
+			ThreadID: "live-turn-" + ag.ID,
+			Agent:    ag,
+			CWD:      tc.WorkspaceRoot,
+			Profile:  actor.ProfileChat,
+			Prompt:   "Reply with exactly one word: PONG",
+			OnEvent: func(ev actor.StreamEvent) {
+				if ev.Type == "delta" || ev.Type == "chunk" || ev.Type == "text" {
+					if s, ok := ev.Data.(string); ok {
+						out.WriteString(s)
+					}
+				}
+			},
+		})
+		cancel()
+		require.NoError(t, runErr, "agent %s (%s) failed live non-admin turn", ag.ID, ag.Name)
+		t.Logf("PASS %s (%s): stop=%s reply=%q", ag.ID, ag.Name, res.StopReason, strings.TrimSpace(out.String()))
+	}
+}

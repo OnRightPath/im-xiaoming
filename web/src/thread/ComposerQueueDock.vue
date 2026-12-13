@@ -1,0 +1,363 @@
+<script setup lang="ts">
+import { t as tr } from '@/i18n'
+import { computed } from 'vue'
+import { ArrowUpToLine, ChevronDown, ChevronUp, Trash2, X, Zap } from 'lucide-vue-next'
+import type { QueueItem } from '@/kernel/types'
+
+const props = defineProps<{
+  items: QueueItem[]
+  expanded: boolean
+  running: boolean
+  catchPulse: boolean
+  zapPulseId: string
+}>()
+
+const emit = defineEmits<{
+  'update:expanded': [val: boolean]
+  prioritize: [itemId: string, interrupt: boolean]
+  remove: [itemId: string]
+  clear: []
+}>()
+
+const lastItem = computed(() =>
+  props.items.length ? props.items[props.items.length - 1] : null,
+)
+</script>
+
+<template>
+  <div
+    v-if="items.length && lastItem"
+    class="queue-dock"
+    :class="{ expanded, 'catch-pulse': catchPulse }"
+  >
+    <!-- Expanded Thin-Glass Queue List (shows all queued items in execution order) -->
+    <div v-if="expanded" class="queue-panel">
+      <div class="queue-panel-head">
+        <span class="queue-dot" />
+        <span class="queue-label">{{ tr("排队") }} {{ items.length }}</span>
+        <span class="queue-sub">{{ tr("按顺序依次执行") }}</span>
+        <div class="queue-head-ops">
+          <button
+            type="button"
+            class="queue-act-btn"
+            :title="tr('收起队列')"
+            @click="emit('update:expanded', false)"
+          >
+            <ChevronDown :size="13" />
+          </button>
+          <button
+            type="button"
+            class="queue-act-btn danger"
+            :title="tr('清空全部排队')"
+            @click="emit('clear')"
+          >
+            <Trash2 :size="12" />
+          </button>
+        </div>
+      </div>
+
+      <div class="queue-list">
+        <div v-for="(item, idx) in items" :key="item.id" class="queue-item">
+          <span class="queue-idx" :class="{ next: idx === 0 }">
+            {{ idx === 0 ? tr("下一条") : `#${idx + 1}` }}
+          </span>
+          <span class="queue-item-text" :title="item.content">{{ item.content }}</span>
+          <span v-if="idx === items.length - 1 && items.length > 1" class="queue-latest-tag"> {{ tr("最新") }} </span>
+          <div class="queue-item-ops">
+            <button
+              v-if="idx > 0"
+              type="button"
+              class="queue-act-btn"
+              :title="tr('插队到最前（下一条执行）')"
+              @click="emit('prioritize', item.id, false)"
+            >
+              <ArrowUpToLine :size="12" />
+            </button>
+            <button
+              type="button"
+              class="queue-act-btn accent"
+              :class="{ 'zap-spark': zapPulseId === item.id }"
+              :title="running ? tr('立即插队（打断当前并马上执行）') : tr('置顶优先执行')"
+              @click="emit('prioritize', item.id, running)"
+            >
+              <Zap :size="12" />
+            </button>
+            <button
+              type="button"
+              class="queue-act-btn danger"
+              :title="tr('移除这条排队消息')"
+              @click="emit('remove', item.id)"
+            >
+              <X :size="12" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Collapsed Thin-Glass Queue Strip (defaults to showing the LAST queued item) -->
+    <div v-else class="queue-strip">
+      <button
+        type="button"
+        class="queue-summary-btn"
+        :title="items.length > 1 ? tr('点击展开全部排队消息') : tr('点击查看完整排队消息')"
+        @click="emit('update:expanded', true)"
+      >
+        <span class="queue-dot" />
+        <span class="queue-label">{{ tr("排队") }} {{ items.length }}</span>
+        <span class="queue-preview">{{ lastItem.content }}</span>
+      </button>
+
+      <div class="queue-strip-ops">
+        <button
+          v-if="items.length > 1"
+          type="button"
+          class="queue-act-btn"
+          :title="tr('将最新这条插队到最前（下一条执行）')"
+          @click="emit('prioritize', lastItem.id, false)"
+        >
+          <ArrowUpToLine :size="12" />
+        </button>
+        <button
+          type="button"
+          class="queue-act-btn accent"
+          :class="{ 'zap-spark': zapPulseId === lastItem.id }"
+          :title="running ? tr('立即插队（打断当前并马上执行这条）') : tr('立即优先执行')"
+          @click="emit('prioritize', lastItem.id, running)"
+        >
+          <Zap :size="12" />
+        </button>
+        <button
+          type="button"
+          class="queue-act-btn"
+          :title="items.length > 1 ? tr('展开全部 {0} 条', [items.length]) : tr('展开详情')"
+          @click="emit('update:expanded', true)"
+        >
+          <ChevronUp :size="13" />
+        </button>
+        <button
+          type="button"
+          class="queue-act-btn danger"
+          :title="tr('清空队列')"
+          @click="emit('clear')"
+        >
+          <Trash2 :size="12" />
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.queue-dock {
+  margin-bottom: 8px;
+  transform-origin: center bottom;
+  animation: queueStripEnter 280ms var(--ease-recoil);
+}
+@keyframes queueStripEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.queue-dock.catch-pulse {
+  animation: queueCatch 380ms var(--ease-recoil);
+}
+@keyframes queueCatch {
+  0% { transform: scale(0.96) translateY(4px); }
+  45% { transform: scale(1.018) translateY(-2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.queue-strip,
+.queue-panel {
+  border-radius: 13px;
+  background: var(--glass-queue-bg);
+  background-clip: padding-box;
+  border: none;
+  box-shadow: var(--glass-queue-shadow);
+  backdrop-filter: var(--glass-queue-blur);
+  -webkit-backdrop-filter: var(--glass-queue-blur);
+  font-size: var(--ui-font-control);
+}
+
+.queue-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px 5px 12px;
+}
+.queue-summary-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--ui-control-h-sm);
+  text-align: left;
+}
+.queue-strip-ops,
+.queue-head-ops,
+.queue-item-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.queue-panel {
+  padding: 6px 8px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.queue-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 2px 3px 5px;
+}
+.queue-sub {
+  font-size: var(--ui-font-meta);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 186px;
+  overflow-y: auto;
+}
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 4px 4px 7px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--glass-tint) 16%, transparent);
+  transition: background 120ms var(--ease-out);
+}
+.queue-item:hover {
+  background: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+}
+.queue-idx {
+  font-size: var(--ui-font-meta);
+  font-weight: 600;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ink-muted) 10%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.queue-idx.next {
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 13%, transparent);
+}
+.queue-item-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  font-size: var(--ui-font-sub);
+  line-height: 1.42;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.queue-latest-tag {
+  font-size: var(--ui-font-meta);
+  font-weight: 500;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.queue-act-btn {
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  transition:
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out),
+    box-shadow 170ms var(--ease-liquid),
+    filter 150ms var(--ease-out);
+}
+.queue-act-btn:active {
+  filter: brightness(1.07);
+  color: var(--accent-color);
+  box-shadow: var(--glass-refract-rim), var(--glass-refract-glow);
+  transition-duration: 80ms;
+}
+.queue-act-btn.zap-spark {
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+  animation: zapSpark 280ms var(--ease-liquid);
+}
+@keyframes zapSpark {
+  0% { filter: brightness(1.16); box-shadow: var(--glass-refract-rim), var(--glass-refract-glow); }
+  100% { filter: brightness(1); box-shadow: none; }
+}
+.queue-act-btn:hover {
+  background: color-mix(in srgb, var(--glass-tint) 42%, transparent);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+.queue-act-btn.accent:hover {
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
+}
+.queue-act-btn.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.queue-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-color);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-color) 60%, transparent);
+  flex-shrink: 0;
+}
+.queue-dock.catch-pulse .queue-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-color);
+  animation: dotRipple 420ms var(--ease-tactile) forwards;
+}
+@keyframes dotRipple {
+  0% { transform: scale(0.7); opacity: 0.9; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+.queue-label {
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.queue-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+}
+</style>

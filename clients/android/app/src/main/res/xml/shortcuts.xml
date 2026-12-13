@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_server"
+        android:shortcutId="switch_server"
+        android:shortcutLongLabel="@string/shortcut_server_long"
+        android:shortcutShortLabel="@string/shortcut_server_short">
+        <intent
+            android:action="io.github.onrightpath.imxiaoming.ACTION_SERVER_SETTINGS"
+            android:targetClass="io.github.onrightpath.imxiaoming.MainActivity"
+            android:targetPackage="io.github.onrightpath.imxiaoming" />
+    </shortcut>
+</shortcuts>

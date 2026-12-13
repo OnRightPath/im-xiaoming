@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">im 小明</string>
+    <string name="shortcut_server_short">切换服务器</string>
+    <string name="shortcut_server_long">切换远程服务器</string>
+    <string name="error_title">无法连接到 im 小明</string>
+    <string name="retry">重试连接</string>
+    <string name="switch_server">切换服务器</string>
+    <string name="back_exit_hint">再按一次返回退出 im 小明</string>
+</resources>

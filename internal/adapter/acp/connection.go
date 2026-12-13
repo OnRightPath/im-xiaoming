@@ -1,0 +1,476 @@
+package acp
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	sdk "github.com/coder/acp-go-sdk"
+
+	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/privacy"
+	"im-xiaoming/internal/kernel/privacyfs"
+	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
+)
+
+type turnTrack struct {
+	mu              sync.Mutex
+	req             actor.RunRequest
+	inTok           int64
+	outTok          int64
+	contextUsed     int64
+	contextSize     int64
+	costUSD         float64
+	costBaseUSD     float64
+	textUnmasker    *privacy.StreamUnmasker
+	thoughtUnmasker *privacy.StreamUnmasker
+}
+
+func (t *turnTrack) snapshot() *actor.RunResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return &actor.RunResult{
+		InputTokens: t.inTok, OutputTokens: t.outTok, CostUSD: t.costUSD,
+		ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+	}
+}
+
+type connClient struct {
+	closeOnce        sync.Once
+	authBinding      string
+	adapter          *Adapter
+	tc               *tenant.Context
+	agent            *store.AgentRecord
+	threadID         string
+	cwd              string
+	cmd              *exec.Cmd
+	stdin            io.WriteCloser
+	stdout           io.Closer
+	pipeCloseOnce    sync.Once
+	rpc              *sdk.ClientSideConnection
+	privacyActive    bool
+	privacyMount     *privacyfs.Mount
+	privacyExecToken string
+	supportsLoad     bool
+	alive            atomic.Bool
+	lastUsed         atomic.Int64
+	inFlight         atomic.Int32
+
+	procMu    sync.Mutex
+	reaped    bool
+	waitErr   error
+	killTimer *time.Timer
+	waitDone  chan struct{}
+
+	stateMu        sync.RWMutex
+	acpSessionID   string
+	appliedMode    string
+	appliedModel   string
+	appliedEffort  string
+	sessionCostUSD float64
+	turn           *turnTrack
+	meta           *actor.AgentMeta
+
+	termMu                   sync.Mutex
+	termClosed               bool
+	terminals                map[string]*acpTerm
+	onBeforeRegisterTerminal func()
+}
+
+func (c *connClient) touch() {
+	c.lastUsed.Store(time.Now().UnixNano())
+}
+
+func (c *connClient) appliedConfig() (mode, model, effort string) {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.appliedMode, c.appliedModel, c.appliedEffort
+}
+
+func (c *connClient) setAppliedMode(v string) {
+	c.stateMu.Lock()
+	c.appliedMode = v
+	if c.meta != nil {
+		c.meta.CurrentMode = v
+	}
+	c.stateMu.Unlock()
+}
+
+func (c *connClient) setAppliedModel(v string) {
+	c.stateMu.Lock()
+	c.appliedModel = v
+	c.stateMu.Unlock()
+}
+
+func (c *connClient) setAppliedEffort(v string) {
+	c.stateMu.Lock()
+	c.appliedEffort = v
+	c.stateMu.Unlock()
+}
+
+func (c *connClient) updateConfigOptionCurrentValue(id, value string) {
+	if id == "" {
+		return
+	}
+	c.stateMu.Lock()
+	if c.meta != nil && len(c.meta.ConfigOptions) > 0 {
+		updated := make([]actor.ConfigOption, len(c.meta.ConfigOptions))
+		copy(updated, c.meta.ConfigOptions)
+		changed := false
+		for i := range updated {
+			if updated[i].ID == id {
+				updated[i].CurrentValue = value
+				changed = true
+				break
+			}
+		}
+		if changed {
+			c.meta.ConfigOptions = updated
+		}
+	}
+	c.stateMu.Unlock()
+}
+
+func (c *connClient) isAlive() bool {
+	if !c.alive.Load() || c.rpc == nil {
+		return false
+	}
+	select {
+	case <-c.rpc.Done():
+		c.alive.Store(false)
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *connClient) sessionIDValue() string {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.acpSessionID
+}
+
+func (c *connClient) snapshotMeta() *actor.AgentMeta {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	if c.meta == nil {
+		agentID := ""
+		if c.agent != nil {
+			agentID = c.agent.ID
+		}
+		return &actor.AgentMeta{AgentID: agentID}
+	}
+	cp := *c.meta
+	cp.Modes = append([]actor.OptionChoice(nil), c.meta.Modes...)
+	cp.ConfigOptions = append([]actor.ConfigOption(nil), c.meta.ConfigOptions...)
+	cp.Commands = append([]actor.SlashCommand(nil), c.meta.Commands...)
+	return &cp
+}
+
+func (c *connClient) beginTurn(req actor.RunRequest) *turnTrack {
+	t := &turnTrack{req: req}
+	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
+		t.textUnmasker = c.adapter.privacy.NewStreamUnmasker(req.Tenant.UserID, req.ThreadID)
+		t.thoughtUnmasker = c.adapter.privacy.NewStreamUnmasker(req.Tenant.UserID, req.ThreadID)
+	}
+	c.stateMu.Lock()
+	t.costBaseUSD = c.sessionCostUSD
+	c.turn = t
+	c.stateMu.Unlock()
+	return t
+}
+
+func (c *connClient) flushStreamUnmaskers() {
+	c.stateMu.RLock()
+	t := c.turn
+	c.stateMu.RUnlock()
+	if t == nil {
+		return
+	}
+	if t.thoughtUnmasker != nil {
+		if tail := t.thoughtUnmasker.Flush(); tail != "" {
+			c.emit(actor.StreamEvent{Type: "thought_delta", Data: map[string]string{"text": tail}})
+		}
+	}
+	if t.textUnmasker != nil {
+		if tail := t.textUnmasker.Flush(); tail != "" {
+			c.emit(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": tail}})
+		}
+	}
+}
+
+func (c *connClient) endTurn() {
+	c.stateMu.Lock()
+	c.turn = nil
+	c.stateMu.Unlock()
+}
+
+func (c *connClient) ensureSession(ctx context.Context, req actor.RunRequest) (string, bool, error) {
+	if existing := c.sessionIDValue(); existing != "" {
+		if req.ACPSessionID != "" && req.ACPSessionID == existing {
+			return existing, false, nil
+		}
+	}
+	mcps := c.sessionMCPServers()
+
+	if req.ACPSessionID != "" && c.supportsLoad {
+		if resp, err := c.rpc.LoadSession(ctx, sdk.LoadSessionRequest{
+			SessionId:  sdk.SessionId(req.ACPSessionID),
+			Cwd:        c.cwd,
+			McpServers: mcps,
+		}); err == nil {
+			c.installSession(req.ACPSessionID, resp.Modes, resp.ConfigOptions)
+			return req.ACPSessionID, false, nil
+		}
+	}
+	resp, err := c.rpc.NewSession(ctx, sdk.NewSessionRequest{
+		Cwd:        c.cwd,
+		McpServers: mcps,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	sid := string(resp.SessionId)
+	c.installSession(sid, resp.Modes, resp.ConfigOptions)
+	return sid, true, nil
+}
+
+// Both load and new return session-specific defaults. Never carry settings
+// from a previous session on the same subprocess into the new one.
+func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState, options []sdk.SessionConfigOption) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.meta.Modes = nil
+	c.meta.CurrentMode = ""
+	c.meta.ConfigOptions = nil
+	c.acpSessionID = sid
+	c.appliedMode = ""
+	c.appliedModel = ""
+	c.appliedEffort = ""
+	c.sessionCostUSD = 0
+	if modeState != nil {
+		c.meta.CurrentMode = string(modeState.CurrentModeId)
+		c.appliedMode = c.meta.CurrentMode
+		modes := make([]actor.OptionChoice, 0, len(modeState.AvailableModes))
+		for _, m := range modeState.AvailableModes {
+			desc := ""
+			if m.Description != nil {
+				desc = *m.Description
+			}
+			modes = append(modes, actor.OptionChoice{Value: string(m.Id), Name: m.Name, Description: desc})
+		}
+		c.meta.Modes = modes
+	}
+	if len(options) > 0 {
+		c.meta.ConfigOptions = extractConfigOptions(options)
+		if modelID := findModelConfigOptionID(c.meta); modelID != "" {
+			if liveModel := findConfigOptionCurrentValue(c.meta, modelID); liveModel != "" {
+				c.appliedModel = liveModel
+			}
+		}
+		if effortID := findEffortConfigOptionID(c.meta); effortID != "" {
+			if liveEffort := findConfigOptionCurrentValue(c.meta, effortID); liveEffort != "" {
+				c.appliedEffort = liveEffort
+			}
+		}
+	}
+}
+
+func extractConfigOptions(opts []sdk.SessionConfigOption) []actor.ConfigOption {
+	var out []actor.ConfigOption
+	for _, o := range opts {
+		if o.Select == nil {
+			continue
+		}
+		s := o.Select
+		co := actor.ConfigOption{
+			ID:           string(s.Id),
+			Name:         s.Name,
+			CurrentValue: string(s.CurrentValue),
+		}
+		if s.Category != nil {
+			co.Category = string(*s.Category)
+		}
+		if s.Options.Ungrouped != nil {
+			for _, item := range *s.Options.Ungrouped {
+				desc := ""
+				if item.Description != nil {
+					desc = *item.Description
+				}
+				co.Options = append(co.Options, actor.OptionChoice{
+					Value:       string(item.Value),
+					Name:        item.Name,
+					Description: desc,
+				})
+			}
+		} else if s.Options.Grouped != nil {
+			for _, grp := range *s.Options.Grouped {
+				for _, item := range grp.Options {
+					desc := ""
+					if item.Description != nil {
+						desc = *item.Description
+					}
+					co.Options = append(co.Options, actor.OptionChoice{
+						Value:       string(item.Value),
+						Name:        item.Name,
+						Description: desc,
+					})
+				}
+			}
+		}
+		out = append(out, co)
+	}
+	return out
+}
+
+func (c *connClient) sessionMCPServers() []sdk.McpServer {
+	servers := defaultMCPServers()
+	if c != nil && c.privacyExecToken != "" && c.adapter != nil && c.adapter.privacyExec != nil {
+		if sock := c.adapter.privacyExec.SocketPath(); sock != "" {
+			if selfBin, err := os.Executable(); err == nil && selfBin != "" {
+				servers = append(servers, sdk.McpServer{
+					Stdio: &sdk.McpServerStdio{
+						Name:    "privacy-exec",
+						Command: selfBin,
+						Args:    []string{"privacy-mcp"},
+						Env: []sdk.EnvVariable{
+							{Name: "IM_XIAOMING_PRIVACY_EXEC_SOCK", Value: sock},
+							{Name: "IM_XIAOMING_PRIVACY_EXEC_TOKEN", Value: c.privacyExecToken},
+						},
+					},
+				})
+			}
+		}
+	}
+	return servers
+}
+
+func defaultMCPServers() []sdk.McpServer {
+	home, _ := os.UserHomeDir()
+	sePath := filepath.Join(home, ".dsh", "plugins", "self-evolve", "dist", "adapters", "mcp-server.js")
+	if _, err := os.Stat(sePath); err == nil {
+		return []sdk.McpServer{
+			{
+				Stdio: &sdk.McpServerStdio{
+					Name:    "self-evolve",
+					Command: "node",
+					Args:    []string{sePath},
+					Env: []sdk.EnvVariable{
+						{Name: "SELF_EVOLVE_HOME", Value: filepath.Join(home, ".dsh", "self-evolve")},
+					},
+				},
+			},
+		}
+	}
+	return []sdk.McpServer{}
+}
+
+func (c *connClient) closePipes() {
+	c.pipeCloseOnce.Do(func() {
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+		if c.stdout != nil {
+			_ = c.stdout.Close()
+		}
+	})
+}
+
+func (c *connClient) watchCancel(ctx context.Context, grace time.Duration, onTimeout func()) func() {
+	if ctx == nil || ctx.Done() == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+		}
+		if grace > 0 {
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+			select {
+			case <-done:
+				return
+			case <-timer.C:
+			}
+		}
+		if onTimeout != nil {
+			onTimeout()
+		} else {
+			c.close()
+		}
+	}()
+	return func() { close(done) }
+}
+
+func (c *connClient) close() { c.closeOnce.Do(c.shutdown) }
+
+func (c *connClient) shutdown() {
+	c.alive.Store(false)
+	c.closePipes()
+
+	c.termMu.Lock()
+	c.termClosed = true
+	terms := make([]*acpTerm, 0, len(c.terminals))
+	for id, t := range c.terminals {
+		terms = append(terms, t)
+		delete(c.terminals, id)
+	}
+	c.termMu.Unlock()
+	for _, t := range terms {
+		t.kill()
+	}
+
+	c.procMu.Lock()
+	var pid int
+	if !c.reaped && c.cmd != nil && c.cmd.Process != nil {
+		pid = c.cmd.Process.Pid
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		c.killTimer = time.AfterFunc(800*time.Millisecond, func() {
+			c.procMu.Lock()
+			defer c.procMu.Unlock()
+			if !c.reaped {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		})
+	}
+	c.procMu.Unlock()
+
+	if c.waitDone != nil {
+		select {
+		case <-c.waitDone:
+		case <-time.After(3 * time.Second):
+			c.procMu.Lock()
+			if !c.reaped && pid > 0 {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+			c.procMu.Unlock()
+			select {
+			case <-c.waitDone:
+			case <-time.After(1 * time.Second):
+			}
+		}
+	}
+	for _, t := range terms {
+		select {
+		case <-t.done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	if c.privacyMount != nil {
+		_ = c.privacyMount.Close()
+	}
+	if c.privacyExecToken != "" && c.adapter != nil && c.adapter.privacyExec != nil {
+		c.adapter.privacyExec.RevokeSession(c.privacyExecToken)
+	}
+}

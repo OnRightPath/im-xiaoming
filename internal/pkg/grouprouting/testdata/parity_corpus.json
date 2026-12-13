@@ -1,0 +1,1040 @@
+{
+  "cases": [
+    {
+      "name": "single_mention",
+      "text": "<im-xiaoming-mention targets=\"B\">请回应 A 的质疑</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请回应 A 的质疑"
+          }
+        ],
+        "instruction": "请回应 A 的质疑",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "multiple_targets_trimmed",
+      "text": "<im-xiaoming-mention targets=\"A, B ,C\">各自表态</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B",
+          "C"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B",
+              "C"
+            ],
+            "parallel": false,
+            "instruction": "各自表态"
+          }
+        ],
+        "instruction": "各自表态",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "end_signal_only",
+      "text": "讨论已充分。<im-xiaoming-group-end/>",
+      "want": {
+        "found": false,
+        "end": true,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mention_and_end",
+      "text": "<im-xiaoming-mention targets=\"B\">请回应</im-xiaoming-mention><im-xiaoming-group-end/>",
+      "want": {
+        "found": true,
+        "end": true,
+        "goalSatisfied": false,
+        "speakers": [
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请回应"
+          }
+        ],
+        "instruction": "请回应",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "empty_targets_not_found",
+      "text": "<im-xiaoming-mention targets=\"\">空名单</im-xiaoming-mention>",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "no_targets_attr_not_found",
+      "text": "<im-xiaoming-mention>没有 targets</im-xiaoming-mention>",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "no_tag",
+      "text": "普通发言，没有标签",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "end_tag_with_spaces",
+      "text": "收尾 <im-xiaoming-group-end   />",
+      "want": {
+        "found": false,
+        "end": true,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "before_background_text",
+      "text": "A 的观点不错 <im-xiaoming-mention targets=\"B\">请回应</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请回应"
+          }
+        ],
+        "instruction": "请回应",
+        "before": "A 的观点不错",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "before_trimmed",
+      "text": "\n  A 的观点不错 \n <im-xiaoming-mention targets=\"B\">请回应</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请回应"
+          }
+        ],
+        "instruction": "请回应",
+        "before": "A 的观点不错",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "after_text",
+      "text": "<im-xiaoming-mention targets=\"B\">请回应</im-xiaoming-mention> 大家补充",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请回应"
+          }
+        ],
+        "instruction": "请回应",
+        "before": "",
+        "after": "大家补充",
+        "bcc": []
+      }
+    },
+    {
+      "name": "before_and_after",
+      "text": "背景 <im-xiaoming-mention targets=\"B\">请回应</im-xiaoming-mention> 收尾语",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请回应"
+          }
+        ],
+        "instruction": "请回应",
+        "before": "背景",
+        "after": "收尾语",
+        "bcc": []
+      }
+    },
+    {
+      "name": "private_single_target",
+      "text": "<im-xiaoming-mention targets=\"A\" private>你重点看性能</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "A"
+            ],
+            "content": "你重点看性能"
+          }
+        ]
+      }
+    },
+    {
+      "name": "public_and_private",
+      "text": "<im-xiaoming-mention targets=\"A,B\">请表态</im-xiaoming-mention><im-xiaoming-mention targets=\"C\" private>你留意边界</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "请表态"
+          }
+        ],
+        "instruction": "请表态",
+        "before": "",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "C"
+            ],
+            "content": "你留意边界"
+          }
+        ]
+      }
+    },
+    {
+      "name": "private_multiple_entries_order",
+      "text": "<im-xiaoming-mention targets=\"A,B\">表态</im-xiaoming-mention><im-xiaoming-mention targets=\"A\" private>给A一</im-xiaoming-mention><im-xiaoming-mention targets=\"B\" private>给B二</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "表态"
+          }
+        ],
+        "instruction": "表态",
+        "before": "",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "A"
+            ],
+            "content": "给A一"
+          },
+          {
+            "targets": [
+              "B"
+            ],
+            "content": "给B二"
+          }
+        ]
+      }
+    },
+    {
+      "name": "private_before_tag_not_in_before",
+      "text": "<im-xiaoming-mention targets=\"A\" private>私下话</im-xiaoming-mention>背景在此 <im-xiaoming-mention targets=\"A\">请回应</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "请回应"
+          }
+        ],
+        "instruction": "请回应",
+        "before": "背景在此",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "A"
+            ],
+            "content": "私下话"
+          }
+        ]
+      }
+    },
+    {
+      "name": "malformed_single_quotes_not_parsed",
+      "text": "<im-xiaoming-mention targets='A'>单引号</im-xiaoming-mention>",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "malformed_blank_targets",
+      "text": "<im-xiaoming-mention targets=\"   \">空白</im-xiaoming-mention>",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "unclosed_not_found",
+      "text": "<im-xiaoming-mention targets=\"A\">未闭合",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "nbsp_between_name_and_targets",
+      "text": "<im-xiaoming-mention targets=\"A\">NBSP</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "NBSP"
+          }
+        ],
+        "instruction": "NBSP",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "ideographic_space_separator",
+      "text": "<im-xiaoming-mention　targets=\"A\">全角空格</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "全角空格"
+          }
+        ],
+        "instruction": "全角空格",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "end_inside_private_not_end",
+      "text": "<im-xiaoming-mention targets=\"A\">表态</im-xiaoming-mention><im-xiaoming-mention targets=\"A\" private>如果没意见就 <im-xiaoming-group-end/> 收尾</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "表态"
+          }
+        ],
+        "instruction": "表态",
+        "before": "",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "A"
+            ],
+            "content": "如果没意见就 <im-xiaoming-group-end/> 收尾"
+          }
+        ]
+      }
+    },
+    {
+      "name": "dedup_targets_across_public_mentions",
+      "text": "<im-xiaoming-mention targets=\"A\">先说</im-xiaoming-mention><im-xiaoming-mention targets=\"A,B\">再说</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "先说"
+          },
+          {
+            "members": [
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "再说"
+          }
+        ],
+        "instruction": "先说\n\n再说",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "private_uppercase_attr_not_parsed",
+      "text": "<im-xiaoming-mention Targets=\"A\">大写属性</im-xiaoming-mention>",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "stray_close_tag_stripped_from_after",
+      "text": "<im-xiaoming-mention targets=\"A\">x</im-xiaoming-mention> y </im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "x"
+          }
+        ],
+        "instruction": "x",
+        "before": "",
+        "after": "y",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_parallel_single_tag",
+      "text": "<im-xiaoming-mention targets=\"A,B\" mode=\"parallel\">同时表态</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": true,
+            "instruction": "同时表态"
+          }
+        ],
+        "instruction": "同时表态",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_sequential_explicit",
+      "text": "<im-xiaoming-mention targets=\"A,B\" mode=\"sequential\">依次表态</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": false,
+            "instruction": "依次表态"
+          }
+        ],
+        "instruction": "依次表态",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_unknown_falls_back_sequential",
+      "text": "<im-xiaoming-mention targets=\"A\" mode=\"turbo\">照常</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "照常"
+          }
+        ],
+        "instruction": "照常",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_absent_is_sequential",
+      "text": "<im-xiaoming-mention targets=\"A\">照常</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "照常"
+          }
+        ],
+        "instruction": "照常",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_mixed_groups",
+      "text": "<im-xiaoming-mention targets=\"C\">先请 C</im-xiaoming-mention><im-xiaoming-mention targets=\"A,B\" mode=\"parallel\">再同时</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "C",
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "C"
+            ],
+            "parallel": false,
+            "instruction": "先请 C"
+          },
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": true,
+            "instruction": "再同时"
+          }
+        ],
+        "instruction": "先请 C\n\n再同时",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_parallel_with_user_target",
+      "text": "<im-xiaoming-mention targets=\"A,User\" mode=\"parallel\">同时</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "User"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "User"
+            ],
+            "parallel": true,
+            "instruction": "同时"
+          }
+        ],
+        "instruction": "同时",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_cross_group_dedup",
+      "text": "<im-xiaoming-mention targets=\"A,B\" mode=\"parallel\">并行</im-xiaoming-mention><im-xiaoming-mention targets=\"B,C\">串行</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B",
+          "C"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": true,
+            "instruction": "并行"
+          },
+          {
+            "members": [
+              "C"
+            ],
+            "parallel": false,
+            "instruction": "串行"
+          }
+        ],
+        "instruction": "并行\n\n串行",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_parallel_uppercase_value",
+      "text": "<im-xiaoming-mention targets=\"A,B\" mode=\"PARALLEL\">同时</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A",
+          "B"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A",
+              "B"
+            ],
+            "parallel": true,
+            "instruction": "同时"
+          }
+        ],
+        "instruction": "同时",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "mode_private_ignored_for_groups",
+      "text": "<im-xiaoming-mention targets=\"A\" private mode=\"parallel\">悄悄话</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "A"
+            ],
+            "content": "悄悄话"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mode_hyphenated_attr_not_matched",
+      "text": "<im-xiaoming-mention targets=\"A\" data-mode=\"parallel\">照常</im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "照常"
+          }
+        ],
+        "instruction": "照常",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "goal_satisfied_only",
+      "text": "<im-xiaoming-goal-satisfied/>",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": true,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "goal_satisfied_with_end",
+      "text": "<im-xiaoming-goal-satisfied/><im-xiaoming-group-end/>",
+      "want": {
+        "found": false,
+        "end": true,
+        "goalSatisfied": true,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "goal_satisfied_with_spaces",
+      "text": "<im-xiaoming-goal-satisfied  />",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": true,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "goal_satisfied_inside_private_not_satisfied",
+      "text": "<im-xiaoming-mention targets=\"A\" private>我想结束 <im-xiaoming-goal-satisfied/></im-xiaoming-mention>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": [
+          {
+            "targets": [
+              "A"
+            ],
+            "content": "我想结束 <im-xiaoming-goal-satisfied/>"
+          }
+        ]
+      }
+    },
+    {
+      "name": "goal_satisfied_with_mention",
+      "text": "已完成 <im-xiaoming-mention targets=\"A\">继续</im-xiaoming-mention> <im-xiaoming-goal-satisfied/>",
+      "want": {
+        "found": true,
+        "end": false,
+        "goalSatisfied": true,
+        "speakers": [
+          "A"
+        ],
+        "groups": [
+          {
+            "members": [
+              "A"
+            ],
+            "parallel": false,
+            "instruction": "继续"
+          }
+        ],
+        "instruction": "继续",
+        "before": "已完成",
+        "after": "",
+        "bcc": []
+      }
+    },
+    {
+      "name": "goal_satisfied_unclosed_not_matched",
+      "text": "<im-xiaoming-goal-satisfied",
+      "want": {
+        "found": false,
+        "end": false,
+        "goalSatisfied": false,
+        "speakers": [],
+        "groups": [],
+        "instruction": "",
+        "before": "",
+        "after": "",
+        "bcc": []
+      }
+    }
+  ],
+  "stripCases": [
+    {
+      "name": "strip_public_unwrapped",
+      "text": "<im-xiaoming-mention targets=\"A\">公开</im-xiaoming-mention>",
+      "want": "公开"
+    },
+    {
+      "name": "strip_private_dropped",
+      "text": "<im-xiaoming-mention targets=\"A\" private>秘密</im-xiaoming-mention>",
+      "want": ""
+    },
+    {
+      "name": "strip_public_keeps_surroundings",
+      "text": "前 <im-xiaoming-mention targets=\"A\">中</im-xiaoming-mention> 后",
+      "want": "前 中 后"
+    },
+    {
+      "name": "strip_unclosed_private_drops_tail",
+      "text": "前 <im-xiaoming-mention targets=\"A\" private>SECRET",
+      "want": "前"
+    },
+    {
+      "name": "strip_unclosed_after_public",
+      "text": "a PUB b <im-xiaoming-mention targets=\"A\" private>SECRET",
+      "want": "a PUB b"
+    },
+    {
+      "name": "strip_single_quotes_private",
+      "text": "前 <im-xiaoming-mention targets='A' private>秘密</im-xiaoming-mention> 后",
+      "want": "前  后"
+    },
+    {
+      "name": "strip_blank_targets_private",
+      "text": "前 <im-xiaoming-mention targets=\"   \" private>秘密</im-xiaoming-mention> 后",
+      "want": "前  后"
+    },
+    {
+      "name": "strip_uppercase_attr_private",
+      "text": "前 <im-xiaoming-mention Targets=\"A\" private>秘密</im-xiaoming-mention> 后",
+      "want": "前  后"
+    },
+    {
+      "name": "strip_no_attr_private",
+      "text": "前 <im-xiaoming-mention private>秘密</im-xiaoming-mention> 后",
+      "want": "前  后"
+    },
+    {
+      "name": "strip_end_signal",
+      "text": "收尾 <im-xiaoming-group-end/>",
+      "want": "收尾"
+    },
+    {
+      "name": "strip_no_tag",
+      "text": "普通发言",
+      "want": "普通发言"
+    },
+    {
+      "name": "strip_goal_satisfied",
+      "text": "结论 <im-xiaoming-goal-satisfied/>",
+      "want": "结论"
+    },
+    {
+      "name": "strip_goal_satisfied_with_end",
+      "text": "结论 <im-xiaoming-goal-satisfied/><im-xiaoming-group-end/>",
+      "want": "结论"
+    },
+    {
+      "name": "strip_goal_satisfied_only",
+      "text": "<im-xiaoming-goal-satisfied/>",
+      "want": ""
+    }
+  ]
+}

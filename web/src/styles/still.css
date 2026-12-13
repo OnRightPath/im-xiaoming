@@ -1,0 +1,52 @@
+/* Keep the day/night palette and static highlights. Floating surfaces need
+   opaque fills once the content behind them is no longer blurred. */
+html[data-visual-style='still'] {
+  --still-panel: color-mix(in srgb, var(--bg-surface) 64%, var(--bg-canvas));
+  --still-edge: inset 0 1px 0 var(--glass-light-diffuse);
+  --still-shadow: 0 4px 14px rgb(10 24 46 / 12%);
+  --glass-search-backdrop: var(--bg-scrim);
+  --glass-search-island-bg: var(--still-panel);
+  --glass-search-island-shadow: var(--still-shadow);
+  --glass-bg-dialog: var(--bg-elevated);
+  --glass-bg-surface: var(--bg-surface);
+  --glass-bg-elevated: var(--bg-elevated);
+  --glass-popover-frosted-bg: var(--bg-elevated);
+  --glass-popover-frosted-shadow: var(--still-shadow);
+  --glass-frosted-card-bg: var(--still-panel);
+  --glass-frosted-card-shadow: var(--still-edge);
+  --glass-rail-bg: color-mix(in srgb, var(--still-panel) 72%, transparent);
+  --glass-header-bg: var(--still-panel);
+  --glass-composer-bg: var(--bg-surface);
+  --glass-composer-shadow: var(--still-shadow);
+  --glass-queue-bg: var(--still-panel);
+  --glass-seg-track-shadow: 0 2px 5px rgb(10 24 46 / 9%);
+  --glass-pill-shadow: var(--still-edge);
+  --glass-assistant-shadow: var(--still-edge);
+  --glass-user-shadow: var(--still-edge);
+  --glass-shadow-lg: var(--still-shadow);
+  --kyant-inner-shadow: var(--still-edge);
+  --kyant-inner-shadow-pill: var(--still-edge);
+  --kyant-rim-default: none;
+  background-image: radial-gradient(ellipse 40% 38% at 92% 12%, #fff4d6a6, transparent), var(--glass-ambient);
+}
+
+html[data-visual-style='still'][data-theme='dark'] {
+  background-image: radial-gradient(ellipse 52% 48% at 84% 12%, #8aa6f62e, transparent), var(--glass-ambient);
+}
+
+@media (max-width: 768px) {
+  html[data-visual-style='still'] {
+    --glass-rail-bg: var(--still-panel);
+  }
+}
+
+/* Cover teleported menus and component-local filters as well as the shell. */
+html[data-visual-style='still'] *,
+html[data-visual-style='still'] *::before,
+html[data-visual-style='still'] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  will-change: auto !important;
+  transition: none !important;
+  animation: none !important;
+}

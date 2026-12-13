@@ -1,0 +1,977 @@
+/* ==========================================================================
+   im 小明 Kyant Liquid Glass Optical Design System
+   Ported from Kyant0/AndroidLiquidGlass (`io.github.kyant0:backdrop`):
+   Vibrancy (saturate 150%) + Crystal Low-Blur + SDF Meniscus Refraction +
+   Quadrant Chromatic Dispersion + 45° Twin-Diagonal Specular Rim + InnerShadow
+   ========================================================================== */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  --dp: calc(1rem / 15);
+
+  /* Core GitHub Light palette */
+  --bg-primary: #ffffff;
+  --bg-secondary: #f8f9fa;
+  --bg-tertiary: #e9ecef;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.08);
+  --bg-code: #f6f8fa;
+  --code-bg: #f6f8fa;
+  --border-color: #dee2e6;
+  --border-light: #e5e8eb;
+  --text-primary: #212529;
+  --text-secondary: #495057;
+  --text-muted: #6c757d;
+  --text-hint: #9aa4af;
+  --accent-color: #4a90d9;
+  --accent-hover: #3a7bc8;
+  --accent-light: rgba(74, 144, 217, 0.12);
+  --link-color: #4658b8;
+  --link-hover: #3646a6;
+  --prose-link-color: #162030;
+  --prose-link-hover: #3646a6;
+  --prose-link-underline: rgba(70, 88, 184, 0.54);
+  --prose-link-underline-hover: #3646a6;
+  --prose-chip-link-color: #3646a6;
+  --prose-chip-link-hover: #28368e;
+  --prose-chip-link-bg: linear-gradient(155deg, rgba(70, 88, 184, 0.10) 0%, rgba(238, 243, 252, 0.70) 100%);
+  --prose-chip-link-border: rgba(70, 88, 184, 0.28);
+  --prose-chip-link-border-bottom: rgba(70, 88, 184, 0.62);
+  --prose-chip-link-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 2px rgba(15, 23, 42, 0.06);
+
+  /* V3 semantic aliases */
+  --bg-canvas: #dae2ed;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f6f8fa;
+  --bg-user-msg: #eef3f9;
+  --bg-glass: rgba(255, 255, 255, 0.42);
+  --bg-scrim: rgba(15, 23, 42, 0.30);
+
+  --ink-primary: var(--vibrancy-text-primary);
+  --ink-secondary: var(--vibrancy-text-secondary);
+  --ink-muted: var(--vibrancy-text-muted);
+  --ink-inverse: #ffffff;
+
+  --border-hairline: var(--glass-border);
+  --border-strong: var(--glass-border-strong);
+
+  --accent: var(--accent-color);
+  --accent-soft: var(--accent-light);
+  --accent-ink: var(--link-color);
+  --accent-solid: var(--accent-color);
+  --accent-solid-hover: var(--accent-hover);
+  --accent-solid-highlight: rgba(255, 255, 255, 0.36);
+  --accent-solid-border: color-mix(in srgb, var(--accent-solid) 76%, #000000);
+  --success: #1a7f37;
+  --success-solid: var(--success);
+  --success-soft: rgba(26, 127, 55, 0.12);
+  --warn: #b45309;
+  --warn-soft: rgba(217, 119, 6, 0.14);
+  --danger: #cf222e;
+  --danger-soft: rgba(207, 34, 46, 0.12);
+  --field-focus-bg: var(--bg-surface);
+  --kimi-tint: #2563eb;
+  --ambient-day-opacity: 1;
+  --ambient-night-opacity: 0;
+  --ambient-day-play: running;
+  --ambient-night-play: paused;
+  --ambient-day-visibility: visible;
+  --ambient-night-visibility: hidden;
+  --thinking-accent: #8b5cf6;
+  --thinking-bg: color-mix(in srgb, #8b5cf6 4.5%, transparent);
+  --quota-track-bg: color-mix(in srgb, var(--ink-muted) 22%, transparent);
+  --quota-track-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.16);
+  --quota-fill-ok: linear-gradient(90deg, #10b981 0%, #34d399 45%, #6ee7b7 55%, #10b981 100%);
+  --quota-fill-warn: linear-gradient(90deg, #d97706 0%, #f59e0b 45%, #fcd34d 55%, #d97706 100%);
+  --quota-fill-crit: linear-gradient(90deg, #dc2626 0%, #ef4444 45%, #fca5a5 55%, #dc2626 100%);
+  --quota-shimmer: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.62) 50%, transparent 100%);
+
+  /* ── Kyant Liquid Glass Optical Tokens (Light) ── */
+  --glass-tint: #ffffff;
+  --glass-tint-active: #f4f7fc;
+  --glass-canvas: #dae2ed;
+  --glass-ambient-base: #dae2ed;
+  --glass-light-diffuse: rgba(255, 255, 255, 0.62);
+  --glass-light-specular: rgba(255, 255, 255, 0.94);
+  --glass-shade-diffuse: rgba(15, 23, 42, 0.03);
+
+  /* Kyant SDF 45° Twin-Diagonal Specular Rim (`DefaultHighlightShaderString`) with Prismatic Corner Glint */
+  --kyant-rim-default: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(186, 228, 255, 0.72) 16%,
+    rgba(255, 255, 255, 0.22) 32%,
+    rgba(255, 255, 255, 0.04) 50%,
+    rgba(230, 214, 255, 0.36) 68%,
+    rgba(196, 232, 255, 0.68) 84%,
+    rgba(255, 255, 255, 0.98) 100%
+  );
+  --kyant-rim-ambient: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.30) 44%,
+    rgba(15, 23, 42, 0.12) 58%,
+    rgba(15, 23, 42, 0.28) 100%
+  );
+  /* 3D Convex Water-Lens Bevel & Inner Meniscus Depth */
+  --kyant-inner-shadow:
+    inset 0 2px 3px -1px rgba(255, 255, 255, 0.92),
+    inset 0 -2px 4px -1px rgba(255, 255, 255, 0.62),
+    inset 0 14px 24px -14px rgba(15, 23, 42, 0.19),
+    inset 0 -10px 18px -12px rgba(15, 23, 42, 0.10);
+  --kyant-inner-shadow-pill:
+    inset 0 1.5px 2px -0.5px rgba(255, 255, 255, 0.94),
+    inset 0 -1.5px 3px -1px rgba(255, 255, 255, 0.66),
+    inset 0 8px 14px -9px rgba(15, 23, 42, 0.18),
+    inset 0 -6px 10px -8px rgba(15, 23, 42, 0.09);
+  --kyant-glow-color: rgba(255, 255, 255, 0.44);
+  --kyant-glow-wash: rgba(255, 255, 255, 0.16);
+
+  /* Titanium Glacier ambient backdrop — soft, glare-free Top-Left directional wash */
+  --glass-ambient:
+    radial-gradient(ellipse 84% 72% at 22% 6%, rgba(255, 255, 255, 0.18) 0%, rgba(232, 241, 252, 0.09) 38%, rgba(220, 232, 246, 0.03) 68%, transparent 100%),
+    radial-gradient(ellipse 72% 64% at 86% 92%, rgba(164, 184, 212, 0.16) 0%, rgba(164, 184, 212, 0.06) 52%, transparent 86%),
+    linear-gradient(135deg, #dfe8f4 0%, #d8e2ef 52%, #d0dceb 100%);
+  --glass-stage-reflection:
+    radial-gradient(ellipse 76% 64% at 22% 10%, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.03) 48%, transparent 84%),
+    radial-gradient(ellipse 68% 58% at 84% 88%, rgba(154, 174, 200, 0.08) 0%, transparent 80%),
+    linear-gradient(135deg, rgba(248, 252, 255, 0.07) 0%, transparent 62%);
+  --glass-rail-reflection:
+    radial-gradient(ellipse 92% 48% at 24% 16%, rgba(156, 174, 198, 0.14), transparent 74%),
+    radial-gradient(ellipse 90% 46% at 82% 86%, rgba(255, 255, 255, 0.24), transparent 74%),
+    linear-gradient(295deg, rgba(246, 250, 255, 0.16), transparent 48%, var(--glass-shade-diffuse) 94%);
+  /* Zero bitmap noise — Kyant pure optical liquid glass clarity */
+  --glass-noise: linear-gradient(transparent, transparent);
+
+  --glass-sheen-start: rgba(255, 255, 255, 0.24);
+  --glass-sheen-end: rgba(255, 255, 255, 0.03);
+
+  /* Crystal Water-Clear Kyant Surface Tints (ultra-transparent liquid lens, zero frosted fog) */
+  --glass-fill-raised: color-mix(in srgb, var(--glass-tint) 24%, transparent);
+  --glass-fill: color-mix(in srgb, var(--glass-tint) 12%, transparent);
+  --glass-fill-soft: color-mix(in srgb, var(--glass-tint) 20%, transparent);
+  --glass-fill-faint: color-mix(in srgb, var(--glass-tint) 10%, transparent);
+  --glass-rail-bg: linear-gradient(180deg, rgba(246, 250, 255, 0.48) 0%, rgba(235, 243, 253, 0.36) 100%);
+  --glass-dialog-fill-top: color-mix(in srgb, var(--glass-tint) 42%, transparent);
+  --glass-dialog-fill-bottom: color-mix(in srgb, var(--glass-tint) 28%, transparent);
+
+  --glass-bg-elevated:
+    linear-gradient(150deg, var(--glass-fill-raised) 0%, var(--glass-fill) 100%);
+  --glass-bg-surface:
+    linear-gradient(155deg, var(--glass-fill-soft) 0%, var(--glass-fill-faint) 100%);
+  --glass-bg-subtle:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.24) 0%, rgba(244, 250, 255, 0.10) 56%, rgba(255, 255, 255, 0.18) 100%);
+  --glass-bg-dialog:
+    linear-gradient(165deg, var(--glass-dialog-fill-top) 0%, var(--glass-dialog-fill-bottom) 100%);
+
+  /* Thin optical outer rim (specular liquid bevel comes from Kyant ::before SDF rim) */
+  --glass-border: rgba(255, 255, 255, 0.42);
+  --glass-border-strong: rgba(255, 255, 255, 0.62);
+  --glass-bubble-border: rgba(255, 255, 255, 0.48);
+  --glass-bubble-border-light: rgba(255, 255, 255, 0.84);
+  --glass-bubble-border-shade: rgba(255, 255, 255, 0.34);
+  --glass-rim-border-top: rgba(255, 255, 255, 0.62);
+  --glass-rim-border-side: rgba(255, 255, 255, 0.32);
+  --glass-rim-border-bottom: rgba(255, 255, 255, 0.28);
+
+  /* Specular edge highlights & Kyant dual-depth shadows (InnerShadow + outer float Shadow) */
+  --glass-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 1px 0 0 rgba(255, 255, 255, 0.52);
+  --glass-highlight: var(--glass-highlight-top);
+  --glass-highlight-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+
+  --glass-user-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.36) 0%, rgba(244, 250, 255, 0.18) 56%, rgba(255, 255, 255, 0.28) 100%);
+  --glass-assistant-bg: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+  --glass-assistant-border: color-mix(in srgb, var(--glass-border) 55%, transparent);
+  --glass-user-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 10px 26px -6px rgba(15, 23, 42, 0.11),
+    0 2px 6px rgba(15, 23, 42, 0.04);
+  --glass-assistant-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.72),
+    inset 0 10px 18px -14px rgba(15, 23, 42, 0.11),
+    0 6px 20px -8px rgba(15, 23, 42, 0.08);
+  --glass-topbar-btn-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2px 5px rgba(15, 23, 42, 0.07),
+    0 8px 18px -4px rgba(15, 23, 42, 0.11);
+  --glass-topbar-btn-shadow-hover:
+    var(--kyant-inner-shadow-pill),
+    0 3px 8px rgba(15, 23, 42, 0.09),
+    0 12px 24px -4px rgba(15, 23, 42, 0.14);
+
+  --glass-shadow-sm:
+    var(--kyant-inner-shadow-pill),
+    0 4px 14px -3px rgba(15, 23, 42, 0.085);
+  --glass-shadow-md:
+    var(--kyant-inner-shadow),
+    0 14px 36px -10px rgba(15, 23, 42, 0.13),
+    0 3px 10px -2px rgba(15, 23, 42, 0.055);
+  --glass-shadow-lg:
+    var(--kyant-inner-shadow),
+    0 22px 54px -14px rgba(15, 23, 42, 0.17),
+    0 5px 16px -4px rgba(15, 23, 42, 0.075);
+
+  /* Ultra-translucent Header */
+  --glass-frosted-header-top: color-mix(in srgb, var(--glass-tint) 16%, transparent);
+  --glass-frosted-header-bottom: color-mix(in srgb, var(--glass-tint) 6%, transparent);
+  --glass-header-bg:
+    linear-gradient(180deg, var(--glass-frosted-header-top), var(--glass-frosted-header-bottom));
+  --glass-header-border: rgba(255, 255, 255, 0.56);
+  --glass-header-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2px 6px rgba(15, 23, 42, 0.045),
+    0 10px 26px -4px rgba(15, 23, 42, 0.085);
+
+  /* Progressive Alpha Optical Glass Edges (Ultra-light crystal veil, zero milky haze) */
+  --glass-edge-blur-soft: blur(1.5px) saturate(160%);
+  --glass-edge-blur-mid: blur(3.5px) saturate(170%);
+  --glass-edge-blur-deep: blur(5px) saturate(175%);
+
+  --glass-edge-top-tint: linear-gradient(
+    to bottom,
+    rgba(218, 228, 241, 0.22) 0%,
+    rgba(218, 228, 241, 0.06) 42%,
+    rgba(218, 228, 241, 0) 100%
+  );
+  --glass-edge-top-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 48%,
+    rgba(255, 255, 255, 0) 85%
+  );
+  --glass-edge-top-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.52);
+
+  --glass-edge-bottom-tint: linear-gradient(
+    to top,
+    rgba(215, 226, 240, 0.26) 0%,
+    rgba(215, 226, 240, 0.10) 48%,
+    rgba(215, 226, 240, 0.02) 78%,
+    rgba(215, 226, 240, 0) 100%
+  );
+  --glass-edge-bottom-sheen: linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(255, 255, 255, 0.02) 50%,
+    rgba(255, 255, 255, 0) 85%
+  );
+  --glass-edge-bottom-highlight: inset 0 -1px 0 rgba(255, 255, 255, 0.30);
+
+  /* Kyant Crystal Liquid Glass Composer Island — ultra-clear lens bevel + convex water shine */
+  --glass-composer-top: color-mix(in srgb, var(--glass-tint) 28%, transparent);
+  --glass-composer-mid: color-mix(in srgb, var(--glass-tint) 16%, transparent);
+  --glass-composer-bottom: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+  --glass-composer-bg:
+    radial-gradient(ellipse 90% 55% at 22% 0%, rgba(255, 255, 255, 0.34) 0%, transparent 62%),
+    linear-gradient(165deg, var(--glass-composer-top) 0%, var(--glass-composer-mid) 52%, var(--glass-composer-bottom) 100%);
+  --glass-composer-blur: blur(2.5px) saturate(185%) contrast(1.04);
+  --glass-composer-rim-top: rgba(255, 255, 255, 0.62);
+  --glass-composer-rim-side: rgba(255, 255, 255, 0.30);
+  --glass-composer-rim-bottom: rgba(255, 255, 255, 0.42);
+  --glass-composer-shadow:
+    var(--kyant-inner-shadow),
+    0 16px 38px -10px rgba(15, 23, 42, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.06);
+  --glass-composer-shadow-focus:
+    var(--kyant-inner-shadow),
+    0 18px 44px -8px rgba(15, 23, 42, 0.18),
+    0 0 0 3px color-mix(in srgb, var(--accent-color) 20%, transparent);
+
+  /* Liquid Glass Floating Card (Welcome, Whiteboard, Login) */
+  --glass-frosted-card-top: color-mix(in srgb, var(--glass-tint) 24%, transparent);
+  --glass-frosted-card-bottom: color-mix(in srgb, var(--glass-tint) 12%, transparent);
+  --glass-frosted-card-bg:
+    radial-gradient(ellipse 85% 50% at 18% 0%, rgba(255, 255, 255, 0.30) 0%, transparent 60%),
+    linear-gradient(160deg, var(--glass-frosted-card-top) 0%, var(--glass-frosted-card-bottom) 100%);
+  --glass-frosted-card-shadow:
+    var(--kyant-inner-shadow),
+    0 4px 14px rgba(15, 23, 42, 0.06),
+    0 18px 42px -10px rgba(15, 23, 42, 0.15);
+
+  /* Kyant Liquid Capsule Pills (`LiquidButton.kt` crystal-clear water glass) */
+  --glass-frosted-pill-top: color-mix(in srgb, var(--glass-tint) 18%, transparent);
+  --glass-frosted-pill-bottom: color-mix(in srgb, var(--glass-tint) 7%, transparent);
+  --glass-frosted-pill-hover-top: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+  --glass-frosted-pill-hover-bottom: color-mix(in srgb, var(--glass-tint) 14%, transparent);
+  --glass-pill-bg:
+    linear-gradient(160deg, var(--glass-frosted-pill-top) 0%, var(--glass-frosted-pill-bottom) 100%);
+  --glass-pill-bg-hover:
+    linear-gradient(160deg, var(--glass-frosted-pill-hover-top) 0%, var(--glass-frosted-pill-hover-bottom) 100%);
+  --glass-pill-active-bg:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent-color) 16%, rgba(255, 255, 255, 0.42)) 0%, color-mix(in srgb, var(--accent-color) 10%, rgba(255, 255, 255, 0.16)) 100%);
+  --glass-pill-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2px 6px rgba(15, 23, 42, 0.06),
+    0 8px 20px -4px rgba(15, 23, 42, 0.12);
+  --glass-pill-shadow-hover:
+    var(--kyant-inner-shadow-pill),
+    0 3px 10px rgba(15, 23, 42, 0.08),
+    0 12px 26px -4px rgba(15, 23, 42, 0.15);
+
+  /* Ultra-translucent Rimless Thin-Glass Queue Strip */
+  --glass-queue-bg:
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-tint) 14%, transparent) 0%, color-mix(in srgb, var(--glass-tint) 20%, transparent) 100%);
+  --glass-queue-blur: blur(2.5px) saturate(175%);
+  --glass-queue-shadow:
+    0 2px 10px -3px rgba(15, 23, 42, 0.06);
+
+  /* Suspended Crystal Search & Settings Islands (Kyant crystal-clear liquid slabs) */
+  --glass-search-backdrop: rgba(196, 212, 234, 0.12);
+  --glass-search-island-bg:
+    radial-gradient(ellipse 90% 44% at 20% 0%, rgba(255, 255, 255, 0.38) 0%, transparent 62%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.38) 0%, rgba(246, 251, 255, 0.24) 100%);
+  --glass-search-island-shadow:
+    var(--kyant-inner-shadow),
+    0 4px 12px -2px rgba(15, 23, 42, 0.08),
+    0 22px 48px -10px rgba(15, 23, 42, 0.16),
+    0 40px 88px -18px rgba(15, 23, 42, 0.20);
+  --glass-search-row-active: rgba(255, 255, 255, 0.34);
+  --glass-seg-thumb-bg: color-mix(in srgb, var(--accent-color) 14%, rgba(255, 255, 255, 0.44));
+  --glass-seg-thumb-shadow: var(--kyant-inner-shadow-pill), 0 2px 6px rgba(15, 23, 42, 0.10);
+
+  /* Kyant `LiquidBottomTabs` Refractive Segmented Capsule & Floating TopBar Islands (Light) */
+  --glass-topbar-island-bg:
+    radial-gradient(ellipse 90% 52% at 24% 0%, rgba(255, 255, 255, 0.44) 0%, transparent 64%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.36) 0%, rgba(244, 250, 255, 0.20) 100%);
+  --glass-seg-track-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.20) 0%, rgba(244, 250, 255, 0.08) 100%);
+  --glass-seg-track-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2px 6px rgba(15, 23, 42, 0.065),
+    0 10px 24px -5px rgba(15, 23, 42, 0.12);
+  --glass-seg-active-bg: linear-gradient(175deg, rgba(255, 255, 255, 0.48) 0%, rgba(244, 249, 255, 0.22) 100%);
+  --glass-seg-active-shadow:
+    inset 0 4px 8px -4px rgba(15, 23, 42, 0.16),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
+    0 2px 7px rgba(15, 23, 42, 0.12),
+    0 4px 12px -2px color-mix(in srgb, var(--accent-color) 20%, transparent);
+  --glass-seg-item-hover: rgba(255, 255, 255, 0.22);
+  --touch-press-wash: rgba(15, 23, 42, 0.085);
+
+  /* Reasoning Effort Celestial Arc Tokens (Light — Dawn Bronze -> Sunlit Gold) */
+  --effort-rail-bg: rgba(15, 23, 42, 0.14);
+  --effort-dot-idle: rgba(15, 23, 42, 0.28);
+  --solar-stage-bg: transparent;
+  --effort-color-low: #8f6b4e;
+  --effort-color-mid: #b36b28;
+  --effort-color-high: #c46a14;
+  --effort-color-max: #b85d0a;
+  --default-star-color: #d98a18;
+
+  /* Kyant Crystal Popovers (Light — luminous glacier frosted lens with high readability) */
+  --glass-popover-frosted-bg:
+    radial-gradient(ellipse 92% 48% at 18% 0%, rgba(255, 255, 255, 0.50) 0%, transparent 62%),
+    linear-gradient(165deg, rgba(250, 253, 255, 0.70) 0%, rgba(236, 244, 254, 0.56) 54%, rgba(242, 248, 255, 0.65) 100%);
+  --glass-popover-frosted-border: rgba(255, 255, 255, 0.68);
+  --glass-popover-frosted-shadow:
+    var(--kyant-inner-shadow),
+    0 6px 20px -4px rgba(15, 23, 42, 0.12),
+    0 20px 48px -12px rgba(15, 23, 42, 0.18);
+  --glass-blur-popover: blur(16px) saturate(185%) contrast(1.03);
+
+  /* Tactile Monochrome Convex Glass Micro-Capsules (Light: crystal-clear Braille dome
+     sharing the global top-left directional light source — top strong, left attenuated ~50%,
+     with a crisp subtle bottom-right cast shadow) */
+  --glass-inline-code-bg: rgba(236, 243, 252, 0.42);
+  --glass-inline-code-border: rgba(160, 182, 212, 0.24);
+  --glass-inline-chip-rim-top: rgba(255, 255, 255, 0.86);
+  --glass-inline-chip-rim-left: rgba(255, 255, 255, 0.56);
+  --glass-inline-chip-rim-bottom: rgba(142, 166, 198, 0.28);
+  --glass-inline-chip-sheen:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.36) 0%, rgba(242, 247, 254, 0.12) 52%, rgba(214, 226, 244, 0.14) 100%);
+  --glass-inline-chip-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    inset 1px 0 0 rgba(255, 255, 255, 0.48),
+    inset 0 -0.75px 0 rgba(128, 152, 186, 0.18),
+    inset -0.5px 0 0 rgba(128, 152, 186, 0.12),
+    0.5px 1px 1.5px rgba(15, 23, 42, 0.085),
+    1px 2.5px 5.5px -1px rgba(15, 23, 42, 0.105);
+  --glass-inline-chip-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 1px 0 0 rgba(255, 255, 255, 0.58),
+    inset 0 -0.75px 0 rgba(128, 152, 186, 0.22),
+    inset -0.5px 0 0 rgba(128, 152, 186, 0.16),
+    0.5px 1.5px 2.5px rgba(15, 23, 42, 0.105),
+    1.5px 4px 9px -1.5px rgba(15, 23, 42, 0.14);
+  --prose-strong-color: #111827;
+
+  /* Command / Tool / Thinking Capsules */
+  --glass-command-rim-light: rgba(255, 255, 255, 0.96);
+  --glass-command-rim-shade: rgba(15, 23, 42, 0.07);
+  --glass-command-contact: rgba(15, 23, 42, 0.045);
+  --glass-command-ambient: rgba(15, 23, 42, 0.085);
+  --glass-command-shadow:
+    inset 0 1px 0 var(--glass-command-rim-light),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.38),
+    0 2px 4px var(--glass-command-contact),
+    0 6px 14px -3px var(--glass-command-ambient);
+  --glass-command-shadow-hover:
+    inset 0 1px 0 var(--glass-command-rim-light),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.45),
+    0 3px 7px var(--glass-command-contact),
+    0 10px 20px -4px var(--glass-command-ambient);
+
+  /* Kyant Crystal Water-Lens Blur Tiers (ultra-low blur 2-6px + high vibrancy 180-190%) */
+  --glass-blur-card: blur(2.5px) saturate(180%) contrast(1.03);
+  --glass-blur-pill: blur(2px) saturate(190%) contrast(1.04);
+  --glass-blur-sm: blur(3px) saturate(180%);
+  --glass-blur-md: blur(4.5px) saturate(180%);
+  --glass-blur-lg: blur(6px) saturate(185%);
+
+  /* Vibrancy Typography */
+  --vibrancy-text-primary: color-mix(in srgb, var(--text-primary, #1e293b) 66%, #090e1a);
+  --vibrancy-text-secondary: color-mix(in srgb, var(--text-secondary, #475569) 58%, #1e293b);
+  --vibrancy-text-muted: color-mix(in srgb, var(--text-muted, #64748b) 56%, #334155);
+  --vibrancy-text-etch: 0 1px 0 rgba(255, 255, 255, 0.56);
+
+  /* Running Session Comet */
+  --running-track: rgba(217, 119, 6, 0.22);
+  --running-comet: rgba(217, 119, 6, 0.78);
+  --running-head: #d97706;
+
+  /* Server Monitor Telemetry Surface Tokens (Light — grounded translucent glass, no harsh glare) */
+  --mon-card-bg: rgba(255, 255, 255, 0.44);
+  --mon-card-border: rgba(148, 168, 196, 0.24);
+  --mon-card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 18px -6px rgba(15, 23, 42, 0.06);
+  --mon-subcard-bg: rgba(232, 240, 250, 0.42);
+  --mon-track-bg: rgba(15, 23, 42, 0.075);
+  --mon-grid-line: rgba(15, 23, 42, 0.08);
+  --mon-cache-fill: rgba(74, 144, 217, 0.34);
+  --mon-core-idle: rgba(15, 23, 42, 0.065);
+  --mon-pill-bg: rgba(255, 255, 255, 0.50);
+  --mon-pill-border: rgba(148, 168, 196, 0.28);
+
+  /* Shadows & Radii */
+  --shadow-xs: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-sm: var(--glass-shadow-sm);
+  --shadow-md: var(--glass-shadow-md);
+  --shadow-lg: var(--glass-shadow-lg);
+  --shadow-composer: var(--glass-shadow-md);
+  --shadow-composer-focus:
+    var(--glass-highlight-top),
+    inset -1px 0 0 rgba(255, 255, 255, 0.54),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.42),
+    0 14px 36px -6px rgba(15, 23, 42, 0.145),
+    0 0 0 3px color-mix(in srgb, var(--accent-color) 20%, transparent);
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-liquid: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-spring: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-recoil: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --glass-refract-sweep: linear-gradient(
+    110deg,
+    transparent 14%,
+    rgba(255, 255, 255, 0.92) 48%,
+    color-mix(in srgb, var(--accent-color) 24%, rgba(255, 255, 255, 0.72)) 58%,
+    transparent 84%
+  );
+  --glass-refract-rim: inset 0 1.5px 0 rgba(255, 255, 255, 0.98);
+  --glass-refract-glow: 0 3px 10px -2px color-mix(in srgb, var(--accent-color) 26%, rgba(15, 23, 42, 0.08));
+
+  --font-sans: 'Inter', 'Noto Sans SC', 'Noto Sans SC Ext', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Noto Sans SC', 'Noto Sans SC Ext', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', ui-monospace, monospace;
+
+  /* Single-source accessible menu & control typography scale */
+  --ui-scale: 1;
+  --ui-prose-scale: 1;
+  --ui-font-title: calc(15px * var(--ui-scale));
+  --ui-font-menu: calc(14.5px * var(--ui-scale));
+  --ui-font-control: calc(14px * var(--ui-scale));
+  --ui-font-sub: calc(13px * var(--ui-scale));
+  --ui-font-meta: calc(12.5px * var(--ui-scale));
+  --ui-control-h: calc(36px * var(--ui-scale));
+  --ui-control-h-sm: calc(32px * var(--ui-scale));
+  --ui-menu-item-h: calc(40px * var(--ui-scale));
+
+  --rail-width: 276px;
+  --topbar-height: 54px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --chat-content-max-width: 900px;
+  --chat-prose-line-height: 1.76;
+}
+
+@media (max-width: 768px) {
+  :root,
+  [data-theme='light'],
+  [data-theme='dark'],
+  [data-theme-base='dark'] {
+    --ui-control-h: calc(40px * var(--ui-scale));
+    --ui-control-h-sm: calc(36px * var(--ui-scale));
+    --ui-menu-item-h: calc(44px * var(--ui-scale));
+    --topbar-height: calc(56px + (var(--ui-scale) - 1) * 24px);
+    --chat-prose-line-height: 1.68;
+  }
+}
+
+[data-theme='dark'],
+[data-theme-base='dark'] {
+  color-scheme: dark;
+
+  /* Obsidian Smoked Glass Dark Palette (S≈20% base, +4% elevation, 18% rim, L=43% muted, L=45% solid blue) */
+  --bg-primary: #0e1015;
+  --bg-secondary: #14181f;
+  --bg-tertiary: #1c212b;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(88, 166, 255, 0.14);
+  --bg-code: #13161c;
+  --code-bg: #13161c;
+  --border-color: #262c37;
+  --border-light: #1e232d;
+  --text-primary: #e0e5eb;
+  --text-secondary: #a1aab8;
+  --text-muted: #626b7a;
+  --text-hint: #545b66;
+  --accent-color: #58a6ff;
+  --accent-hover: #79c0ff;
+  --accent-light: rgba(88, 166, 255, 0.14);
+  --link-color: #96a6f5;
+  --link-hover: #b4c0fb;
+  --prose-link-color: #e6ecf4;
+  --prose-link-hover: #b4c0fb;
+  --prose-link-underline: rgba(150, 166, 245, 0.62);
+  --prose-link-underline-hover: #b4c0fb;
+  --prose-chip-link-color: #c9d3ff;
+  --prose-chip-link-hover: #e0e6ff;
+  --prose-chip-link-bg: linear-gradient(155deg, rgba(150, 166, 245, 0.19) 0%, rgba(44, 52, 70, 0.66) 100%);
+  --prose-chip-link-border: rgba(150, 166, 245, 0.34);
+  --prose-chip-link-border-bottom: rgba(180, 192, 251, 0.72);
+  --prose-chip-link-shadow: inset 0 1px 0 rgba(190, 202, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.24);
+
+  --bg-canvas: #11141a;
+  --bg-surface: #181c24;
+  --bg-elevated: #1e242e;
+  --bg-subtle: #151921;
+  --bg-user-msg: #20252e;
+  --bg-glass: rgba(32, 37, 46, 0.56);
+  --bg-scrim: rgba(4, 6, 11, 0.62);
+
+  --ink-primary: var(--vibrancy-text-primary);
+  --ink-secondary: var(--vibrancy-text-secondary);
+  --ink-muted: var(--vibrancy-text-muted);
+  --ink-inverse: #0e1015;
+
+  --border-hairline: var(--glass-border);
+  --border-strong: var(--glass-border-strong);
+
+  --accent: var(--accent-color);
+  --accent-soft: var(--accent-light);
+  --accent-ink: var(--link-color);
+  --accent-solid: #1066d5;
+  --accent-solid-hover: #1a73e8;
+  --accent-solid-highlight: rgba(255, 255, 255, 0.22);
+  --accent-solid-border: color-mix(in srgb, var(--accent-solid) 78%, #000000);
+  --success: #3fb950;
+  --success-solid: #238636;
+  --success-soft: rgba(63, 185, 80, 0.13);
+  --warn: #f0b429;
+  --warn-soft: rgba(240, 180, 41, 0.13);
+  --danger: #f85149;
+  --danger-soft: rgba(248, 81, 73, 0.13);
+  --field-focus-bg: rgba(22, 27, 35, 0.90);
+  --kimi-tint: #60a5fa;
+  --ambient-day-opacity: 0;
+  --ambient-night-opacity: 1;
+  --ambient-day-play: paused;
+  --ambient-night-play: running;
+  --ambient-day-visibility: hidden;
+  --ambient-night-visibility: visible;
+  --thinking-accent: #a78bfa;
+  --thinking-bg: color-mix(in srgb, #a78bfa 6%, transparent);
+  --quota-track-bg: rgba(255, 255, 255, 0.08);
+  --quota-track-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.42);
+  --quota-fill-ok: linear-gradient(90deg, #238636 0%, #2ea043 45%, #3fb950 55%, #238636 100%);
+  --quota-fill-warn: linear-gradient(90deg, #b45309 0%, #d97706 45%, #f0b429 55%, #b45309 100%);
+  --quota-fill-crit: linear-gradient(90deg, #b91c1c 0%, #dc2626 45%, #f85149 55%, #b91c1c 100%);
+  --quota-shimmer: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.22) 50%, transparent 100%);
+
+  /* ── Kyant Liquid Glass Smoked Obsidian Optical Tokens (Dark) ── */
+  --glass-tint: #20252e;
+  --glass-tint-active: #2c3442;
+  --glass-canvas: #11141a;
+  --glass-ambient-base: #11141a;
+
+  /* Kyant SDF 45° Twin-Diagonal Specular Rim (`DefaultHighlightShaderString`) with Prismatic Corner Glint (Dark) */
+  --kyant-rim-default: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(130, 198, 255, 0.36) 16%,
+    rgba(255, 255, 255, 0.12) 32%,
+    rgba(255, 255, 255, 0.025) 50%,
+    rgba(178, 152, 255, 0.22) 68%,
+    rgba(138, 198, 255, 0.32) 84%,
+    rgba(255, 255, 255, 0.62) 100%
+  );
+  --kyant-rim-ambient: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.14) 44%,
+    rgba(0, 0, 0, 0.28) 58%,
+    rgba(0, 0, 0, 0.54) 100%
+  );
+  --kyant-inner-shadow:
+    inset 0 1.5px 2px -0.5px rgba(255, 255, 255, 0.26),
+    inset 0 -2px 4px -1px rgba(255, 255, 255, 0.10),
+    inset 0 14px 24px -14px rgba(0, 0, 0, 0.56),
+    inset 0 -10px 18px -12px rgba(0, 0, 0, 0.34);
+  --kyant-inner-shadow-pill:
+    inset 0 1.5px 2px -0.5px rgba(255, 255, 255, 0.28),
+    inset 0 -1.5px 3px -1px rgba(255, 255, 255, 0.12),
+    inset 0 8px 14px -9px rgba(0, 0, 0, 0.52),
+    inset 0 -6px 10px -8px rgba(0, 0, 0, 0.28);
+  --kyant-glow-color: rgba(255, 255, 255, 0.26);
+  --kyant-glow-wash: rgba(255, 255, 255, 0.09);
+
+  --glass-refract-sweep: linear-gradient(
+    110deg,
+    transparent 14%,
+    rgba(255, 255, 255, 0.24) 48%,
+    color-mix(in srgb, var(--accent-color) 28%, rgba(255, 255, 255, 0.18)) 58%,
+    transparent 84%
+  );
+  --glass-refract-rim: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  --glass-refract-glow: 0 3px 12px -2px color-mix(in srgb, var(--accent-color) 28%, rgba(0, 0, 0, 0.32));
+  --glass-light-diffuse: rgba(255, 255, 255, 0.06);
+  --glass-light-specular: rgba(255, 255, 255, 0.14);
+  --glass-shade-diffuse: rgba(0, 0, 0, 0.16);
+
+  --glass-ambient:
+    radial-gradient(ellipse 84% 72% at 24% 8%, rgba(74, 102, 142, 0.06) 0%, rgba(50, 72, 102, 0.025) 38%, rgba(32, 46, 68, 0.01) 68%, transparent 100%),
+    radial-gradient(ellipse 72% 64% at 86% 90%, rgba(5, 8, 14, 0.28) 0%, rgba(8, 11, 18, 0.12) 54%, transparent 86%),
+    linear-gradient(135deg, #14181f 0%, #11141a 52%, #0e1015 100%);
+  --glass-stage-reflection:
+    radial-gradient(ellipse 74% 62% at 22% 12%, rgba(74, 102, 142, 0.032) 0%, rgba(54, 76, 108, 0.01) 48%, transparent 84%),
+    radial-gradient(ellipse 66% 56% at 84% 88%, rgba(6, 9, 14, 0.14) 0%, transparent 80%),
+    linear-gradient(135deg, rgba(214, 224, 240, 0.014) 0%, transparent 62%);
+  --glass-rail-reflection:
+    radial-gradient(ellipse 90% 46% at 24% 18%, rgba(44, 58, 78, 0.09), transparent 74%),
+    radial-gradient(ellipse 90% 44% at 82% 86%, rgba(68, 92, 124, 0.06), transparent 74%),
+    linear-gradient(295deg, rgba(214, 224, 240, 0.02), transparent 46%, var(--glass-shade-diffuse) 94%);
+  /* Zero bitmap noise — Kyant pure optical liquid glass clarity */
+  --glass-noise: linear-gradient(transparent, transparent);
+
+  --glass-sheen-start: rgba(255, 255, 255, 0.045);
+  --glass-sheen-end: rgba(0, 0, 0, 0.08);
+
+  /* Kyant Smoked Crystal Elevation (ultra-clear refractive dark liquid glass) */
+  --glass-fill-raised: color-mix(in srgb, var(--glass-tint) 34%, transparent);
+  --glass-fill: color-mix(in srgb, var(--glass-tint) 22%, transparent);
+  --glass-fill-soft: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+  --glass-fill-faint: color-mix(in srgb, var(--glass-tint) 18%, transparent);
+  --glass-rail-bg: linear-gradient(180deg, rgba(24, 29, 39, 0.62) 0%, rgba(16, 20, 28, 0.52) 100%);
+  --glass-dialog-fill-top: color-mix(in srgb, var(--glass-tint) 54%, transparent);
+  --glass-dialog-fill-bottom: color-mix(in srgb, var(--glass-tint) 40%, transparent);
+
+  --glass-bg-elevated:
+    linear-gradient(155deg, var(--glass-fill-raised) 0%, var(--glass-fill) 100%);
+  --glass-bg-surface:
+    linear-gradient(155deg, var(--glass-fill-soft) 0%, var(--glass-fill-faint) 100%);
+  --glass-bg-subtle:
+    linear-gradient(155deg, rgba(44, 54, 74, 0.34) 0%, rgba(22, 27, 38, 0.20) 56%, rgba(36, 45, 62, 0.28) 100%);
+  --glass-bg-dialog:
+    linear-gradient(165deg, var(--glass-dialog-fill-top) 0%, var(--glass-dialog-fill-bottom) 100%);
+
+  /* Restrained dark hairline contours (primary specular catchlight comes from Kyant ::before SDF rim) */
+  --glass-border: rgba(255, 255, 255, 0.085);
+  --glass-border-strong: rgba(255, 255, 255, 0.14);
+  --glass-bubble-border: rgba(255, 255, 255, 0.09);
+  --glass-bubble-border-light: rgba(255, 255, 255, 0.16);
+  --glass-bubble-border-shade: rgba(255, 255, 255, 0.045);
+  --glass-rim-border-top: rgba(255, 255, 255, 0.15);
+  --glass-rim-border-side: rgba(255, 255, 255, 0.08);
+  --glass-rim-border-bottom: rgba(255, 255, 255, 0.05);
+
+  --glass-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 1px 0 0 rgba(255, 255, 255, 0.045);
+  --glass-highlight: var(--glass-highlight-top);
+  --glass-highlight-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --glass-user-bg: linear-gradient(155deg, rgba(44, 54, 74, 0.44) 0%, rgba(22, 27, 38, 0.28) 56%, rgba(36, 45, 62, 0.36) 100%);
+  --glass-assistant-bg: color-mix(in srgb, var(--glass-tint) 38%, transparent);
+  --glass-assistant-border: rgba(255, 255, 255, 0.095);
+  --glass-user-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 8px 24px -6px rgba(0, 0, 0, 0.46);
+  --glass-assistant-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.14),
+    inset 0 10px 18px -14px rgba(0, 0, 0, 0.42),
+    0 8px 24px -8px rgba(0, 0, 0, 0.36);
+  --glass-topbar-btn-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2.5px 6px rgba(0, 0, 0, 0.36),
+    0 8px 18px -4px rgba(0, 0, 0, 0.48);
+  --glass-topbar-btn-shadow-hover:
+    var(--kyant-inner-shadow-pill),
+    0 3.5px 8px rgba(0, 0, 0, 0.42),
+    0 12px 24px -4px rgba(0, 0, 0, 0.54);
+
+  --glass-shadow-sm:
+    var(--kyant-inner-shadow-pill),
+    0 2px 12px -2px rgba(0, 0, 0, 0.34);
+  --glass-shadow-md:
+    var(--kyant-inner-shadow),
+    0 12px 34px -8px rgba(0, 0, 0, 0.48);
+  --glass-shadow-lg:
+    var(--kyant-inner-shadow),
+    0 22px 56px -14px rgba(0, 0, 0, 0.58);
+
+  /* Smoked Obsidian Header */
+  --glass-frosted-header-top: color-mix(in srgb, var(--glass-tint) 26%, transparent);
+  --glass-frosted-header-bottom: color-mix(in srgb, var(--glass-tint) 12%, transparent);
+  --glass-header-bg:
+    linear-gradient(180deg, var(--glass-frosted-header-top), var(--glass-frosted-header-bottom));
+  --glass-header-border: rgba(255, 255, 255, 0.09);
+  --glass-header-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2px 6px rgba(0, 0, 0, 0.30),
+    0 10px 26px -4px rgba(0, 0, 0, 0.42);
+
+  /* Progressive Alpha Optical Glass Edges (Dark — ultra-light crystal veil) */
+  --glass-edge-blur-soft: blur(1.5px) saturate(160%);
+  --glass-edge-blur-mid: blur(3.5px) saturate(170%);
+  --glass-edge-blur-deep: blur(5px) saturate(175%);
+
+  --glass-edge-top-tint: linear-gradient(
+    to bottom,
+    rgba(17, 20, 26, 0.26) 0%,
+    rgba(17, 20, 26, 0.08) 42%,
+    rgba(17, 20, 26, 0) 100%
+  );
+  --glass-edge-top-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.035) 0%,
+    rgba(255, 255, 255, 0.01) 48%,
+    transparent 85%
+  );
+  --glass-edge-top-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+
+  --glass-edge-bottom-tint: linear-gradient(
+    to top,
+    rgba(17, 20, 26, 0.34) 0%,
+    rgba(17, 20, 26, 0.14) 48%,
+    rgba(17, 20, 26, 0.03) 78%,
+    rgba(17, 20, 26, 0) 100%
+  );
+  --glass-edge-bottom-sheen: linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    rgba(255, 255, 255, 0.008) 50%,
+    transparent 85%
+  );
+  --glass-edge-bottom-highlight: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+
+  /* Kyant Smoked Obsidian Liquid Composer Island (Dark — crystal transparent bevel) */
+  --glass-composer-top: color-mix(in srgb, var(--glass-tint) 34%, transparent);
+  --glass-composer-mid: color-mix(in srgb, var(--glass-tint) 26%, transparent);
+  --glass-composer-bottom: color-mix(in srgb, var(--glass-tint) 40%, transparent);
+  --glass-composer-bg:
+    radial-gradient(ellipse 90% 55% at 22% 0%, rgba(168, 206, 255, 0.10) 0%, transparent 62%),
+    linear-gradient(165deg, var(--glass-composer-top) 0%, var(--glass-composer-mid) 52%, var(--glass-composer-bottom) 100%);
+  --glass-composer-blur: blur(3px) saturate(185%) contrast(1.05);
+  --glass-composer-rim-top: rgba(255, 255, 255, 0.16);
+  --glass-composer-rim-side: rgba(255, 255, 255, 0.08);
+  --glass-composer-rim-bottom: rgba(255, 255, 255, 0.06);
+  --glass-composer-shadow:
+    var(--kyant-inner-shadow),
+    0 16px 38px -10px rgba(0, 0, 0, 0.56),
+    0 2px 10px rgba(0, 0, 0, 0.32);
+  --glass-composer-shadow-focus:
+    var(--kyant-inner-shadow),
+    0 18px 44px -8px rgba(0, 0, 0, 0.62),
+    0 0 0 3px color-mix(in srgb, var(--accent-color) 22%, transparent);
+
+  /* Dark Liquid Glass Floating Card */
+  --glass-frosted-card-top: color-mix(in srgb, var(--glass-tint) 34%, transparent);
+  --glass-frosted-card-bottom: color-mix(in srgb, var(--glass-tint) 20%, transparent);
+  --glass-frosted-card-bg:
+    radial-gradient(ellipse 85% 50% at 18% 0%, rgba(168, 206, 255, 0.09) 0%, transparent 60%),
+    linear-gradient(160deg, var(--glass-frosted-card-top) 0%, var(--glass-frosted-card-bottom) 100%);
+  --glass-frosted-card-shadow:
+    var(--kyant-inner-shadow),
+    0 4px 14px rgba(0, 0, 0, 0.34),
+    0 18px 44px -8px rgba(0, 0, 0, 0.54);
+
+  /* Kyant Smoked Crystal Dark Pills */
+  --glass-frosted-pill-top: color-mix(in srgb, var(--glass-tint) 26%, transparent);
+  --glass-frosted-pill-bottom: color-mix(in srgb, var(--glass-tint) 14%, transparent);
+  --glass-frosted-pill-hover-top: color-mix(in srgb, var(--glass-tint) 42%, transparent);
+  --glass-frosted-pill-hover-bottom: color-mix(in srgb, var(--glass-tint) 24%, transparent);
+  --glass-pill-bg:
+    linear-gradient(160deg, var(--glass-frosted-pill-top) 0%, var(--glass-frosted-pill-bottom) 100%);
+  --glass-pill-bg-hover:
+    linear-gradient(160deg, var(--glass-frosted-pill-hover-top) 0%, var(--glass-frosted-pill-hover-bottom) 100%);
+  --glass-pill-active-bg:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent-color) 22%, rgba(36, 44, 58, 0.52)) 0%, color-mix(in srgb, var(--accent-color) 12%, rgba(24, 29, 38, 0.34)) 100%);
+  --glass-pill-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 2px 6px rgba(0, 0, 0, 0.34),
+    0 8px 20px -4px rgba(0, 0, 0, 0.46);
+  --glass-pill-shadow-hover:
+    var(--kyant-inner-shadow-pill),
+    0 3px 10px rgba(0, 0, 0, 0.40),
+    0 12px 26px -4px rgba(0, 0, 0, 0.54);
+
+  /* Ultra-translucent Rimless Thin-Glass Queue Strip (Dark) */
+  --glass-queue-bg:
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-tint) 24%, transparent) 0%, color-mix(in srgb, var(--glass-tint) 34%, transparent) 100%);
+  --glass-queue-blur: blur(2.5px) saturate(175%);
+  --glass-queue-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 12px -3px rgba(0, 0, 0, 0.32);
+
+  /* Suspended Crystal Search & Settings Islands (Dark) */
+  --glass-search-backdrop: rgba(5, 7, 12, 0.34);
+  --glass-search-island-bg:
+    radial-gradient(ellipse 90% 44% at 20% 0%, rgba(168, 206, 255, 0.10) 0%, transparent 62%),
+    linear-gradient(160deg, rgba(30, 37, 50, 0.44) 0%, rgba(18, 22, 32, 0.30) 100%);
+  --glass-search-island-shadow:
+    var(--kyant-inner-shadow),
+    0 6px 16px -2px rgba(0, 0, 0, 0.44),
+    0 22px 48px -10px rgba(0, 0, 0, 0.58),
+    0 44px 96px -18px rgba(0, 0, 0, 0.72);
+  --glass-search-row-active: rgba(255, 255, 255, 0.08);
+  --glass-seg-thumb-bg: color-mix(in srgb, var(--accent-color) 20%, rgba(42, 50, 64, 0.52));
+  --glass-seg-thumb-shadow: var(--kyant-inner-shadow-pill), 0 2px 6px rgba(0, 0, 0, 0.36);
+
+  /* Kyant `LiquidBottomTabs` Refractive Segmented Capsule & Floating TopBar Islands (Dark) */
+  --glass-topbar-island-bg:
+    radial-gradient(ellipse 90% 52% at 24% 0%, rgba(168, 206, 255, 0.13) 0%, transparent 64%),
+    linear-gradient(160deg, rgba(34, 42, 58, 0.46) 0%, rgba(18, 22, 32, 0.32) 100%);
+  --glass-seg-track-bg: linear-gradient(160deg, rgba(32, 40, 54, 0.28) 0%, rgba(18, 22, 32, 0.16) 100%);
+  --glass-seg-track-shadow:
+    var(--kyant-inner-shadow-pill),
+    0 3px 8px rgba(0, 0, 0, 0.36),
+    0 10px 26px -5px rgba(0, 0, 0, 0.50);
+  --glass-seg-active-bg: linear-gradient(175deg, color-mix(in srgb, var(--accent-color) 22%, rgba(56, 68, 90, 0.50)) 0%, color-mix(in srgb, var(--accent-color) 12%, rgba(28, 34, 48, 0.32)) 100%);
+  --glass-seg-active-shadow:
+    inset 0 4px 8px -4px rgba(0, 0, 0, 0.50),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.28),
+    0 2px 8px rgba(0, 0, 0, 0.44);
+  --glass-seg-item-hover: rgba(255, 255, 255, 0.065);
+  --touch-press-wash: rgba(255, 255, 255, 0.10);
+
+  /* Reasoning Effort Celestial Arc Tokens (Dark — Crescent Slate -> Full Moon Pearl) */
+  --effort-rail-bg: rgba(255, 255, 255, 0.15);
+  --effort-dot-idle: rgba(255, 255, 255, 0.30);
+  --solar-stage-bg: transparent;
+  --effort-color-low: #8b9bb2;
+  --effort-color-mid: #a9bedb;
+  --effort-color-high: #c8daf2;
+  --effort-color-max: #e8f1ff;
+  --default-star-color: #f3c15b;
+
+  /* Kyant Crystal Popovers (Dark — smoked obsidian frosted lens with high readability) */
+  --glass-popover-frosted-bg:
+    radial-gradient(ellipse 92% 48% at 18% 0%, rgba(168, 206, 255, 0.14) 0%, transparent 60%),
+    linear-gradient(165deg, rgba(32, 39, 54, 0.74) 0%, rgba(19, 24, 34, 0.62) 54%, rgba(25, 31, 44, 0.70) 100%);
+  --glass-popover-frosted-border: rgba(255, 255, 255, 0.16);
+  --glass-popover-frosted-shadow:
+    var(--kyant-inner-shadow),
+    0 8px 22px -4px rgba(0, 0, 0, 0.48),
+    0 22px 54px -12px rgba(0, 0, 0, 0.66);
+  --glass-blur-popover: blur(16px) saturate(185%) contrast(1.04);
+
+  /* Restrained Smoked Glass Inline Code Micro-Capsules (Dark — tactile without bright grey glare) */
+  --glass-inline-code-bg: rgba(42, 50, 64, 0.56);
+  --glass-inline-code-border: rgba(255, 255, 255, 0.085);
+  --glass-inline-chip-rim-top: rgba(255, 255, 255, 0.14);
+  --glass-inline-chip-rim-left: rgba(255, 255, 255, 0.08);
+  --glass-inline-chip-rim-bottom: rgba(0, 0, 0, 0.28);
+  --glass-inline-chip-sheen:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.045) 0%, transparent 50%, rgba(0, 0, 0, 0.07) 100%);
+  --glass-inline-chip-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.24);
+  --glass-inline-chip-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.26),
+    0 2px 6px -1px rgba(0, 0, 0, 0.34);
+  --prose-strong-color: #f0f4f8;
+
+  --glass-command-rim-light: rgba(255, 255, 255, 0.16);
+  --glass-command-rim-shade: rgba(0, 0, 0, 0.42);
+  --glass-command-contact: rgba(0, 0, 0, 0.36);
+  --glass-command-ambient: rgba(0, 0, 0, 0.42);
+  --glass-command-shadow:
+    inset 0 1px 0 var(--glass-command-rim-light),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+    0 2px 4px var(--glass-command-contact),
+    0 6px 14px -3px var(--glass-command-ambient);
+  --glass-command-shadow-hover:
+    inset 0 1px 0 var(--glass-command-rim-light),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.34),
+    0 3px 7px var(--glass-command-contact),
+    0 10px 20px -4px var(--glass-command-ambient);
+
+  /* Clean 3-Tier Dark Typography Hierarchy (no inverted white wash; muted stays calm at L=43%) */
+  --vibrancy-text-primary: #e4e9ef;
+  --vibrancy-text-secondary: #a1aab8;
+  --vibrancy-text-muted: #626b7a;
+  --vibrancy-text-etch: none;
+
+  --running-track: rgba(245, 158, 11, 0.20);
+  --running-comet: rgba(245, 158, 11, 0.78);
+  --running-head: #fbbf24;
+
+  /* Server Monitor Telemetry Surface Tokens (Dark — smoked obsidian glass) */
+  --mon-card-bg: rgba(28, 33, 43, 0.58);
+  --mon-card-border: rgba(255, 255, 255, 0.085);
+  --mon-card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 2px 6px rgba(0, 0, 0, 0.24),
+    0 8px 22px -6px rgba(0, 0, 0, 0.36);
+  --mon-subcard-bg: rgba(16, 19, 26, 0.50);
+  --mon-track-bg: rgba(255, 255, 255, 0.075);
+  --mon-grid-line: rgba(255, 255, 255, 0.07);
+  --mon-cache-fill: rgba(88, 166, 255, 0.30);
+  --mon-core-idle: rgba(255, 255, 255, 0.07);
+  --mon-pill-bg: rgba(34, 40, 52, 0.62);
+  --mon-pill-border: rgba(255, 255, 255, 0.10);
+
+  --shadow-xs: 0 1px 3px rgba(0, 0, 0, 0.34);
+  --shadow-sm: var(--glass-shadow-sm);
+  --shadow-md: var(--glass-shadow-md);
+  --shadow-lg: var(--glass-shadow-lg);
+  --shadow-composer: var(--glass-shadow-md);
+  --shadow-composer-focus:
+    var(--glass-highlight-top),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+    0 14px 36px -6px rgba(0, 0, 0, 0.54),
+    0 0 0 3px color-mix(in srgb, var(--accent-color) 22%, transparent);
+}
+
+:root[data-ui-scale='comfortable'] {
+  --ui-scale: 1.12;
+  --ui-prose-scale: 1.06;
+  --rail-width: 296px;
+  --topbar-height: 58px;
+}
+
+:root[data-ui-scale='large'] {
+  --ui-scale: 1.24;
+  --ui-prose-scale: 1.14;
+  --rail-width: 318px;
+  --topbar-height: 62px;
+}
+
+@media (max-width: 768px) {
+  :root[data-ui-scale='comfortable'],
+  :root[data-ui-scale='large'] {
+    --topbar-height: calc(56px + (var(--ui-scale) - 1) * 24px);
+  }
+}

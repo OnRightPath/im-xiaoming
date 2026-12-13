@@ -1,0 +1,441 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, nextTick } from 'vue'
+import { apiPostForm } from '@/kernel/protocol'
+import { PartialUploadError } from '@/kernel/upload'
+import { useStageStore } from '@/stores/stageStore'
+import { useStudioStore } from '@/stores/studio'
+import { deleteDirectTextTarget } from './directDelete'
+import SurfaceHost from './SurfaceHost.vue'
+
+const apiGetMock = vi.fn()
+const dispatchCommandMock = vi.fn()
+
+vi.mock('@/kernel/protocol', () => ({
+  apiGet: (...args: unknown[]) => apiGetMock(...args),
+  apiPost: vi.fn().mockResolvedValue({}),
+  apiPostForm: vi.fn().mockResolvedValue({}),
+  dispatchCommand: (...args: unknown[]) => dispatchCommandMock(...args),
+  isAbortError: (err: unknown) => Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError'),
+  SeqEventStream: vi.fn().mockImplementation(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+}))
+
+const SpreadsheetStub = defineComponent({
+  name: 'SpreadsheetSurface',
+  props: {
+    filePath: String,
+    allowSourceToggle: Boolean,
+    content: String,
+  },
+  emits: ['toggleSource'],
+  template: '<div class="spreadsheet-stub" :data-allow-source="String(allowSourceToggle)" />',
+})
+
+const DocStub = defineComponent({
+  name: 'DocSurface',
+  props: {
+    filePath: String,
+    content: String,
+  },
+  emits: ['pick', 'directEdit', 'focusAnchor', 'openFileRef', 'toggleDiff'],
+  template: '<div class="doc-stub" :data-content="content" />',
+})
+
+const SymbolBarStub = defineComponent({
+  name: 'SymbolActionBar',
+  props: { pick: Object },
+  emits: ['directDelete', 'commit', 'whiteboard', 'scratch', 'close'],
+  template: '<button class="direct-del-trigger" @click="$emit(\'directDelete\')">del</button>',
+})
+
+describe('deleteDirectTextTarget', () => {
+  it('refuses overlapping duplicates with and without a line number', () => {
+    expect(deleteDirectTextTarget('aaa', { quote: 'aa' })).toBeNull()
+    expect(deleteDirectTextTarget('aaa', { quote: 'aa', line: 1 })).toBeNull()
+  })
+
+  it('deletes only the targeted 1-based line even when an earlier line contains the same quote', () => {
+    const content = 'const x = 1 // return\nfunction f() {\n  return\n}\n'
+    expect(deleteDirectTextTarget(content, { quote: 'return', line: 3 })).toBe(
+      'const x = 1 // return\nfunction f() {\n}\n',
+    )
+  })
+
+  it('deletes only the targeted substring on the given line and preserves earlier matching lines', () => {
+    const content = 'alpha target\nbeta target gamma\ndelta'
+    expect(deleteDirectTextTarget(content, { quote: 'target', line: 2 })).toBe(
+      'alpha target\nbeta  gamma\ndelta',
+    )
+  })
+
+  it('handles deleting the final line (LF and CRLF) and refuses mismatched lines or ambiguous no-line quotes', () => {
+    expect(deleteDirectTextTarget('one\ntwo\none', { quote: 'one', line: 3 })).toBe('one\ntwo')
+    expect(deleteDirectTextTarget('one\r\ntwo\r\n  one', { quote: 'one', line: 3 })).toBe('one\r\ntwo')
+    expect(deleteDirectTextTarget('one\ntwo\nthree', { quote: 'one', line: 2 })).toBeNull()
+    expect(deleteDirectTextTarget('dup\ndup', { quote: 'dup' })).toBeNull()
+  })
+
+  it('deletes the multi-line occurrence overlapping the targeted line', () => {
+    const content = 'a\nb\n---\na\nb'
+    expect(deleteDirectTextTarget(content, { quote: 'a\nb', line: 5 })).toBe('a\nb\n---\n')
+  })
+})
+
+describe('SurfaceHost safety & concurrency guards', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    apiGetMock.mockReset()
+    dispatchCommandMock.mockReset().mockResolvedValue({})
+  })
+
+  function mountHost() {
+    const studio = useStudioStore()
+    const stage = useStageStore()
+    studio.projected.workspaces = [
+      { id: 'ws-1', name: 'One', path: '/tmp/1', createdAt: '' },
+      { id: 'ws-2', name: 'Two', path: '/tmp/2', createdAt: '' },
+    ]
+    studio.activeWorkspaceId = 'ws-1'
+    stage.openCanvas('files')
+
+    const wrapper = mount(SurfaceHost, {
+      global: {
+        stubs: {
+          SpreadsheetSurface: SpreadsheetStub,
+          DocSurface: DocStub,
+          SymbolActionBar: SymbolBarStub,
+          ExecutionDock: true,
+          WebSurface: true,
+          DocxSurface: true,
+          ArchiveSurface: true,
+          MediaSurface: true,
+          DiffSurface: true,
+          TerminalSurface: true,
+          MonitorSurface: true,
+          UploadProgressBar: true,
+        },
+      },
+    })
+    return { studio, stage, wrapper }
+  }
+
+  it('keeps the directory trigger, inspect switch, more and close together in one row', async () => {
+    apiGetMock.mockImplementation((path: string) => path.includes('/file?')
+      ? { kind: 'text', content: '<button>Demo</button>' } : { entries: [] })
+    const { studio, stage, wrapper } = mountHost()
+    studio.openFile('demo.html')
+    await flushPromises()
+    const row = wrapper.get('.canvas-header')
+    expect(row.findAll('button')).toHaveLength(4)
+    expect(row.get('.file-crumb-trigger').text()).toBe('demo.html')
+    const toggle = row.get('.inspect-toggle')
+    expect(toggle.attributes('aria-pressed')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-pressed')).toBe('true')
+    await row.get('.canvas-more-trigger').trigger('click')
+    await row.get('.view-source').trigger('click')
+    expect(row.find('.inspect-toggle').exists()).toBe(false)
+    expect(row.find('.canvas-menu').exists()).toBe(false)
+    await row.get('.canvas-more-trigger').trigger('click')
+    await row.get('.view-source').trigger('click')
+    expect(row.get('.inspect-toggle').attributes('aria-pressed')).toBe('false')
+    await row.get('.canvas-more-trigger').trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    expect(row.find('.canvas-menu').exists()).toBe(false)
+    await row.get('.canvas-ops button[title="关闭画布"]').trigger('click')
+    expect(stage.activeSpoke).toBe('none')
+    wrapper.unmount()
+  })
+
+  it('refreshes after a journal failure without unmounting the open editor', async () => {
+    apiGetMock.mockResolvedValueOnce({ entries: [] }).mockResolvedValueOnce({ kind: 'text', content: 'draft' })
+      .mockResolvedValueOnce({ entries: [{ name: 'one', path: 'one', isDir: false }] })
+    const { studio, wrapper } = mountHost()
+    studio.openFile('note.txt')
+    await flushPromises()
+    const editor = wrapper.getComponent(DocStub).vm
+    vi.mocked(apiPostForm).mockRejectedValueOnce(new PartialUploadError('journal failed', [
+      { name: 'one', path: 'one', size: 1 },
+    ], true))
+    await wrapper.get('.files-stage-wrap').trigger('drop', { dataTransfer: { files: [new File(['x'], 'one')] } })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('已保存 1/1 个文件。事件日志写入失败')
+    expect(wrapper.getComponent(DocStub).vm).toBe(editor)
+    await wrapper.get('.drawer-toggle-btn').trigger('click')
+    expect(wrapper.get('.entry-row').text()).toContain('one')
+    studio.activeWorkspaceId = 'ws-2'
+    await nextTick()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('invalidates an in-flight file open when switching workspaces', async () => {
+    let finish!: (value: unknown) => void
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? new Promise(resolve => { finish = resolve }) : { entries: [] })
+    const { studio, wrapper } = mountHost()
+    studio.openFile('old.txt')
+    await nextTick()
+    studio.activeWorkspaceId = 'ws-2'
+    finish({ kind: 'text', content: 'stale' })
+    await flushPromises()
+    expect(studio.activeFilePath).toBe('')
+    expect(wrapper.find('.doc-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens an absolute workspace link with matching annotation and thread context', async () => {
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', content: 'test' } : { entries: [] })
+    const { studio, wrapper } = mountHost()
+    studio.openFile('/tmp/2/readme.txt')
+    await flushPromises()
+    expect(studio.activeWorkspace?.id).toBe('ws-2')
+    wrapper.getComponent(DocStub).vm.$emit('pick', {
+      target: { kind: 'text', file: 'readme.txt', line: 1, quote: 'test' },
+      rect: { x: 10, y: 10 },
+    })
+    await nextTick()
+    wrapper.getComponent(SymbolBarStub).vm.$emit('commit', { intent: 'edit', note: 'change' })
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenCalledWith('artifact.upsert', expect.objectContaining({
+      workspaceId: 'ws-2', id: 'file@ws-2:readme.txt',
+    }))
+    expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.create', expect.objectContaining({
+      artifactId: 'file@ws-2:readme.txt',
+    }))
+    wrapper.unmount()
+  })
+
+  it('uses the nested workspace for file links, annotation targets and rollback', async () => {
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', content: 'example' } : { entries: [] })
+    const { studio, wrapper } = mountHost()
+    studio.projected.workspaces[1].path = '/tmp/1/nested'
+    studio.projected.anchors = [{ id: 'edit', artifactId: 'file@ws-2:note.md', status: 'resolved',
+      snapshotId: 'snap', kind: 'annotation', messages: [], updatedAt: '', quote: 'example' }]
+    const snap = { id: 'snap', workspaceId: 'ws-2', beforeOid: 'right', afterOid: 'after', changedFiles: [], label: '', createdAt: '' }
+    studio.projected.snapshots = [snap, { ...snap, id: 'other', workspaceId: 'ws-1', beforeOid: 'wrong' }]
+    studio.openFile('/tmp/1/nested/note.md')
+    await flushPromises()
+    expect(studio.activeWorkspaceId).toBe('ws-2')
+    expect(studio.activeFilePath).toBe('note.md')
+    wrapper.getComponent(DocStub).vm.$emit('focusAnchor', 'edit')
+    await nextTick()
+    await wrapper.get('.anchor-verify-card .btn-outline').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', targetOid: 'right' })
+    expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.update', { id: 'edit', status: 'open' })
+    wrapper.unmount()
+  })
+
+  it('does not replace a newly opened document when an older save finishes', async () => {
+    let finish!: () => void
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', content: 'untouched' } : { entries: [] })
+    dispatchCommandMock.mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
+    const { studio, wrapper } = mountHost()
+    studio.openFile('a.txt')
+    await flushPromises()
+    wrapper.getComponent(DocStub).vm.$emit('directEdit', 'old save')
+    studio.openFile('b.txt')
+    await flushPromises()
+    finish()
+    await flushPromises()
+    expect(wrapper.getComponent(DocStub).props('content')).toBe('untouched')
+    expect(studio.activeFilePath).toBe('b.txt')
+    wrapper.unmount()
+  })
+
+  it('never writes an empty file if the existence check failed offline', async () => {
+    apiGetMock.mockResolvedValueOnce({ entries: [] }).mockRejectedValueOnce(new Error('offline'))
+    const { wrapper } = mountHost()
+    await flushPromises()
+    await wrapper.get('.drawer-menu-anchor .icon-btn').trigger('click')
+    await wrapper.findAll('.drawer-ops-menu .popover-item')[0].trigger('click')
+    await wrapper.get('.create-field').setValue('nested/keep.txt')
+    await wrapper.get('.create-row .btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('offline')
+    wrapper.unmount()
+  })
+
+  it('guards loadDir against stale responses when switching workspaces rapidly', async () => {
+    let resolveWs1!: (v: any) => void
+    const signals: AbortSignal[] = []
+    apiGetMock.mockImplementation((path: string, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal)
+      if (path.includes('workspaceId=ws-1')) {
+        return new Promise((r) => { resolveWs1 = r })
+      }
+      if (path.includes('workspaceId=ws-2')) {
+        return Promise.resolve({
+          entries: [{ name: 'ws2.ts', path: 'ws2.ts', isDir: false, size: 10, modified: 0 }],
+        })
+      }
+      return Promise.resolve({ entries: [] })
+    })
+
+    const { studio, wrapper } = mountHost()
+    await nextTick()
+    expect(signals[0]?.aborted).toBe(false)
+
+    // Switch quickly to ws-2 before ws-1 directory listing resolves
+    studio.activeWorkspaceId = 'ws-2'
+    await flushPromises()
+    expect(signals[0]?.aborted).toBe(true)
+    expect(wrapper.text()).toContain('ws2.ts')
+
+    // Stale ws-1 response arrives late and must be ignored
+    resolveWs1({
+      entries: [{ name: 'stale-ws1.ts', path: 'stale-ws1.ts', isDir: false, size: 10, modified: 0 }],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('ws2.ts')
+    expect(wrapper.text()).not.toContain('stale-ws1.ts')
+    wrapper.unmount()
+  })
+
+  it('refuses to overwrite an existing file during submitCreate (both local entries and remote check)', async () => {
+    apiGetMock.mockImplementation((path: string) => {
+      if (path.startsWith('/api/query/files')) {
+        return Promise.resolve({
+          entries: [{ name: 'README.md', path: 'README.md', isDir: false, size: 120, modified: 0 }],
+        })
+      }
+      if (path.includes('path=nested%2Fexisting.md')) {
+        return Promise.resolve({ path: 'nested/existing.md', kind: 'text', content: 'keep me' })
+      }
+      if (path.includes('path=brand-new.md')) {
+        return Promise.reject(new Error('HTTP 404'))
+      }
+      return Promise.resolve({ path: 'brand-new.md', kind: 'text', content: '' })
+    })
+
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    // Open drawer menu and choose "新建文件"
+    await wrapper.find('.drawer-menu-anchor .icon-btn').trigger('click')
+    await wrapper.findAll('.drawer-ops-menu .popover-item')[0].trigger('click')
+
+    // 1. Existing file in entries.value must be refused without writing
+    await wrapper.find('.create-field').setValue('README.md')
+    await wrapper.find('.create-row .btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+    expect(wrapper.find('.surface-msg.err').text()).toContain('README.md')
+
+    // 2. Existing nested file detected via /api/query/file must also be refused
+    await wrapper.find('.create-field').setValue('nested/existing.md')
+    await wrapper.find('.create-row .btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+    expect(wrapper.find('.surface-msg.err').text()).toContain('nested/existing.md')
+
+    // 3. Brand-new file succeeds
+    await wrapper.find('.create-field').setValue('brand-new.md')
+    await wrapper.find('.create-row .btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
+      workspaceId: 'ws-1',
+      path: 'brand-new.md',
+      content: '',
+    })
+    wrapper.unmount()
+  })
+
+  it('disables source editing for >16 MiB CSV/TSV files without inline content while allowing inline CSV editing', async () => {
+    apiGetMock.mockImplementation((path: string) => {
+      if (path.startsWith('/api/query/files')) {
+        return Promise.resolve({
+          entries: [
+            { name: 'huge.csv', path: 'huge.csv', isDir: false, size: 20 * 1024 * 1024, modified: 0 },
+            { name: 'small.csv', path: 'small.csv', isDir: false, size: 20, modified: 0 },
+          ],
+        })
+      }
+      if (path.includes('path=huge.csv')) {
+        // Server omits `content` for >16 MiB CSV files
+        return Promise.resolve({
+          path: 'huge.csv',
+          kind: 'spreadsheet',
+          format: 'csv',
+          size: 20 * 1024 * 1024,
+          rawUrl: '/api/query/file/raw?workspaceId=ws-1&path=huge.csv',
+        })
+      }
+      if (path.includes('path=small.csv')) {
+        return Promise.resolve({
+          path: 'small.csv',
+          kind: 'spreadsheet',
+          format: 'csv',
+          size: 20,
+          rawUrl: '/api/query/file/raw?workspaceId=ws-1&path=small.csv',
+          content: 'a,b\n1,2\n',
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    // Open huge.csv (>16 MiB, no inline content)
+    await wrapper.findAll('.entry-row')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.spreadsheet-stub').attributes('data-allow-source')).toBe('false')
+    await wrapper.get('.canvas-more-trigger').trigger('click')
+    expect(wrapper.find('.view-source').exists()).toBe(false)
+    await wrapper.get('.canvas-more-trigger').trigger('click')
+
+    // Open drawer and switch to small.csv (has inline content)
+    await wrapper.find('.drawer-toggle-btn').trigger('click')
+    await wrapper.findAll('.entry-row')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.spreadsheet-stub').attributes('data-allow-source')).toBe('true')
+    await wrapper.get('.canvas-more-trigger').trigger('click')
+    expect(wrapper.find('.view-source').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('uses pick.target.line in handleDirectDelete so earlier matching lines are preserved', async () => {
+    apiGetMock.mockImplementation((path: string) => {
+      if (path.startsWith('/api/query/files')) {
+        return Promise.resolve({
+          entries: [{ name: 'demo.ts', path: 'demo.ts', isDir: false, size: 40, modified: 0 }],
+        })
+      }
+      return Promise.resolve({
+        path: 'demo.ts',
+        kind: 'text',
+        content: 'const a = 1 // return\nfunction run() {\n  return\n}\n',
+      })
+    })
+
+    const { wrapper } = mountHost()
+    await flushPromises()
+    await wrapper.findAll('.entry-row')[0].trigger('click')
+    await flushPromises()
+
+    wrapper.findComponent(DocStub).vm.$emit('pick', {
+      target: { kind: 'text', file: 'demo.ts', line: 3, quote: 'return' },
+      rect: { x: 10, y: 10 },
+      canDirectDelete: true,
+    })
+    await nextTick()
+    await wrapper.find('.direct-del-trigger').trigger('click')
+    await flushPromises()
+
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
+      workspaceId: 'ws-1',
+      path: 'demo.ts',
+      content: 'const a = 1 // return\nfunction run() {\n}\n',
+    })
+    wrapper.unmount()
+  })
+})

@@ -1,0 +1,69 @@
+/* Shared syntax highlighting colors (unscoped so [data-theme='dark'] works cleanly) */
+.hljs-code .hljs-keyword,
+.hljs-code .hljs-selector-tag,
+.hljs-code .hljs-built_in {
+  color: #cf222e;
+}
+.hljs-code .hljs-string,
+.hljs-code .hljs-attr,
+.hljs-code .hljs-template-tag {
+  color: #0a3069;
+}
+.hljs-code .hljs-title,
+.hljs-code .hljs-section,
+.hljs-code .hljs-function {
+  color: #8250df;
+}
+.hljs-code .hljs-number,
+.hljs-code .hljs-literal,
+.hljs-code .hljs-variable {
+  color: #0550ae;
+}
+.hljs-code .hljs-comment,
+.hljs-code .hljs-quote {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+.hljs-code .hljs-type,
+.hljs-code .hljs-class {
+  color: #953800;
+}
+
+[data-theme='dark'] .hljs-code .hljs-keyword,
+[data-theme='dark'] .hljs-code .hljs-selector-tag,
+[data-theme='dark'] .hljs-code .hljs-built_in,
+[data-theme-base='dark'] .hljs-code .hljs-keyword,
+[data-theme-base='dark'] .hljs-code .hljs-selector-tag,
+[data-theme-base='dark'] .hljs-code .hljs-built_in {
+  color: #ff7b72;
+}
+[data-theme='dark'] .hljs-code .hljs-string,
+[data-theme='dark'] .hljs-code .hljs-attr,
+[data-theme='dark'] .hljs-code .hljs-template-tag,
+[data-theme-base='dark'] .hljs-code .hljs-string,
+[data-theme-base='dark'] .hljs-code .hljs-attr,
+[data-theme-base='dark'] .hljs-code .hljs-template-tag {
+  color: #a5d6ff;
+}
+[data-theme='dark'] .hljs-code .hljs-title,
+[data-theme='dark'] .hljs-code .hljs-section,
+[data-theme='dark'] .hljs-code .hljs-function,
+[data-theme-base='dark'] .hljs-code .hljs-title,
+[data-theme-base='dark'] .hljs-code .hljs-section,
+[data-theme-base='dark'] .hljs-code .hljs-function {
+  color: #d2a8ff;
+}
+[data-theme='dark'] .hljs-code .hljs-number,
+[data-theme='dark'] .hljs-code .hljs-literal,
+[data-theme='dark'] .hljs-code .hljs-variable,
+[data-theme-base='dark'] .hljs-code .hljs-number,
+[data-theme-base='dark'] .hljs-code .hljs-literal,
+[data-theme-base='dark'] .hljs-code .hljs-variable {
+  color: #79c0ff;
+}
+[data-theme='dark'] .hljs-code .hljs-type,
+[data-theme='dark'] .hljs-code .hljs-class,
+[data-theme-base='dark'] .hljs-code .hljs-type,
+[data-theme-base='dark'] .hljs-code .hljs-class {
+  color: #ffa657;
+}

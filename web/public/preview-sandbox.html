@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>im 小明 V4 静态预览沙箱</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #ffffff;
+      color: #1f2937;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .pv-boot {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 220px;
+      font-size: 13px;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <div class="pv-boot">正在准备静态预览画布…</div>
+  <script>
+    (function () {
+      var rendered = false;
+
+      function buildProbeScript(nonce, initialInspect) {
+        var safeNonce = JSON.stringify(String(nonce || ''));
+        var initInspect = initialInspect ? 'true' : 'false';
+        return [
+          '(function(){',
+          '  var NONCE = ' + safeNonce + ';',
+          '  var inspectMode = ' + initInspect + ';',
+          '  var altHeld = false;',
+          '  var pins = [];',
+          '  var hoveredEl = null;',
+          '  function post(payload){',
+          '    try { window.parent.postMessage(Object.assign({ nonce: NONCE }, payload), "*"); } catch (_) {}',
+          '  }',
+          '  function isActive(){ return inspectMode || altHeld; }',
+          '  function isOverlay(el){',
+          '    return !el || el.nodeType !== 1 || !!(el.closest && el.closest("[data-v4-overlay]"));',
+          '  }',
+          '  function cssEscapeIdent(s){',
+          '    return String(s || "").replace(/[^a-zA-Z0-9_-]/g, function(ch){ return "\\\\" + ch; });',
+          '  }',
+          '  function buildSelector(el){',
+          '    if (!el || el.nodeType !== 1) return "";',
+          '    if (el.id) return "#" + cssEscapeIdent(el.id);',
+          '    var parts = [];',
+          '    var cur = el;',
+          '    var depth = 0;',
+          '    while (cur && cur.nodeType === 1 && depth < 5) {',
+          '      var tag = cur.tagName.toLowerCase();',
+          '      if (tag === "html" || tag === "body") break;',
+          '      if (cur.id) { parts.unshift("#" + cssEscapeIdent(cur.id)); break; }',
+          '      var seg = tag;',
+          '      var clsList = typeof cur.className === "string" ? cur.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2) : [];',
+          '      if (clsList.length) seg += "." + clsList.map(cssEscapeIdent).join(".");',
+          '      var parent = cur.parentElement;',
+          '      if (parent) {',
+          '        var sameTag = [];',
+          '        for (var i = 0; i < parent.children.length; i++) {',
+          '          if (parent.children[i].tagName === cur.tagName) sameTag.push(parent.children[i]);',
+          '        }',
+          '        if (sameTag.length > 1) {',
+          '          var idx = sameTag.indexOf(cur) + 1;',
+          '          seg += ":nth-of-type(" + idx + ")";',
+          '        }',
+          '      }',
+          '      parts.unshift(seg);',
+          '      cur = parent;',
+          '      depth++;',
+          '    }',
+          '    return parts.join(" > ") || el.tagName.toLowerCase();',
+          '  }',
+          '  function summarizeStyles(el){',
+          '    try {',
+          '      var cs = window.getComputedStyle(el);',
+          '      return {',
+          '        display: cs.display,',
+          '        color: cs.color,',
+          '        background: cs.backgroundColor,',
+          '        fontSize: cs.fontSize,',
+          '        padding: cs.padding,',
+          '        margin: cs.margin,',
+          '        borderRadius: cs.borderRadius',
+          '      };',
+          '    } catch (_) { return {}; }',
+          '  }',
+          '  var host = document.createElement("div");',
+          '  host.setAttribute("data-v4-overlay", "1");',
+          '  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483640;";',
+          '  var box = document.createElement("div");',
+          '  box.setAttribute("data-v4-overlay", "1");',
+          '  box.style.cssText = "position:fixed;display:none;pointer-events:none;border:2px solid #4a90d9;background:rgba(74,144,217,0.12);border-radius:4px;box-sizing:border-box;transition:all 60ms ease;";',
+          '  var badge = document.createElement("div");',
+          '  badge.setAttribute("data-v4-overlay", "1");',
+          '  badge.style.cssText = "position:absolute;left:-2px;top:-22px;padding:1px 6px;border-radius:4px;background:#4a90d9;color:#fff;font:600 11px/16px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;";',
+          '  box.appendChild(badge);',
+          '  var pinLayer = document.createElement("div");',
+          '  pinLayer.setAttribute("data-v4-overlay", "1");',
+          '  pinLayer.style.cssText = "position:fixed;inset:0;pointer-events:none;";',
+          '  host.appendChild(box);',
+          '  host.appendChild(pinLayer);',
+          '  function mountOverlay(){',
+          '    if (document.body && !host.parentNode) document.body.appendChild(host);',
+          '    renderPins();',
+          '  }',
+          '  function hideHover(){ box.style.display = "none"; hoveredEl = null; }',
+          '  function showHover(el){',
+          '    if (!el || isOverlay(el)) { hideHover(); return; }',
+          '    hoveredEl = el;',
+          '    var r = el.getBoundingClientRect();',
+          '    if (r.width <= 0 && r.height <= 0) { hideHover(); return; }',
+          '    box.style.display = "block";',
+          '    box.style.left = r.left + "px";',
+          '    box.style.top = r.top + "px";',
+          '    box.style.width = r.width + "px";',
+          '    box.style.height = r.height + "px";',
+          '    var tag = el.tagName.toLowerCase();',
+          '    var cls = typeof el.className === "string" ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join(".") : "";',
+          '    badge.textContent = tag + (el.id ? "#" + el.id : "") + (cls ? "." + cls : "");',
+          '    badge.style.top = r.top < 24 ? (r.height + 2) + "px" : "-22px";',
+          '  }',
+          '  var pinsRaf = 0;',
+          '  function scheduleRenderPins(){',
+          '    if (!pinsRaf) pinsRaf = requestAnimationFrame(renderPins);',
+          '  }',
+          '  function renderPins(){',
+          '    pinsRaf = 0;',
+          '    var items = [];',
+          '    for (var i = 0; i < pins.length; i++) {',
+          '      var p = pins[i];',
+          '      if (!p || !p.css) continue;',
+          '      var el = null;',
+          '      try { el = document.querySelector(p.css); } catch (_) { el = null; }',
+          '      if (!el) continue;',
+          '      var r = el.getBoundingClientRect();',
+          '      if (r.width <= 0 && r.height <= 0) continue;',
+          '      items.push({ p: p, r: r });',
+          '    }',
+          '    var winW = window.innerWidth;',
+          '    var frag = document.createDocumentFragment();',
+          '    for (var j = 0; j < items.length; j++) {',
+          '      var p = items[j].p;',
+          '      var r = items[j].r;',
+          '      var isResolved = p.status === "resolved";',
+          '      var isDelete = p.intent === "delete";',
+          '      var color = isResolved ? "#1a7f37" : (isDelete ? "#cf222e" : "#d97706");',
+          '      var outline = document.createElement("div");',
+          '      outline.setAttribute("data-v4-overlay", "1");',
+          '      outline.style.cssText = "position:fixed;pointer-events:none;border-radius:4px;box-sizing:border-box;border:2px dashed " + color + ";left:" + r.left + "px;top:" + r.top + "px;width:" + r.width + "px;height:" + r.height + "px;";',
+          '      var dot = document.createElement("button");',
+          '      dot.type = "button";',
+          '      dot.setAttribute("data-v4-overlay", "1");',
+          '      dot.textContent = isResolved ? "✓" + p.index : String(p.index);',
+          '      dot.title = p.note || p.css;',
+          '      dot.style.cssText = "position:fixed;pointer-events:auto;cursor:pointer;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.22);border-radius:999px;min-width:22px;height:22px;padding:0 5px;font:700 11px/18px -apple-system,sans-serif;color:#fff;background:" + color + ";left:" + Math.max(4, Math.min(winW - 28, r.right - 10)) + "px;top:" + Math.max(4, r.top - 10) + "px;";',
+          '      (function(pinId){',
+          '        dot.addEventListener("click", function(ev){',
+          '          ev.preventDefault();',
+          '          ev.stopPropagation();',
+          '          post({ type: "pv:focusPin", id: pinId });',
+          '        });',
+          '      })(p.id);',
+          '      frag.appendChild(outline);',
+          '      frag.appendChild(dot);',
+          '    }',
+          '    pinLayer.innerHTML = "";',
+          '    pinLayer.appendChild(frag);',
+          '  }',
+          '  var moveRaf = 0;',
+          '  var lastMoveX = 0;',
+          '  var lastMoveY = 0;',
+          '  document.addEventListener("mousemove", function(ev){',
+          '    if (!isActive() && !ev.altKey) { hideHover(); return; }',
+          '    lastMoveX = ev.clientX;',
+          '    lastMoveY = ev.clientY;',
+          '    if (!moveRaf) {',
+          '      moveRaf = requestAnimationFrame(function(){',
+          '        moveRaf = 0;',
+          '        if (!isActive() && !ev.altKey) { hideHover(); return; }',
+          '        var el = document.elementFromPoint(lastMoveX, lastMoveY);',
+          '        showHover(el);',
+          '      });',
+          '    }',
+          '  }, true);',
+          '  document.addEventListener("mouseleave", hideHover, true);',
+          '  document.addEventListener("click", function(ev){',
+          '    if (!isActive() && !ev.altKey) return;',
+          '    if (isOverlay(ev.target)) return;',
+          '    var el = document.elementFromPoint(ev.clientX, ev.clientY);',
+          '    if (!el || isOverlay(el)) return;',
+          '    ev.preventDefault();',
+          '    ev.stopPropagation();',
+          '    var r = el.getBoundingClientRect();',
+          '    var html = String(el.outerHTML || "").replace(/\\s+/g, " ").trim().slice(0, 320);',
+          '    var text = String(el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140);',
+          '    post({',
+          '      type: "pv:pick",',
+          '      target: {',
+          '        css: buildSelector(el),',
+          '        html: html,',
+          '        text: text,',
+          '        styles: summarizeStyles(el)',
+          '      },',
+          '      rect: { x: r.left + r.width / 2, y: r.top }',
+          '    });',
+          '  }, true);',
+          '  window.addEventListener("keydown", function(ev){ if (ev.key === "Alt") { altHeld = true; } });',
+          '  window.addEventListener("blur", function(){ altHeld = false; if (!inspectMode) hideHover(); });',
+          '  window.addEventListener("keyup", function(ev){ if (ev.key === "Alt") { altHeld = false; if (!inspectMode) hideHover(); } });',
+          '  window.addEventListener("scroll", scheduleRenderPins, true);',
+          '  window.addEventListener("resize", scheduleRenderPins);',
+          '  window.addEventListener("message", function(ev){',
+          '    var d = ev && ev.data;',
+          '    if (!d || d.nonce !== NONCE) return;',
+          '    if (d.type === "pv:mode") {',
+          '      inspectMode = Boolean(d.inspect);',
+          '      if (!inspectMode && !altHeld) hideHover();',
+          '    } else if (d.type === "pv:pins") {',
+          '      pins = Array.isArray(d.pins) ? d.pins : [];',
+          '      renderPins();',
+          '    }',
+          '  });',
+          '  if (document.readyState === "loading") {',
+          '    document.addEventListener("DOMContentLoaded", mountOverlay, { once: true });',
+          '  } else {',
+          '    mountOverlay();',
+          '  }',
+          '  window.addEventListener("load", mountOverlay, { once: true });',
+          '})();'
+        ].join('\n');
+      }
+
+      function assembleDocument(rawHtml, isSvg, nonce, inspect) {
+        var scriptTag = '<scr' + 'ipt id="v4-preview-probe">' + buildProbeScript(nonce, inspect) + '</scr' + 'ipt>';
+        var src = String(rawHtml || '').trim();
+        if (isSvg) {
+          return (
+            '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />' +
+            '<style>html,body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;padding:24px;box-sizing:border-box;}svg{max-width:100%;height:auto;}</style>' +
+            '</head><body>' + src + scriptTag + '</body></html>'
+          );
+        }
+        if (/<\/body>/i.test(src)) {
+          return src.replace(/<\/body>/i, function () { return scriptTag + '</body>'; });
+        }
+        if (/<\/html>/i.test(src)) {
+          return src.replace(/<\/html>/i, function () { return scriptTag + '</html>'; });
+        }
+        return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /></head><body>' + src + scriptTag + '</body></html>';
+      }
+
+      // Refuse to execute outside a sandboxed opaque-origin iframe (defense-in-depth against window.open same-origin XSS).
+      if (window.origin !== 'null' || window.top === window) {
+        return;
+      }
+
+      window.addEventListener('message', function (ev) {
+        if (ev.source !== window.parent) return;
+        var d = ev && ev.data;
+        if (!d || d.type !== 'pv:render' || rendered) return;
+        rendered = true;
+        var doc = assembleDocument(d.html, Boolean(d.isSvg), d.nonce, Boolean(d.inspect));
+        document.open();
+        document.write(doc);
+        document.close();
+      });
+
+      try {
+        window.parent.postMessage({ type: 'pv:ready' }, '*');
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>

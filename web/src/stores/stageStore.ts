@@ -1,0 +1,150 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import type { CanvasLens } from '@/kernel/types'
+
+export type ActiveSpoke = 'none' | 'canvas' | 'whiteboard' | 'scratch'
+
+export interface InShellWhiteboardSeed {
+  quote: string
+  surroundingContext?: string
+  sourceTitle?: string
+  nonce: number
+}
+
+/**
+ * Hub-and-Spokes Stage Store (V4 Architecture).
+ *
+ * Dialogue is always the Protagonist Hub. Opening a file/web artifact naturally opens
+ * the Canvas spoke (instant editing); selecting confusing text opens Whiteboard;
+ * capturing non-linear ideas routes to Scratchpad.
+ *
+ * Implements 1.B Auto-Slide Approval: whenever a blocking PermissionCard or AskQuestionCard
+ * arrives while a spoke is focused, the Dialogue companion automatically slides open and
+ * retracts once resolved (unless manually pinned open by the user).
+ */
+export const useStageStore = defineStore('stage', () => {
+  const activeSpoke = ref<ActiveSpoke>('none')
+  const canvasLens = ref<CanvasLens>('files')
+  const dialogueExpanded = ref(false)
+  const dialoguePinned = ref(false)
+  const autoSlideApproval = ref(false)
+  const whiteboardSeed = ref<InShellWhiteboardSeed | null>(null)
+  const pendingApprovalCount = ref(0)
+
+  const spokeOpen = computed(() => activeSpoke.value !== 'none')
+
+  /**
+   * True when Dialogue is currently shown as a side companion next to an active spoke.
+   * Either user pinned/expanded it, or 1.B auto-slid it open for a blocking approval.
+   */
+  const companionOpen = computed(
+    () => spokeOpen.value && (dialogueExpanded.value || dialoguePinned.value || autoSlideApproval.value),
+  )
+
+  function openCanvas(lens: CanvasLens = 'files') {
+    canvasLens.value = lens
+    activeSpoke.value = 'canvas'
+    // When opening a file/canvas directly, keep canvas generous unless user pinned dialogue.
+    if (!dialoguePinned.value) {
+      dialogueExpanded.value = false
+    }
+  }
+
+  function openWhiteboard(seed?: Omit<InShellWhiteboardSeed, 'nonce'>) {
+    if (seed) {
+      whiteboardSeed.value = { ...seed, nonce: Date.now() + Math.random() }
+    }
+    activeSpoke.value = 'whiteboard'
+    if (!dialoguePinned.value) {
+      dialogueExpanded.value = false
+    }
+  }
+
+  function openScratch() {
+    activeSpoke.value = 'scratch'
+    if (!dialoguePinned.value) {
+      dialogueExpanded.value = false
+    }
+  }
+
+  function toggleScratch() {
+    if (activeSpoke.value === 'scratch') {
+      closeSpoke()
+    } else {
+      openScratch()
+    }
+  }
+
+  function closeScratch() {
+    if (activeSpoke.value === 'scratch') {
+      closeSpoke()
+    }
+  }
+
+  function closeSpoke() {
+    activeSpoke.value = 'none'
+    autoSlideApproval.value = false
+    dialogueExpanded.value = false
+  }
+
+  function toggleCompanion() {
+    if (!spokeOpen.value) return
+    if (companionOpen.value) {
+      dialogueExpanded.value = false
+      dialoguePinned.value = false
+      autoSlideApproval.value = false
+    } else {
+      dialogueExpanded.value = true
+      dialoguePinned.value = true
+    }
+  }
+
+  /**
+   * Called reactively whenever blocking approvals (pending PermissionCard or unanswered AskQuestionCard)
+   * change in the active thread. Implements 1.B auto-slide & auto-retract.
+   */
+  function syncBlockingApprovals(count: number) {
+    const prev = pendingApprovalCount.value
+    pendingApprovalCount.value = count
+    if (!spokeOpen.value) {
+      autoSlideApproval.value = false
+      return
+    }
+    if (count > 0 && prev === 0) {
+      autoSlideApproval.value = true
+    } else if (count === 0) {
+      autoSlideApproval.value = false
+    }
+  }
+
+  function reset() {
+    activeSpoke.value = 'none'
+    canvasLens.value = 'files'
+    dialogueExpanded.value = false
+    dialoguePinned.value = false
+    autoSlideApproval.value = false
+    whiteboardSeed.value = null
+    pendingApprovalCount.value = 0
+  }
+
+  return {
+    activeSpoke,
+    canvasLens,
+    spokeOpen,
+    dialogueExpanded,
+    dialoguePinned,
+    autoSlideApproval,
+    companionOpen,
+    whiteboardSeed,
+    pendingApprovalCount,
+    openCanvas,
+    openWhiteboard,
+    openScratch,
+    toggleScratch,
+    closeScratch,
+    closeSpoke,
+    toggleCompanion,
+    syncBlockingApprovals,
+    reset,
+  }
+})

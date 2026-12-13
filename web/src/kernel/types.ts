@@ -1,0 +1,454 @@
+export interface User {
+  id: number
+  username: string
+  displayName: string
+  role: 'admin' | 'user' | string
+  disabled: boolean
+  workspaceRoot: string
+  skillsRoot: string
+  allowedAgents: string[]
+  quotaLimit2h: number
+  quotaLimitDay: number
+  privacyEnabled?: boolean
+}
+
+export interface Agent {
+  id: string
+  name: string
+  backend: string
+  command?: string
+  args?: string[]
+  envKeys?: string[]
+  icon?: string
+  specialty?: string
+  defaultModel?: string
+  defaultEffort?: string
+  models?: string[]
+  systemPrompt?: string
+  enabled: boolean
+  builtin?: boolean
+  adminOnly?: boolean
+  sortOrder?: number
+  authState?: string
+  authDetail?: string
+  canManageAuth?: boolean
+}
+
+export interface WorkspaceView {
+  id: string
+  name: string
+  path: string
+  archived?: boolean
+  createdAt: string
+}
+
+export interface QueueItem {
+  id: string
+  content: string
+}
+
+export interface OptionChoice {
+  value: string
+  name: string
+  description?: string
+}
+
+export interface ConfigOption {
+  id: string
+  name: string
+  category?: string
+  currentValue: string
+  options: OptionChoice[]
+}
+
+export interface SlashCommand {
+  name: string
+  description?: string
+}
+
+export interface AgentMeta {
+  agentId: string
+  currentMode?: string
+  modes?: OptionChoice[]
+  configOptions?: ConfigOption[]
+  commands?: SlashCommand[]
+}
+
+export interface ThreadView {
+  id: string
+  workspaceId: string
+  title: string
+  kind: 'direct' | 'group' | string
+  agentId: string
+  acpSessionId?: string
+  acpSessions?: Record<string, string>
+  mode?: string
+  model: string
+  thinkingEffort: string
+  autoApprove: boolean
+  pinned: boolean
+  archived: boolean
+  groupMode?: 'host' | 'free' | string
+  groupHostId?: string
+  groupMembers?: string[]
+  parentThreadId?: string
+  forkedFromTurnId?: string
+  running: boolean
+  lastCompletedSeq?: number
+  lastCompletedAt?: string
+  lastCompletedStatus?: 'done' | 'error' | 'cancelled' | string
+  reviewedSeq?: number
+  queue: QueueItem[]
+  updatedAt: string
+  createdAt: string
+}
+
+export interface ToolView {
+  toolCallId: string
+  parentToolCallId?: string
+  title: string
+  kind: string
+  status: string
+  rawInput?: unknown
+  rawOutput?: unknown
+  hasDetails?: boolean
+}
+
+export interface PlanStep {
+  content: string
+  priority?: string
+  status: string
+}
+
+export interface PermissionOption {
+  optionId: string
+  name: string
+  kind: string
+}
+
+export interface PermissionView {
+  requestId: string
+  toolCallId?: string
+  title: string
+  kind?: string
+  rawInput?: unknown
+  options: PermissionOption[]
+  status: 'pending' | 'approved' | 'denied' | 'cancelled' | string
+  decision?: string
+}
+
+export interface AskOption {
+  label: string
+  description?: string
+}
+
+export interface AskCardItem {
+  header: string
+  multiSelect: boolean
+  question: string
+  options: AskOption[]
+}
+
+export interface SnapshotView {
+  id: string
+  workspaceId: string
+  threadId?: string
+  turnId?: string
+  beforeOid: string
+  afterOid: string
+  branch?: string
+  changedFiles: string[]
+  changedFileCount?: number
+  label: string
+  createdAt: string
+}
+
+export interface TurnBlock {
+  kind: 'thought' | 'text' | 'tool_group' | 'permission' | string
+  text?: string
+  omitted?: boolean
+  toolCallIds?: string[]
+  requestId?: string
+}
+
+export interface TurnView {
+  id: string
+  threadId: string
+  role: 'user' | 'assistant' | string
+  actorId: string
+  actorName?: string
+  content: string
+  thinking?: string
+  hasContent?: boolean
+  hasThinking?: boolean
+  thinkingOmitted?: boolean
+  blocks?: TurnBlock[]
+  tools?: ToolView[]
+  plan?: PlanStep[]
+  permissions?: PermissionView[]
+  askCards?: AskCardItem[]
+  snapshot?: SnapshotView
+  recoveryForTurnId?: string
+  status: 'streaming' | 'done' | 'cancelled' | 'interrupted' | 'error' | string
+  model?: string
+  inputTokens?: number
+  outputTokens?: number
+  contextSize?: number
+  contextUsed?: number
+  costUsd?: number
+  durationMs?: number
+  createdAt: string
+}
+
+export interface ArtifactView {
+  id: string
+  workspaceId: string
+  kind: 'file' | 'docx' | 'thread' | 'learn' | string
+  title: string
+  sourcePath?: string
+  baselineContent?: string
+  currentContent?: string
+  updatedAt: string
+}
+
+export interface SideMessage {
+  role: 'user' | 'assistant' | string
+  actorId?: string
+  content: string
+  createdAt: string
+}
+
+export interface AnchorView {
+  id: string
+  artifactId: string
+  kind: 'annotation' | 'quickask' | 'remark' | string
+  status: 'open' | 'resolved' | 'accepted' | 'rejected' | string
+  intent?: 'delete' | 'edit' | 'note' | string
+  quote: string
+  line?: number
+  note?: string
+  selector?: unknown
+  snapshotId?: string
+  messages: SideMessage[]
+  updatedAt: string
+}
+
+export interface ScratchView {
+  id: string
+  workspaceId?: string
+  title?: string
+  content: string
+  status: 'open' | 'promoted' | 'archived' | string
+  sourceKind?: 'thread' | 'file' | 'whiteboard' | 'manual' | string
+  sourceRef?: string
+  tags?: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LearnStep {
+  id: string
+  title: string
+  summary: string
+  svg?: string
+}
+
+export interface MentalModel {
+  name: string
+  explanation: string
+  example?: string
+}
+
+export interface RetellAttempt {
+  input: string
+  feedback: string
+  score: number
+  createdAt: string
+}
+
+export interface LearnTopicView {
+  id: string
+  workspaceId: string
+  artifactId?: string
+  title: string
+  sourceText: string
+  whiteboardSvg: string
+  steps: LearnStep[]
+  mentalModels: MentalModel[]
+  retellHistory: RetellAttempt[]
+  masteryScore: number
+  updatedAt: string
+}
+
+export interface UsageEntry {
+  threadId: string
+  actorId: string
+  model: string
+  inputTokens: number
+  outputTokens: number
+  costUsd: number
+  durationMs: number
+  ts: string
+}
+
+export interface UsageSummary {
+  cost2hUsd: number
+  costDailyUsd: number
+  costTotalUsd: number
+  tokensTotal: number
+  turnsTotal: number
+}
+
+export interface JournalEvent {
+  seq: number
+  id: string
+  kind: string
+  workspaceId?: string
+  threadId?: string
+  turnId?: string
+  actorId?: string
+  payload: any
+  ts: string
+}
+
+export type CanvasLens = 'files' | 'monitor' | 'diff' | 'terminal'
+
+export interface HostCPUMetrics {
+  totalPct: number
+  userPct: number
+  systemPct: number
+  iowaitPct: number
+  cores: number[]
+}
+
+export interface HostMemoryMetrics {
+  totalBytes: number
+  usedBytes: number
+  availableBytes: number
+  freeBytes: number
+  cachedBytes: number
+  buffersBytes: number
+  cacheReclaimableBytes: number
+  usedPct: number
+  swapTotalBytes: number
+  swapUsedBytes: number
+  swapUsedPct: number
+}
+
+export interface HostNetIfaceMetric {
+  name: string
+  rxBytesPerSec: number
+  txBytesPerSec: number
+  totalRxBytes: number
+  totalTxBytes: number
+  physical: boolean
+}
+
+export interface HostNetworkMetrics {
+  rxBytesPerSec: number
+  txBytesPerSec: number
+  totalRxBytes: number
+  totalTxBytes: number
+  interfaces: HostNetIfaceMetric[]
+}
+
+export interface HostDiskMountMetric {
+  mount: string
+  device: string
+  fsType: string
+  totalBytes: number
+  usedBytes: number
+  freeBytes: number
+  usedPct: number
+}
+
+export interface HostDiskMetrics {
+  readBytesPerSec: number
+  writeBytesPerSec: number
+  totalBytes: number
+  usedBytes: number
+  usedPct: number
+  mounts: HostDiskMountMetric[]
+}
+
+export interface HostProcessMetrics {
+  goRoutines: number
+  memAllocBytes: number
+  memSysBytes: number
+}
+
+export interface HostMetrics {
+  timestamp: string
+  hostname: string
+  os: string
+  kernel: string
+  arch: string
+  uptimeSec: number
+  numCpu: number
+  cpuModel: string
+  load1: number
+  load5: number
+  load15: number
+  procsRunning: number
+  procsTotal: number
+  cpu: HostCPUMetrics
+  memory: HostMemoryMetrics
+  network: HostNetworkMetrics
+  disk: HostDiskMetrics
+  process: HostProcessMetrics
+}
+
+export interface FileNode {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+  modified: number
+}
+
+export interface BootstrapPayload {
+  seq?: number
+  workspaces?: WorkspaceView[]
+  threads?: ThreadView[]
+  artifacts?: ArtifactView[]
+  anchors?: AnchorView[]
+  scratches?: ScratchView[]
+  learnTopics?: LearnTopicView[]
+  snapshots?: SnapshotView[]
+  usage?: UsageSummary
+  recentUsage?: UsageEntry[]
+}
+
+export interface KernelInfo {
+  version?: string
+  architecture?: string
+  tenantUserId?: number
+  workspaceRoot?: string
+  defaultProjectRoot?: string
+  latestSeq?: number
+  threadAutoArchiveDays?: number
+  sandbox?: {
+    mode?: string
+    bwrapPath?: string
+    bwrapAvailable?: boolean
+    allowUnsandboxedNonAdmin?: boolean
+  }
+  privacy?: {
+    enabled?: boolean
+    serverEnabled?: boolean
+    userEnabled?: boolean
+    engine?: string
+    mode?: string
+    endpoint?: string
+    persisted?: boolean
+    healthy?: boolean
+    circuitOpen?: boolean
+    failClosed?: boolean
+    activeVaults?: number
+    maskedTurns?: number
+    maskedEntities?: number
+    fallbackTurns?: number
+    error?: string
+  }
+  [key: string]: unknown
+}

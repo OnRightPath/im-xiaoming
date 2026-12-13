@@ -1,0 +1,188 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+import { useStudioStore } from '@/stores/studio'
+import { usePointing } from './usePointing'
+
+const dispatchCommandMock = vi.fn()
+
+vi.mock('@/kernel/protocol', () => ({
+  apiGet: vi.fn().mockResolvedValue({}),
+  apiPost: vi.fn().mockResolvedValue({}),
+  dispatchCommand: (...args: unknown[]) => dispatchCommandMock(...args),
+  SeqEventStream: vi.fn().mockImplementation(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+}))
+
+describe('usePointing rollbackSnapshot workspace scoping', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    dispatchCommandMock.mockReset().mockResolvedValue({})
+  })
+
+  function seedStore() {
+    const studio = useStudioStore()
+    studio.projected.workspaces = [
+      { id: 'ws-a', name: 'Workspace A', path: '/tmp/a', createdAt: '2026-12-12T00:00:00Z' },
+      { id: 'ws-b', name: 'Workspace B', path: '/tmp/b', createdAt: '2026-12-12T00:00:00Z' },
+    ]
+    studio.activeWorkspaceId = 'ws-a'
+    return studio
+  }
+
+  it('scopes fallback rollback strictly to the active workspace and never restores another workspace', async () => {
+    const studio = seedStore()
+    studio.projected.snapshots = [
+      { id: 'snap-a1', workspaceId: 'ws-a', beforeOid: 'aaaa111', afterOid: 'aaaa222', changedFiles: [], label: 'A', createdAt: '' },
+      { id: 'snap-b1', workspaceId: 'ws-b', beforeOid: 'bbbb111', afterOid: 'bbbb222', changedFiles: [], label: 'B', createdAt: '' },
+    ]
+
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+    const ok = await pointing.rollbackSnapshot()
+    expect(ok).toBe(true)
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
+      workspaceId: 'ws-a',
+      targetOid: 'aaaa111',
+    })
+  })
+
+  it('returns false when active workspace has no snapshots instead of falling back to another workspace', async () => {
+    const studio = seedStore()
+    studio.projected.snapshots = [
+      { id: 'snap-b1', workspaceId: 'ws-b', beforeOid: 'bbbb111', afterOid: 'bbbb222', changedFiles: [], label: 'B', createdAt: '' },
+    ]
+
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+    const ok = await pointing.rollbackSnapshot()
+    expect(ok).toBe(false)
+    expect(pointing.batchError.value).toContain('未找到可撤回的快照')
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses rollback when an explicit snapshotId does not exist or belongs to another workspace', async () => {
+    const studio = seedStore()
+    studio.projected.snapshots = [
+      { id: 'snap-a1', workspaceId: 'ws-a', beforeOid: 'aaaa111', afterOid: 'aaaa222', changedFiles: [], label: 'A', createdAt: '' },
+      { id: 'snap-b1', workspaceId: 'ws-b', beforeOid: 'bbbb111', afterOid: 'bbbb222', changedFiles: [], label: 'B', createdAt: '' },
+    ]
+
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+
+    expect(await pointing.rollbackSnapshot('snap-evicted')).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+
+    expect(await pointing.rollbackSnapshot('snap-b1')).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+
+    expect(await pointing.rollbackSnapshot('snap-a1')).toBe(true)
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
+      workspaceId: 'ws-a',
+      targetOid: 'aaaa111',
+    })
+  })
+
+  it('separates same-path files and keeps a legacy annotation only in its original workspace', async () => {
+    const studio = seedStore()
+    studio.projected.artifacts = [{ id: 'file:notes.md', workspaceId: 'ws-a', kind: 'file', title: 'notes', updatedAt: '' }]
+    studio.projected.anchors = [{ id: 'first', artifactId: 'file:notes.md', kind: 'annotation', quote: 'text', status: 'open', messages: [], updatedAt: '' }]
+    const pointing = usePointing(() => 'notes.md', () => 'original')
+    expect(pointing.openAnchors.value).toHaveLength(1)
+    studio.activeWorkspaceId = 'ws-b'
+    expect(pointing.openAnchors.value).toEqual([])
+    await studio.addFileAnnotation('notes.md', 'text', 'edit')
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('anchor.create', expect.objectContaining({
+      artifactId: pointing.artifactId.value,
+    }))
+    expect(pointing.artifactId.value).not.toBe('file:notes.md')
+  })
+
+  it('does not resolve a failed batch or attach an unrelated turn snapshot', async () => {
+    const studio = seedStore()
+    const pointing = usePointing(() => 'notes.md', () => 'original')
+    studio.activeThreadId = 'th'
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'open', messages: [], updatedAt: '' }]
+    studio.projected.snapshots = [{ id: 'old', threadId: 'th', turnId: 'old', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [], label: '', createdAt: '' }]
+    await pointing.applyOpenBatch()
+    studio.activeTurns.push({ id: 'failed', threadId: 'th', role: 'assistant', actorId: 'a', status: 'error', content: '', createdAt: '' })
+    studio.lastTurnCompleted = { threadId: 'th', workspaceId: 'ws-a', turnId: 'failed', seq: 3, status: 'error', error: 'offline' }
+    await nextTick()
+    expect(pointing.batchError.value).toBe('offline')
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
+    await pointing.applyOpenBatch()
+    studio.activeTurns.push({ id: 'new', threadId: 'th', role: 'assistant', actorId: 'a', status: 'done', content: '', createdAt: '' })
+    studio.lastTurnCompleted = { threadId: 'th', workspaceId: 'ws-a', turnId: 'new', seq: 4, status: 'done' }
+    await nextTick()
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('anchor.update', { id: 'a', status: 'resolved' })
+  })
+
+  it('keeps a reopened annotation open if a new edit cannot replace its old snapshot link', async () => {
+    const studio = seedStore()
+    studio.activeThreadId = 'th'
+    const pointing = usePointing(() => 'notes.md', () => 'original')
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'open', snapshotId: 'old', messages: [], updatedAt: '' }]
+    await pointing.applyOpenBatch()
+    studio.activeTurns.push({ id: 'reply', threadId: 'th', role: 'assistant', actorId: 'a', status: 'done', content: '', createdAt: '' })
+    await nextTick()
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
+    expect(pointing.batchError.value).toContain('没有新快照')
+    expect(pointing.applyingBatch.value).toBe(false)
+  })
+
+  it('avoids restoring an unrelated workspace snapshot when the batch has none', async () => {
+    const studio = seedStore()
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'resolved', messages: [], updatedAt: '' }]
+    studio.projected.snapshots = [{ id: 'old', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [], label: '', createdAt: '' }]
+    expect(await pointing.rollbackSnapshot()).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+  })
+
+  it('does not resolve a queued edit on an earlier completion, and recognizes the reply in recovered history', async () => {
+    const studio = seedStore()
+    studio.activeThreadId = 'th'
+    studio.projected.threads = [{ id: 'th', workspaceId: 'ws-a', queue: [], running: false } as any]
+    const pointing = usePointing(() => 'notes.md', () => 'before')
+    studio.projected.anchors = [{ id: 'edit', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '' }]
+    dispatchCommandMock.mockImplementationOnce(async (_, args) => ({ queued: true, queueItemId: args.clientId }))
+    await pointing.applyOpenBatch()
+    const userId = dispatchCommandMock.mock.calls[0][1].clientId
+    const earlier = { id: 'old', role: 'assistant', threadId: 'th', status: 'done', actorId: 'a', content: 'old', createdAt: '' }
+    studio.projected.turnsByThread.th = [earlier]
+    studio.lastTurnCompleted = { threadId: 'th', turnId: 'old', seq: 5, workspaceId: 'ws-a', status: 'done' }
+    await nextTick()
+    expect(pointing.applyingBatch.value).toBe(true)
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
+    studio.projected.snapshots = [{ id: 'correct', threadId: 'th', turnId: 'reply', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [], label: '', createdAt: '' }]
+    studio.projected.turnsByThread.th = [earlier, { ...earlier, role: 'user', id: userId }, { ...earlier, id: 'reply' }]
+    await nextTick()
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('anchor.update', { id: 'edit', status: 'resolved', snapshotId: 'correct' })
+    expect(pointing.applyingBatch.value).toBe(false)
+  })
+
+  it('does not let a focused annotation roll back past a newer snapshot or restore twice', async () => {
+    const studio = seedStore()
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'resolved', snapshotId: 'old', messages: [], updatedAt: '' }]
+    const old = { id: 'old', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [], label: '', createdAt: '' }
+    studio.projected.snapshots = [old, { ...old, id: 'new' }]
+    expect(await pointing.rollbackSnapshot('old')).toBe(false)
+    expect(await pointing.rollbackSnapshot('new')).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+    studio.projected.snapshots = [old]
+    const first = pointing.rollbackSnapshot('old')
+    expect(await pointing.rollbackSnapshot('old')).toBe(false)
+    expect(await first).toBe(true)
+    expect(dispatchCommandMock.mock.calls.map(c => c[0])).toEqual(['workspace.snapshot.restore', 'anchor.update'])
+  })
+
+  it('does not retry thread creation implicitly when starting an edit fails', async () => {
+    const studio = seedStore()
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'open', messages: [], updatedAt: '' }]
+    dispatchCommandMock.mockRejectedValueOnce(new Error('offline'))
+    await pointing.applyOpenBatch()
+    expect(pointing.applyingBatch.value).toBe(false)
+    expect(pointing.beforeContent.value).toBeNull()
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
+  })
+})

@@ -1,0 +1,155 @@
+package transport
+
+import (
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+
+	"im-xiaoming/internal/adapter/acp"
+	"im-xiaoming/internal/adapter/preview"
+	"im-xiaoming/internal/adapter/pricing"
+	"im-xiaoming/internal/adapter/quota"
+	"im-xiaoming/internal/adapter/sysmon"
+	"im-xiaoming/internal/config"
+	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/journal"
+	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/privacy"
+	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/workbench"
+	"im-xiaoming/internal/kernel/workspace"
+	"im-xiaoming/internal/store"
+	"im-xiaoming/internal/webui"
+)
+
+type Server struct {
+	cfg       config.Config
+	auth      *AuthService
+	agentAuth *acp.AgentAuth
+	control   *store.ControlStore
+	journal   *journal.Engine
+	proj      *projection.Engine
+	workspace *workspace.Manager
+	policy    *policy.Gate
+	sandbox   *sandbox.Engine
+	privacy   *privacy.Guard
+	actor     *actor.Runtime
+	workbench *workbench.Service
+	pricing   *pricing.Syncer
+	quota     *quota.Reader
+	sysmon    *sysmon.Collector
+	preview   *preview.Converter
+	mux       *http.ServeMux
+}
+
+func NewServer(
+	cfg config.Config,
+	auth *AuthService,
+	ctrl *store.ControlStore,
+	j *journal.Engine,
+	p *projection.Engine,
+	ws *workspace.Manager,
+	gate *policy.Gate,
+	sb *sandbox.Engine,
+	pg *privacy.Guard,
+	rt *actor.Runtime,
+	wb *workbench.Service,
+	pr *pricing.Syncer,
+	qr *quota.Reader,
+) *Server {
+	s := &Server{
+		cfg:       cfg,
+		auth:      auth,
+		control:   ctrl,
+		journal:   j,
+		proj:      p,
+		workspace: ws,
+		policy:    gate,
+		sandbox:   sb,
+		privacy:   pg,
+		actor:     rt,
+		workbench: wb,
+		pricing:   pr,
+		quota:     qr,
+		sysmon:    sysmon.NewCollector(),
+		preview:   preview.NewConverter(filepath.Join(cfg.DataDir, "runtime", "preview-cache")),
+		mux:       http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("/api/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.cfg.Version})
+	})
+
+	// Auth
+	s.mux.HandleFunc("/api/auth/login", s.auth.HandleLogin)
+	s.mux.HandleFunc("/api/auth/logout", s.auth.HandleLogout)
+	s.mux.HandleFunc("/api/auth/me", s.auth.HandleMe)
+
+	// Single Typed Command Bus & File Upload
+	s.mux.HandleFunc("/api/cmd", s.auth.RequireAuth(s.HandleCommand))
+	s.mux.HandleFunc("/api/workspace/upload", s.auth.RequireAuth(s.HandleWorkspaceUpload))
+
+	// Read-only Projections & Workspace Queries
+	s.mux.HandleFunc("/api/query/bootstrap", s.auth.RequireAuth(s.HandleQueryBootstrap))
+	s.mux.HandleFunc("/api/query/thread", s.auth.RequireAuth(s.HandleQueryThread))
+	s.mux.HandleFunc("/api/query/thread/tool", s.auth.RequireAuth(s.HandleQueryThreadTool))
+	s.mux.HandleFunc("/api/query/thread/thinking", s.auth.RequireAuth(s.HandleQueryThreadThinking))
+	s.mux.HandleFunc("/api/query/events", s.auth.RequireAuth(s.HandleQueryEvents))
+	s.mux.HandleFunc("/api/query/files", s.auth.RequireAuth(s.HandleQueryFiles))
+	s.mux.HandleFunc("/api/query/file", s.auth.RequireAuth(s.HandleQueryFile))
+	s.mux.HandleFunc("/api/query/file/raw", s.auth.RequireAuth(s.HandleQueryFileRaw))
+	s.mux.HandleFunc("/api/query/file/preview", s.auth.RequireAuth(s.HandleQueryFilePreview))
+	s.mux.HandleFunc("/api/query/git/status", s.auth.RequireAuth(s.HandleQueryGitStatus))
+	s.mux.HandleFunc("/api/query/git/diff", s.auth.RequireAuth(s.HandleQueryGitDiff))
+	s.mux.HandleFunc("/api/query/skills", s.auth.RequireAuth(s.HandleQuerySkills))
+	s.mux.HandleFunc("/api/query/agent/meta", s.auth.RequireAuth(s.HandleQueryAgentMeta))
+	s.mux.HandleFunc("/api/query/account-quota", s.auth.RequireAuth(s.HandleQueryAccountQuota))
+	s.mux.HandleFunc("/api/account-quota/reset-card/consume", s.auth.RequireAuth(s.HandleConsumeAccountQuotaResetCard))
+	s.mux.HandleFunc("/api/query/host-metrics", s.auth.RequireAuth(s.HandleQueryHostMetrics))
+	s.mux.HandleFunc("/api/query/host-dirs", s.auth.RequireAuth(s.HandleQueryHostDirs))
+	s.mux.HandleFunc("/api/query/admin/overview", s.auth.RequireAuth(s.HandleQueryAdminOverview))
+
+	// Monotonic Seq WebSocket Event Stream & Sandboxed PTY
+	s.mux.HandleFunc("/api/stream", s.auth.RequireAuth(s.HandleEventStream))
+	s.mux.HandleFunc("/api/pty", s.auth.RequireAuth(s.HandlePTYStream))
+
+	// Embedded or Disk SPA Frontend
+	s.mux.Handle("/", webui.Handler(s.cfg.WebDistDir))
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if r.URL.Path == "/whiteboard-sandbox.html" || r.URL.Path == "/preview-sandbox.html" {
+		// Dedicated opaque-origin sandbox host for interactive whiteboards & V4 static web previews:
+		// allows inline <script>/<style> inside sandbox="allow-scripts" iframe
+		// while blocking all network requests and cross-site framing.
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'")
+	} else if r.URL.Path == "/api/query/file/raw" || r.URL.Path == "/api/query/file/preview" {
+		// Same-origin file & rendered PDF streaming: allows same-origin embedding (e.g. PDF fallback/new-tab viewer)
+		// while still blocking cross-site framing and script execution.
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'")
+	} else {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'")
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg, "code": code})
+}

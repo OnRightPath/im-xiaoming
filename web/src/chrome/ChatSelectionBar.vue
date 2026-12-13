@@ -1,0 +1,203 @@
+<script setup lang="ts">
+import { t as tr } from '@/i18n'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { BookmarkPlus, Check, Copy, MessageSquarePlus, Sparkles, X } from 'lucide-vue-next'
+import { extractCleanSelectionText } from '@/utils/selectionText'
+import { useScratchStore } from '@/stores/scratchStore'
+import { useStudioStore } from '@/stores/studio'
+
+const studio = useStudioStore()
+const scratch = useScratchStore()
+const copied = ref(false)
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearCopyResetTimer() {
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+}
+
+const draft = computed(() =>
+  studio.selectionDraft?.sourceKind === 'thread' ? studio.selectionDraft : null,
+)
+
+const posStyle = computed(() => {
+  const d = draft.value
+  if (!d || studio.isMobile) return {}
+  const maxW = typeof window !== 'undefined' ? window.innerWidth : 1200
+  return {
+    left: `${Math.max(150, Math.min(maxW - 150, d.x))}px`,
+    top: `${Math.max(60, d.y)}px`,
+  }
+})
+
+async function copySel() {
+  const d = draft.value
+  if (!d) return
+  const text = d.fullText || extractCleanSelectionText(window.getSelection()) || d.quote
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+  }
+  copied.value = true
+  clearCopyResetTimer()
+  const copiedDraft = d
+  copyResetTimer = setTimeout(() => {
+    copyResetTimer = null
+    copied.value = false
+    if (studio.selectionDraft === copiedDraft) {
+      studio.selectionDraft = null
+    }
+  }, 500)
+}
+
+watch(
+  () => studio.selectionDraft,
+  (next) => {
+    if (next) {
+      clearCopyResetTimer()
+      copied.value = false
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  clearCopyResetTimer()
+})
+
+function explainWhiteboard() {
+  const d = draft.value
+  if (!d) return
+  studio.openWhiteboardExplain(d.fullText || d.quote, d.surroundingContext)
+}
+
+async function saveToScratch() {
+  const d = draft.value
+  if (!d) return
+  const text = d.fullText || d.quote
+  studio.selectionDraft = null
+  await scratch.addScratch({
+    title: studio.activeThread?.title ? tr("摘自 {0}", [studio.activeThread.title]) : tr("对话灵感"),
+    content: text,
+    sourceKind: 'thread',
+    sourceRef: studio.activeThreadId,
+  })
+}
+
+function quoteInChat() {
+  const d = draft.value
+  if (!d) return
+  studio.insertQuote(d.fullText || d.quote)
+  studio.selectionDraft = null
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div
+      v-if="draft"
+      class="anchor-pop"
+      :class="{ mobile: studio.isMobile }"
+      :style="posStyle"
+      @pointerdown.stop
+      @mousedown.stop
+    >
+      <button type="button" class="pop-btn accent" :title="tr('✦ 不明白？进白板边讲边画')" @click="explainWhiteboard">
+        <Sparkles :size="13" />
+        <span>{{ tr("白板讲解") }}</span>
+      </button>
+      <button type="button" class="pop-btn" :title="tr('📌 零打断丢进草稿区')" @click="saveToScratch">
+        <BookmarkPlus :size="13" />
+        <span>{{ tr("存草稿") }}</span>
+      </button>
+      <button type="button" class="pop-btn" :title="tr('引用到对话框追问')" @click="quoteInChat">
+        <MessageSquarePlus :size="13" />
+        <span>{{ tr("追问") }}</span>
+      </button>
+      <button type="button" class="pop-btn" :title="tr('复制（保留干净 LaTeX 公式）')" @click="copySel">
+        <Check v-if="copied" :size="13" />
+        <Copy v-else :size="13" />
+        <span>{{ copied ? tr("已复制") : tr("复制") }}</span>
+      </button>
+      <button type="button" class="pop-close" :title="tr('关闭')" @click="studio.selectionDraft = null">
+        <X :size="12" />
+      </button>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.anchor-pop {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-dialog);
+  background-clip: padding-box;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  box-shadow: var(--glass-shadow-lg);
+  backdrop-filter: var(--glass-blur-lg);
+  -webkit-backdrop-filter: var(--glass-blur-lg);
+  animation: popIn 130ms var(--ease-out);
+}
+.pop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--ui-control-h-sm);
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-size: var(--ui-font-control);
+  font-weight: 500;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  white-space: nowrap;
+}
+.pop-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent-color);
+}
+.pop-btn.accent {
+  font-weight: 600;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-solid) 90%, #ffffff) 0%, var(--accent-solid) 100%);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 var(--accent-solid-highlight);
+}
+.pop-btn.accent:hover {
+  filter: brightness(1.06);
+  color: #ffffff;
+}
+.pop-close {
+  width: var(--ui-control-h-sm);
+  height: var(--ui-control-h-sm);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-secondary);
+}
+.anchor-pop.mobile {
+  left: 50%;
+  top: auto;
+  bottom: calc(16px + var(--safe-bottom));
+  transform: translateX(-50%);
+  max-width: calc(100vw - 20px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+</style>

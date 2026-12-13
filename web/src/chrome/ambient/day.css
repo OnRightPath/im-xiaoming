@@ -1,0 +1,440 @@
+.day-sun-orbit {
+  transform-box: view-box;
+  transform-origin: 412px 106px;
+}
+
+.day-sun-wrap {
+  opacity: 1;
+  transform: translate(0, 0) scale(1);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    opacity 360ms ease-out,
+    transform 520ms cubic-bezier(0.16, 0.84, 0.28, 1);
+}
+.ambient-backdrop.sun-deferred .day-sun-wrap {
+  opacity: 0;
+  transform: translate(-112px, 52px) scale(0.84);
+}
+
+.switch-sun-core-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: switchSunCoreBreath 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes switchSunCoreBreath {
+  0% {
+    transform: scale(0.76);
+    opacity: 0;
+  }
+  24% {
+    transform: scale(1.18);
+    opacity: 0.76;
+  }
+  100% {
+    transform: scale(1.46);
+    opacity: 0;
+  }
+}
+
+.switch-pool-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: switchPoolRipple 720ms cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+@keyframes switchPoolRipple {
+  0% {
+    transform: scale(0.36);
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(2.65);
+    opacity: 0;
+  }
+}
+
+.switch-mtn-sheen {
+  animation: switchMtnSheen 740ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes switchMtnSheen {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.64;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ==========================================================================
+   DAYTIME FOUR-CORNER MARGIN LAYERS (2D SVG transforms for Safari + Chrome)
+   ========================================================================== */
+.day-tl-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: min(390px, 27vw);
+  height: min(250px, 30vh);
+  display: block;
+}
+.day-cloud-tl {
+  animation: cloudDriftTL 9.5s ease-in-out infinite alternate;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes cloudDriftTL {
+  0% { transform: translate(-18px, 0); }
+  100% { transform: translate(26px, 4px); }
+}
+
+.day-tr-svg {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: min(500px, 34vw);
+  height: min(410px, 46vh);
+  display: block;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.65) 18%, #000 32%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.65) 18%, #000 32%, #000 100%);
+}
+.day-sun-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sunGlowBreathe 3.4s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.ambient-backdrop.motion-active .day-sun-breathe {
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes sunGlowBreathe {
+  0% { transform: scale(0.94); opacity: 0.82; }
+  100% { transform: scale(1.10); opacity: 1; }
+}
+
+.day-sun-corona {
+  transform-box: view-box;
+  transform-origin: 412px 106px;
+  animation: sunCoronaSpin 14s linear infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes sunCoronaSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.day-cloud-tr-a {
+  animation: cloudDriftTrA 8.5s ease-in-out infinite alternate;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.day-cloud-tr-b {
+  animation: cloudDriftTrB 7.2s ease-in-out infinite alternate;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes cloudDriftTrA {
+  0% { transform: translate(-24px, 3px); }
+  100% { transform: translate(26px, -4px); }
+}
+@keyframes cloudDriftTrB {
+  0% { transform: translate(22px, -3px); }
+  100% { transform: translate(-24px, 5px); }
+}
+
+/* Coastal Seagulls flying cleanly inside the outermost open right sky corridor */
+.day-visitor-seagulls {
+  animation: seagullsRightCorridor 7.2s linear forwards;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes seagullsRightCorridor {
+  0% {
+    transform: translate(504px, 350px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.96;
+  }
+  84% {
+    opacity: 0.92;
+  }
+  100% {
+    transform: translate(268px, 282px);
+    opacity: 0;
+  }
+}
+.gull-bob-a {
+  animation: gullBob 2.2s ease-in-out infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.gull-bob-b {
+  animation: gullBob 2.5s ease-in-out 0.55s infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes gullBob {
+  0%, 100% { transform: translate(0, -6px); }
+  50% { transform: translate(0, 8px); }
+}
+.gull-wing-l {
+  transform-box: fill-box;
+  transform-origin: 100% 78%;
+  animation: gullFlapL 1.15s ease-in-out infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.gull-wing-r {
+  transform-box: fill-box;
+  transform-origin: 0% 78%;
+  animation: gullFlapR 1.15s ease-in-out infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.gull-wing-delayed {
+  animation-delay: 0.28s;
+}
+@keyframes gullFlapL {
+  0%, 100% { transform: rotate(-26deg); }
+  38% { transform: rotate(22deg); }
+  66% { transform: rotate(-8deg); }
+}
+@keyframes gullFlapR {
+  0%, 100% { transform: rotate(26deg); }
+  38% { transform: rotate(-22deg); }
+  66% { transform: rotate(8deg); }
+}
+
+/* Bottom-Left Snow Mountain Margin */
+.day-bl-svg {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: min(540px, 34vw);
+  height: min(480px, 52vh);
+  display: block;
+}
+.day-mist-drift {
+  animation: mistGlide 9.5s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+.ambient-backdrop.motion-active .day-mist-drift {
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes mistGlide {
+  0% { transform: translate(-18px, 0); }
+  100% { transform: translate(26px, -4px); }
+}
+
+.day-melt-drop-bl {
+  transform-origin: 0 0;
+  animation: meltSlideBL 1.85s linear infinite;
+  animation-play-state: paused;
+}
+.ambient-backdrop.motion-active .day-melt-drop-bl {
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes meltSlideBL {
+  0% {
+    transform: translate(0, 0) scaleX(0.45);
+    opacity: 0;
+  }
+  16% {
+    opacity: 0.96;
+  }
+  82% {
+    opacity: 0.90;
+  }
+  100% {
+    transform: translate(74px, 0) scaleX(0.85);
+    opacity: 0;
+  }
+}
+
+/* Bottom-Right Glacial Cascade & Unobstructed Stream Bend */
+.day-br-svg {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: min(480px, 31vw);
+  height: min(390px, 44vh);
+  display: block;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, transparent 14%, #000 34%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, transparent 14%, #000 34%, #000 100%);
+}
+
+.day-melt-drop-br {
+  transform-origin: 0 0;
+  animation: meltSlideBR 1.3s linear infinite;
+  animation-play-state: paused;
+}
+.ambient-backdrop.motion-active .day-melt-drop-br {
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes meltSlideBR {
+  0% {
+    transform: translate(0, 0) scaleX(0.45);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.96;
+  }
+  82% {
+    opacity: 0.88;
+  }
+  100% {
+    transform: translate(44px, 0) scaleX(0.8);
+    opacity: 0;
+  }
+}
+
+.pool-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: poolSplashRipple 1.8s ease-out infinite;
+  animation-play-state: paused;
+}
+.ripple-b {
+  animation-delay: 0.6s;
+}
+.ripple-c {
+  animation-delay: 1.2s;
+}
+.ambient-backdrop.motion-active .pool-ripple {
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes poolSplashRipple {
+  0% {
+    transform: scale(0.32);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
+.day-river-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: riverSparkleFlow 2.7s ease-in-out infinite;
+  animation-play-state: paused;
+}
+.ambient-backdrop.motion-active .day-river-sparkle {
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes riverSparkleFlow {
+  0% {
+    transform: translate(0, 0) scaleX(0.55);
+    opacity: 0;
+  }
+  22% {
+    opacity: 0.94;
+  }
+  76% {
+    opacity: 0.80;
+  }
+  100% {
+    transform: translate(-64px, 16px) scaleX(1.12);
+    opacity: 0;
+  }
+}
+
+/* Paper Boat & Ice Floe drifting visibly inside the unobstructed outermost bottom-right river bend */
+.br-river-visitor {
+  animation: brRiverDownstream 8.5s linear forwards;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes brRiverDownstream {
+  0% {
+    transform: translate(432px, 298px) scale(0.82);
+    opacity: 0;
+  }
+  12% {
+    transform: translate(408px, 308px) scale(0.90);
+    opacity: 0.96;
+  }
+  52% {
+    transform: translate(344px, 326px) scale(1.0);
+    opacity: 0.98;
+  }
+  84% {
+    transform: translate(294px, 342px) scale(1.06);
+    opacity: 0.90;
+  }
+  100% {
+    transform: translate(252px, 352px) scale(1.08);
+    opacity: 0;
+  }
+}
+
+.river-bob {
+  transform-box: fill-box;
+  transform-origin: 50% 80%;
+  animation: waterBob 1.9s ease-in-out infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.river-bob-slow {
+  transform-box: fill-box;
+  transform-origin: 50% 70%;
+  animation: waterBobSlow 2.5s ease-in-out infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes waterBob {
+  0%, 100% { transform: translate(0, -2.2px) rotate(-4.8deg); }
+  50% { transform: translate(0, 2.4px) rotate(4.8deg); }
+}
+@keyframes waterBobSlow {
+  0%, 100% { transform: translate(0, -1.6px) rotate(-3.2deg); }
+  50% { transform: translate(0, 2.0px) rotate(3.2deg); }
+}
+
+.ice-line {
+  stroke-dasharray: 12 32;
+  animation: iceRidgeFlow 3.2s linear infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.boat-stern {
+  stroke-dasharray: 14 6;
+  animation: boatSternFlow 1.8s linear infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+.catch-light {
+  transform-origin: 0 0;
+  animation: iceCatchLight 5.6s ease infinite;
+  animation-play-state: var(--ambient-day-play, running);
+}
+@keyframes iceRidgeFlow {
+  to { stroke-dashoffset: -88; }
+}
+@keyframes boatSternFlow {
+  to { stroke-dashoffset: -40; }
+}
+@keyframes iceCatchLight {
+  0%, 45%, 100% { opacity: 0.12; transform: scale(0.48); }
+  55% { opacity: 1; transform: scale(1.24); }
+  70% { opacity: 0.4; transform: scale(0.85); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ice-line,
+  .boat-stern,
+  .catch-light {
+    animation: none !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .day-tl-svg {
+    width: min(240px, 46vw);
+    height: min(170px, 24vh);
+  }
+  .day-tr-svg {
+    width: min(320px, 62vw);
+    height: min(260px, 36vh);
+  }
+  .day-bl-svg {
+    width: min(300px, 56vw);
+    height: min(260px, 34vh);
+  }
+  .day-br-svg {
+    width: min(320px, 62vw);
+    height: min(250px, 34vh);
+  }
+}

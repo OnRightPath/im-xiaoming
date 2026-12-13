@@ -1,0 +1,933 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+  overflow: hidden;
+}
+
+html {
+  background-color: var(--glass-ambient-base);
+  background-image: var(--glass-ambient);
+}
+
+body,
+#app {
+  background: transparent;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+a {
+  color: var(--link-color);
+  text-decoration: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-muted) 32%, transparent);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-muted) 52%, transparent);
+}
+
+/* Buttons — Frosted Liquid Glass family */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: var(--ui-control-h);
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-size: var(--ui-font-control);
+  font-weight: 500;
+  letter-spacing: -0.006em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-liquid),
+    color 150ms var(--ease-out),
+    filter 160ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+}
+.btn:active:not(:disabled),
+.btn[data-pressed='true']:not(:disabled) {
+  filter: brightness(1.07);
+  transition-duration: 85ms;
+}
+
+.btn-primary {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent-solid) 90%, #ffffff) 0%,
+    var(--accent-solid) 100%
+  );
+  color: #ffffff;
+  border: 1px solid var(--accent-solid-border);
+  box-shadow:
+    inset 0 1px 0 var(--accent-solid-highlight),
+    0 2px 8px -2px color-mix(in srgb, var(--accent-solid) 46%, transparent);
+}
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent-solid-hover) 90%, #ffffff) 0%,
+    var(--accent-solid-hover) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 var(--accent-solid-highlight),
+    0 4px 12px -2px color-mix(in srgb, var(--accent-solid) 54%, transparent);
+}
+
+.btn-accent {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent-solid) 90%, #ffffff) 0%,
+    var(--accent-solid) 100%
+  );
+  color: #ffffff;
+  border: 1px solid var(--accent-solid-border);
+  box-shadow:
+    inset 0 1px 0 var(--accent-solid-highlight),
+    0 2px 8px -2px color-mix(in srgb, var(--accent-solid) 44%, transparent);
+}
+.btn-accent:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.btn-ghost {
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  border: 1px solid transparent;
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--glass-pill-bg);
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  box-shadow: var(--glass-pill-shadow);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+
+.btn-outline {
+  background: var(--glass-pill-bg);
+  background-clip: padding-box;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  box-shadow: var(--glass-pill-shadow);
+  backdrop-filter: var(--glass-blur-sm);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+}
+.btn-outline:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent-color) 36%, var(--glass-rim-border-side));
+  box-shadow: var(--glass-command-shadow-hover);
+  color: var(--accent-color);
+}
+
+.btn-danger {
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+  color: var(--danger);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.btn-sm {
+  height: var(--ui-control-h-sm);
+  padding: 0 12px;
+  font-size: var(--ui-font-sub);
+  border-radius: var(--radius-xs);
+}
+
+/* Frosted Glass Pill Button (used in TopBar, Rail, Composer) */
+.glass-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ui-control-h-sm);
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-pill-bg);
+  background-clip: padding-box;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  box-shadow: var(--glass-pill-shadow);
+  backdrop-filter: var(--glass-blur-pill);
+  -webkit-backdrop-filter: var(--glass-blur-pill);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  font-size: var(--ui-font-control);
+  font-weight: 500;
+  transition:
+    background 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-liquid),
+    color 150ms var(--ease-out),
+    filter 160ms var(--ease-out);
+}
+.glass-pill-btn:hover:not(:disabled) {
+  color: var(--accent-color);
+  background: var(--glass-pill-bg-hover);
+  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--glass-rim-border-side));
+  box-shadow: var(--glass-pill-shadow-hover);
+}
+.glass-pill-btn:active:not(:disabled) {
+  filter: brightness(1.07);
+  border-color: color-mix(in srgb, var(--accent-color) 46%, var(--glass-rim-border-top));
+  box-shadow: var(--glass-refract-rim), var(--glass-refract-glow);
+  transition-duration: 85ms;
+}
+.glass-pill-btn.active {
+  color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--glass-rim-border-side));
+  background: var(--glass-pill-active-bg);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ui-control-h-sm);
+  height: var(--ui-control-h-sm);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  transition:
+    background 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    box-shadow 180ms var(--ease-liquid),
+    color 140ms var(--ease-out),
+    filter 160ms var(--ease-out);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--glass-pill-bg);
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  box-shadow: var(--glass-pill-shadow);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+.icon-btn:active:not(:disabled) {
+  filter: brightness(1.07);
+  color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--glass-rim-border-top));
+  box-shadow: var(--glass-refract-rim), var(--glass-refract-glow);
+  transition-duration: 85ms;
+}
+.icon-btn.active {
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 30%, transparent);
+  color: var(--accent-color);
+}
+
+.field {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  height: var(--ui-control-h);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-bg-subtle);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  font-size: var(--ui-font-control);
+  outline: none;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+.field:focus {
+  border-color: color-mix(in srgb, var(--accent-color) 65%, var(--glass-border-strong));
+  background: var(--field-focus-bg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 16%, transparent);
+}
+
+textarea.field {
+  height: auto;
+  padding: 8px 11px;
+  resize: vertical;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+time {
+  font-variant-numeric: tabular-nums;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: calc(24px * var(--ui-scale));
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: var(--ui-font-meta);
+  font-weight: 500;
+  background: var(--glass-inline-chip-sheen), var(--glass-inline-code-bg);
+  background-clip: padding-box;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  border: 1px solid var(--glass-inline-code-border);
+  border-top-color: var(--glass-inline-chip-rim-top);
+  border-bottom-color: var(--glass-inline-chip-rim-bottom);
+  box-shadow: var(--glass-inline-chip-shadow);
+}
+
+.pill-accent {
+  background: color-mix(in srgb, var(--accent-color) 13%, transparent);
+  color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 28%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-light-diffuse);
+}
+.pill-success {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 24%, transparent);
+  box-shadow: none;
+}
+.pill-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 24%, transparent);
+  box-shadow: none;
+}
+
+/* Shared Liquid Glass Popover Menu (no transform/opacity entrance so backdrop-filter is pixel-locked on frame 0) */
+.popover-menu {
+  background: var(--glass-popover-frosted-bg);
+  background-clip: padding-box;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  border-radius: var(--radius-md);
+  box-shadow: var(--glass-popover-frosted-shadow);
+  backdrop-filter: var(--glass-blur-popover);
+  -webkit-backdrop-filter: var(--glass-blur-popover);
+  padding: 6px;
+  z-index: 50;
+}
+.popover-label {
+  padding: 7px 10px 4px;
+  font-size: var(--ui-font-meta);
+  font-weight: 600;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.popover-item {
+  width: 100%;
+  min-height: var(--ui-menu-item-h);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  font-size: var(--ui-font-menu);
+  line-height: 1.35;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  text-align: left;
+  transition: background 120ms var(--ease-out), color 120ms var(--ease-out), box-shadow 120ms var(--ease-out);
+}
+:is(.icon-btn, .bar-pill-icon, .seg-btn, .popover-item, .quiet-trigger, .ws-trigger, .user-trigger, .ws-rebind-trigger, .archived-restore-pill, .scratch-entry-pill) > svg.lucide,
+:is(.send-btn, .stop-btn, .run-pill-main, .mobile-run-open) svg.lucide {
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
+  flex-shrink: 0;
+}
+:is(.trigger-chev, .ws-chev, .ws-rebind-chev) {
+  width: calc(13.5px * var(--ui-scale));
+  height: calc(13.5px * var(--ui-scale));
+}
+:is(.mobile-tool-tile, .mobile-act-tile) > svg.lucide {
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  flex-shrink: 0;
+}
+.popover-item:hover {
+  background: color-mix(in srgb, var(--accent-color) 11%, transparent);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+.popover-item.selected {
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
+  font-weight: 550;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-light-specular) 42%, transparent);
+}
+.popover-item.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.popover-sep {
+  height: 1px;
+  margin: 4px 5px;
+  background: color-mix(in srgb, var(--vibrancy-text-muted, var(--ink-muted)) 20%, var(--glass-border));
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .popover-menu,
+  .composer-frosted-pop {
+    background: color-mix(in srgb, var(--bg-elevated) 94%, var(--glass-tint));
+  }
+}
+
+/* Keep opacity at 1 throughout entrance: animating opacity < 1 suppresses or
+   fades Chromium SVG & WebKit backdrop-filter, causing an unblurred flash. */
+@keyframes popIn {
+  from {
+    transform: translate3d(0, 4px, 0) scale(0.985);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* Liquid Glass Modal Scrim & Card (single blur pass on card; scrim stays a clean tint veil) */
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--bg-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.modal-card {
+  background: var(--glass-bg-dialog);
+  background-clip: padding-box;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow-lg);
+  backdrop-filter: var(--glass-blur-popover);
+  -webkit-backdrop-filter: var(--glass-blur-popover);
+  width: 100%;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  flex-shrink: 0;
+}
+.status-dot.online {
+  background: var(--success);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--success) 55%, transparent);
+}
+.status-dot.running {
+  background: var(--running-head);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--running-head) 62%, transparent);
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+@keyframes cb-spin {
+  to { transform: rotate(360deg); }
+}
+.cb-spin {
+  animation: cb-spin 900ms linear infinite;
+}
+
+/* Mobile & Touch Adaptations */
+@media (max-width: 768px) {
+  .field {
+    height: 38px;
+    font-size: 16px;
+  }
+  textarea.field {
+    font-size: 16px;
+  }
+
+  .icon-btn {
+    width: var(--ui-control-h-sm);
+    height: var(--ui-control-h-sm);
+  }
+
+  .btn {
+    height: var(--ui-control-h);
+  }
+  .btn-sm {
+    height: var(--ui-control-h-sm);
+    padding: 0 12px;
+    font-size: var(--ui-font-sub);
+  }
+
+  .popover-item {
+    min-height: var(--ui-menu-item-h);
+    padding: 10px 12px;
+    font-size: var(--ui-font-menu);
+  }
+
+  .modal-scrim {
+    padding: 12px;
+    padding-top: max(12px, var(--safe-top));
+    padding-bottom: max(12px, var(--safe-bottom));
+  }
+  .modal-card {
+    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+  }
+}
+
+@media (hover: none) {
+  .glass-pill-btn:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* Category 3: Flat list & menu rows — calm surface wash only, zero geometric scale */
+.popover-item {
+  transition:
+    background 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+.popover-item:active,
+.popover-item[data-pressed='true'] {
+  background: var(--touch-press-wash);
+  transition-duration: 70ms;
+}
+
+/* ==========================================================================
+   Kyant Liquid Glass Engine — SDF 45° Specular Rim + Live Optical Refraction
+   + InteractiveHighlight Pointer Bloom (Ported from Kyant0/AndroidLiquidGlass)
+   ========================================================================== */
+
+/* Chromium/Blink progressive live SDF meniscus refraction */
+html[data-kyant-refract='svg'] [data-kyant-filter] {
+  backdrop-filter: var(--kyant-lens-filter) !important;
+  -webkit-backdrop-filter: var(--kyant-lens-filter) !important;
+}
+html[data-kyant-refract='svg'] .login-page.is-exiting .login-card[data-kyant-filter] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Position context ONLY for elements that are not already fixed/absolute */
+.composer-card,
+.login-card,
+.modal-card,
+.glass-pill-btn,
+.btn-outline,
+.top-glass-island,
+.top-glass-orb,
+.mobile-title-island,
+.archived-restore-pill,
+.lens-seg,
+.canvas-seg,
+.scratch-entry-pill,
+.thread-run-pill,
+.mobile-run-pill,
+.dock-btn,
+.agent-welcome,
+.crystal-island,
+.set-island,
+.user-bubble {
+  position: relative;
+}
+
+/* Kyant DefaultHighlightShaderString (45° twin opposing diagonal prismatic specular rim) */
+.composer-card::before,
+.login-card::before,
+.popover-menu::before,
+.modal-card::before,
+.glass-pill-btn::before,
+.btn-outline::before,
+.top-glass-island::before,
+.top-glass-orb::before,
+.mobile-title-island::before,
+.archived-restore-pill::before,
+.lens-seg::before,
+.canvas-seg::before,
+.seg-slider::before,
+.canvas-seg-slider::before,
+.scratch-entry-pill::before,
+.thread-run-pill::before,
+.mobile-run-pill::before,
+.anchor-pop::before,
+.dock-btn::before,
+.agent-welcome::before,
+.crystal-island::before,
+.set-island::before,
+.scratch-toast::before,
+.user-bubble::before,
+.assistant-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: 2;
+  background: var(--kyant-rim-default);
+  mix-blend-mode: normal;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.user-bubble::before {
+  opacity: 0.92;
+}
+.assistant-card::before {
+  padding: 1.15px;
+  opacity: 0.78;
+}
+
+/* Kyant InteractiveHighlight (`InteractiveHighlight.kt` + `LiquidButton.kt`) */
+.btn,
+.glass-pill-btn,
+.icon-btn,
+.bar-pill-icon,
+.top-glass-orb,
+.mobile-title-island,
+.archived-restore-pill,
+.mini-btn,
+.mon-icon-btn,
+.act-btn,
+.queue-act-btn,
+.dock-btn,
+.ws-rebind-trigger,
+.ws-trigger,
+.lens-tab,
+.prompt-pill,
+.quiet-trigger,
+.opt-trigger,
+.copy-code-btn,
+.scratch-entry-pill {
+  position: relative;
+  overflow: hidden;
+}
+.file-ref-code {
+  position: relative;
+  overflow: clip;
+}
+
+@keyframes kyantGlowIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.btn[data-kyant-glow]::after,
+.glass-pill-btn[data-kyant-glow]::after,
+.icon-btn[data-kyant-glow]::after,
+.bar-pill-icon[data-kyant-glow]::after,
+.top-glass-orb[data-kyant-glow]::after,
+.mobile-title-island[data-kyant-glow]::after,
+.archived-restore-pill[data-kyant-glow]::after,
+.mini-btn[data-kyant-glow]::after,
+.mon-icon-btn[data-kyant-glow]::after,
+.act-btn[data-kyant-glow]::after,
+.queue-act-btn[data-kyant-glow]::after,
+.dock-btn[data-kyant-glow]::after,
+.ws-rebind-trigger[data-kyant-glow]::after,
+.lens-tab[data-kyant-glow]::after,
+.prompt-pill[data-kyant-glow]::after,
+.quiet-trigger[data-kyant-glow]::after,
+.opt-trigger[data-kyant-glow]::after,
+.copy-code-btn[data-kyant-glow]::after,
+.file-ref-code[data-kyant-glow]::after,
+.scratch-entry-pill[data-kyant-glow]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      circle 140% at var(--kyant-px, 50%) var(--kyant-py, 50%),
+      var(--kyant-glow-color) 0%,
+      var(--kyant-glow-wash) 46%,
+      transparent 76%
+    ),
+    var(--kyant-glow-wash);
+  mix-blend-mode: plus-lighter;
+  opacity: 0;
+  transition: opacity 280ms var(--ease-liquid);
+}
+
+.btn[data-kyant-glow='on']::after,
+.glass-pill-btn[data-kyant-glow='on']::after,
+.icon-btn[data-kyant-glow='on']::after,
+.bar-pill-icon[data-kyant-glow='on']::after,
+.top-glass-orb[data-kyant-glow='on']::after,
+.mobile-title-island[data-kyant-glow='on']::after,
+.archived-restore-pill[data-kyant-glow='on']::after,
+.mini-btn[data-kyant-glow='on']::after,
+.mon-icon-btn[data-kyant-glow='on']::after,
+.act-btn[data-kyant-glow='on']::after,
+.queue-act-btn[data-kyant-glow='on']::after,
+.dock-btn[data-kyant-glow='on']::after,
+.ws-rebind-trigger[data-kyant-glow='on']::after,
+.lens-tab[data-kyant-glow='on']::after,
+.prompt-pill[data-kyant-glow='on']::after,
+.quiet-trigger[data-kyant-glow='on']::after,
+.opt-trigger[data-kyant-glow='on']::after,
+.copy-code-btn[data-kyant-glow='on']::after,
+.file-ref-code[data-kyant-glow='on']::after,
+.scratch-entry-pill[data-kyant-glow='on']::after,
+.btn[data-kyant-glow='true']::after,
+.glass-pill-btn[data-kyant-glow='true']::after,
+.icon-btn[data-kyant-glow='true']::after,
+.bar-pill-icon[data-kyant-glow='true']::after,
+.top-glass-orb[data-kyant-glow='true']::after,
+.mobile-title-island[data-kyant-glow='true']::after,
+.archived-restore-pill[data-kyant-glow='true']::after,
+.mini-btn[data-kyant-glow='true']::after,
+.mon-icon-btn[data-kyant-glow='true']::after,
+.act-btn[data-kyant-glow='true']::after,
+.queue-act-btn[data-kyant-glow='true']::after,
+.dock-btn[data-kyant-glow='true']::after,
+.ws-rebind-trigger[data-kyant-glow='true']::after,
+.lens-tab[data-kyant-glow='true']::after,
+.prompt-pill[data-kyant-glow='true']::after,
+.quiet-trigger[data-kyant-glow='true']::after,
+.opt-trigger[data-kyant-glow='true']::after,
+.copy-code-btn[data-kyant-glow='true']::after,
+.file-ref-code[data-kyant-glow='true']::after,
+.scratch-entry-pill[data-kyant-glow='true']::after {
+  opacity: 1;
+  animation: kyantGlowIn 90ms var(--ease-liquid);
+}
+
+.icon-btn[data-pressed='true'],
+.glass-pill-btn[data-pressed='true'],
+.bar-pill-icon[data-pressed='true'],
+.top-glass-orb[data-pressed='true'],
+.mobile-title-island[data-pressed='true'],
+.archived-restore-pill[data-pressed='true'],
+.quiet-trigger[data-pressed='true'],
+.opt-trigger[data-pressed='true'],
+.mini-btn[data-pressed='true'],
+.mon-icon-btn[data-pressed='true'],
+.act-btn[data-pressed='true'],
+.queue-act-btn[data-pressed='true'],
+.dock-btn[data-pressed='true'],
+.prompt-pill[data-pressed='true'],
+.ws-rebind-trigger[data-pressed='true'],
+.lens-tab[data-pressed='true'],
+.scratch-entry-pill[data-pressed='true'] {
+  filter: brightness(1.06);
+  color: var(--accent-color);
+  box-shadow: var(--kyant-inner-shadow-pill), var(--glass-refract-glow);
+  transition-duration: 90ms !important;
+}
+
+/* Kyant LiquidButton gentle elastic swell + damped tanh magnetic drag */
+.glass-pill-btn[data-pressed='true'],
+.top-glass-orb[data-pressed='true'],
+.mobile-title-island[data-pressed='true'],
+.archived-restore-pill[data-pressed='true'],
+.dock-btn[data-pressed='true'],
+.scratch-entry-pill[data-pressed='true'],
+.btn-outline[data-pressed='true'] {
+  transform: translate3d(var(--kyant-tx, 0px), var(--kyant-ty, 0px), 0) scale(1.024);
+}
+
+/* Hide floating scroll dock while frosted composer popovers are open so its
+   nested backdrop-filter cannot punch an unblurred hole along the popover's right edge. */
+.focus-stage:has(.composer-frosted-pop, .slash-crystal) .scroll-dock {
+  display: none !important;
+}
+
+/* The same soft edge travels out from the alpine sun at dawn and recedes at dusk. */
+@property --cb-reach {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: -40%;
+}
+
+html[data-theme-sweep] {
+  --cb-sweep-delay: 0ms;
+  --cb-sun: 95% 10%;
+  --cb-rays: 180deg;
+  --cb-front: ellipse 112% 100% at var(--cb-sun);
+  --cb-travel: cbSunlight var(--cb-sweep-duration) cubic-bezier(.30, .21, .58, .91) var(--cb-sweep-delay) var(--cb-direction, normal) both;
+}
+
+/* The login illustration has its own rising sun on the left. */
+html[data-theme-sweep]:has(.login-page:not(.is-exiting) .editorial-col) {
+  --cb-sun: 16% 38%;
+  --cb-front: ellipse 92% 85% at var(--cb-sun);
+  --cb-rays: 72deg;
+}
+
+html[data-theme-sweep='to-dark'] {
+  --cb-direction: reverse;
+}
+
+/* The farthest corner is 124% away. Leave room for the entire penumbra at both ends. */
+@keyframes cbSunlight {
+  from { --cb-reach: -40%; }
+  to { --cb-reach: 164%; }
+}
+
+html[data-theme-sweep]::view-transition {
+  pointer-events: none;
+  overflow: hidden;
+}
+html[data-theme-sweep]::view-transition-group(root),
+html[data-theme-sweep]::view-transition-old(root),
+html[data-theme-sweep]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html[data-theme-sweep='to-light']::view-transition-new(root),
+html[data-theme-sweep='to-dark']::view-transition-old(root) {
+  z-index: 1;
+  mask-image: radial-gradient(var(--cb-front),
+    #000 calc(var(--cb-reach) - 40%),
+    #000e calc(var(--cb-reach) - 18%),
+    #000c calc(var(--cb-reach) - 8%),
+    #0008 var(--cb-reach),
+    #0004 calc(var(--cb-reach) + 8%),
+    #0002 calc(var(--cb-reach) + 18%),
+    transparent calc(var(--cb-reach) + 40%));
+  animation: var(--cb-travel);
+}
+
+.cb-theme-twilight {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  view-transition-name: cb-twilight;
+}
+html[data-theme-sweep]::view-transition-group(cb-twilight) {
+  z-index: 2;
+  background:
+    conic-gradient(from var(--cb-rays) at var(--cb-sun), transparent, #fff2c922 24deg,
+      transparent 34deg, #ffedbd2b 45deg, transparent 51deg, #fff4d41e 68deg, transparent 82deg),
+    #ffcd8330;
+  mask-image: radial-gradient(var(--cb-front),
+    transparent calc(var(--cb-reach) - 38%),
+    #000b calc(var(--cb-reach) - 17%),
+    #000 var(--cb-reach),
+    #0005 calc(var(--cb-reach) + 16%),
+    transparent calc(var(--cb-reach) + 36%));
+  animation: var(--cb-travel);
+}
+html[data-theme-sweep]::view-transition-old(cb-twilight),
+html[data-theme-sweep]::view-transition-new(cb-twilight) {
+  animation: none;
+}
+
+/* Login copy changes between scenes. Keep both phrases out of the penumbra. */
+html[data-theme-sweep] .login-page:not(.is-exiting) .poster-title { view-transition-name: cb-login-title; }
+html[data-theme-sweep] .login-page:not(.is-exiting) .coord-spine { view-transition-name: cb-login-coord; }
+html[data-theme-sweep]::view-transition-group(cb-login-title),
+html[data-theme-sweep]::view-transition-group(cb-login-coord) {
+  z-index: 3;
+  animation: none;
+}
+html[data-theme-sweep]::view-transition-old(cb-login-title),
+html[data-theme-sweep]::view-transition-old(cb-login-coord) {
+  animation: cbCopyOut var(--cb-sweep-duration) ease-in-out var(--cb-sweep-delay) both;
+}
+html[data-theme-sweep]::view-transition-new(cb-login-title),
+html[data-theme-sweep]::view-transition-new(cb-login-coord) {
+  animation: cbCopyIn var(--cb-sweep-duration) ease-in-out var(--cb-sweep-delay) both;
+}
+@keyframes cbCopyOut {
+  0%, 22% { opacity: 1; }
+  48%, 100% { opacity: 0; }
+}
+@keyframes cbCopyIn {
+  0%, 52% { opacity: 0; }
+  78%, 100% { opacity: 1; }
+}
+
+.cb-theme-cushion {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity;
+}
+
+.cb-theme-cushion[data-dir='to-dark'] {
+  background:
+    radial-gradient(ellipse 92% 62% at 76% 78%, rgba(232, 148, 76, 0.42) 0%, rgba(196, 112, 84, 0.20) 44%, transparent 80%),
+    linear-gradient(180deg, #1a2342 0%, #3a3454 54%, #6a4c50 100%);
+}
+
+.cb-theme-cushion[data-dir='to-light'] {
+  background:
+    radial-gradient(ellipse 90% 62% at 80% 24%, rgba(255, 224, 148, 0.50) 0%, rgba(244, 194, 120, 0.22) 46%, transparent 80%),
+    linear-gradient(180deg, #98b8dc 0%, #cfd8e4 52%, #e8dcc8 100%);
+}
+
+.cb-theme-cushion[data-state='in'] {
+  opacity: 0.90;
+  transition: opacity 180ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.cb-theme-cushion[data-state='out'] {
+  opacity: 0;
+  transition: opacity 500ms cubic-bezier(0.37, 0, 0.63, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

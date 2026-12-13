@@ -1,0 +1,251 @@
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+
+	"im-xiaoming/internal/kernel/tenant"
+)
+
+var (
+	ErrQuotaExceeded = errors.New("tenant cost quota exceeded")
+	ErrAgentDenied   = errors.New("agent not authorized for tenant")
+	ErrModelDenied   = errors.New("model not authorized for tenant")
+	ErrInvalidInput  = errors.New("invalid input")
+	ErrNotFound      = errors.New("not found")
+)
+
+// UsageProvider exposes recent cost totals for quota enforcement.
+type UsageProvider interface {
+	UsageWindowUSD(userID int64) (cost2h, cost24h float64)
+}
+
+type pendingApproval struct {
+	requestID   string
+	userID      int64
+	workspaceID string
+	threadID    string
+	turnID      string
+	ch          chan string
+	reserved    bool
+	decided     bool
+	cancelled   bool
+}
+
+// ApprovalReservation represents an exclusive in-flight claim on a pending tool approval
+// while its decision is being durably recorded in the Journal.
+type ApprovalReservation struct {
+	RequestID   string
+	UserID      int64
+	WorkspaceID string
+	ThreadID    string
+	TurnID      string
+	pending     *pendingApproval
+}
+
+// Gate is the single enforcement choke point for tenant authorization,
+// agent/model allowlists, cost quota circuit breaking, workspace path containment,
+// PTY authorization, and interactive tool approval.
+type Gate struct {
+	usage UsageProvider
+
+	mu        sync.Mutex
+	approvals map[string]*pendingApproval
+}
+
+func NewGate(usage UsageProvider) *Gate {
+	return &Gate{
+		usage:     usage,
+		approvals: make(map[string]*pendingApproval),
+	}
+}
+
+// AuthorizeAdmin verifies the caller holds admin privileges.
+func (g *Gate) AuthorizeAdmin(tc *tenant.Context) error {
+	if tc == nil {
+		return tenant.ErrUnauthenticated
+	}
+	if !tc.IsAdmin() {
+		return tenant.ErrForbidden
+	}
+	return nil
+}
+
+// AuthorizeTurn verifies agent access, model access, and 2h/24h cost quotas before dispatching an Actor.
+func (g *Gate) AuthorizeTurn(tc *tenant.Context, agentID, model string) error {
+	if tc == nil {
+		return tenant.ErrUnauthenticated
+	}
+	if agentID != "" && !tc.AllowsAgent(agentID) {
+		return fmt.Errorf("%w: %s", ErrAgentDenied, agentID)
+	}
+	if !tc.AllowsModel(model) {
+		return fmt.Errorf("%w: %s", ErrModelDenied, model)
+	}
+	if g.usage != nil && !tc.IsAdmin() {
+		c2h, c24h := g.usage.UsageWindowUSD(tc.UserID)
+		if tc.QuotaLimit2h > 0 && c2h >= tc.QuotaLimit2h {
+			return fmt.Errorf("%w: 2h spend $%.2f >= limit $%.2f", ErrQuotaExceeded, c2h, tc.QuotaLimit2h)
+		}
+		if tc.QuotaLimitDay > 0 && c24h >= tc.QuotaLimitDay {
+			return fmt.Errorf("%w: 24h spend $%.2f >= limit $%.2f", ErrQuotaExceeded, c24h, tc.QuotaLimitDay)
+		}
+	}
+	return nil
+}
+
+// AuthorizeWorkspacePath verifies tenant containment for both workspace root and relative target.
+func (g *Gate) AuthorizeWorkspacePath(tc *tenant.Context, rootPath, relPath string) (string, string, error) {
+	if tc == nil {
+		return "", "", tenant.ErrUnauthenticated
+	}
+	safeRoot, err := tc.ResolveWorkspacePath(rootPath)
+	if err != nil {
+		return "", "", err
+	}
+	if relPath == "" || relPath == "." {
+		return safeRoot, safeRoot, nil
+	}
+	target, err := tenant.ResolveInside(safeRoot, relPath)
+	if err != nil {
+		return "", "", err
+	}
+	return safeRoot, target, nil
+}
+
+// AuthorizePTY verifies tenant containment before launching an interactive shell.
+func (g *Gate) AuthorizePTY(tc *tenant.Context, cwd string) (string, error) {
+	if tc == nil {
+		return "", tenant.ErrUnauthenticated
+	}
+	return tc.ResolveWorkspacePath(cwd)
+}
+
+// RegisterApproval creates a wait channel for an asynchronous tool approval prompt.
+func (g *Gate) RegisterApproval(requestID string, userID int64, threadID string) <-chan string {
+	ch := make(chan string, 1)
+	g.mu.Lock()
+	g.approvals[requestID] = &pendingApproval{
+		requestID: requestID,
+		userID:    userID,
+		threadID:  threadID,
+		ch:        ch,
+	}
+	g.mu.Unlock()
+	return ch
+}
+
+// AttachApprovalTurn binds authoritative workspace and turn metadata from the journal stream
+// onto an already-registered pending approval.
+func (g *Gate) AttachApprovalTurn(requestID string, userID int64, workspaceID, threadID, turnID string) {
+	if g == nil || requestID == "" {
+		return
+	}
+	g.mu.Lock()
+	if p, ok := g.approvals[requestID]; ok && p.userID == userID && (p.threadID == "" || p.threadID == threadID) {
+		if workspaceID != "" {
+			p.workspaceID = workspaceID
+		}
+		if p.threadID == "" && threadID != "" {
+			p.threadID = threadID
+		}
+		if turnID != "" {
+			p.turnID = turnID
+		}
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gate) UnregisterApproval(requestID string) {
+	g.mu.Lock()
+	if p, ok := g.approvals[requestID]; ok {
+		p.cancelled = true
+		delete(g.approvals, requestID)
+	}
+	g.mu.Unlock()
+}
+
+// ReserveApproval exclusively claims a pending tool approval belonging to userID
+// without releasing the waiting agent until CommitApproval is called.
+func (g *Gate) ReserveApproval(userID int64, requestID string) (*ApprovalReservation, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, ok := g.approvals[requestID]
+	if !ok || p.userID != userID || p.reserved || p.decided || p.cancelled {
+		return nil, false
+	}
+	p.reserved = true
+	return &ApprovalReservation{
+		RequestID:   p.requestID,
+		UserID:      p.userID,
+		WorkspaceID: p.workspaceID,
+		ThreadID:    p.threadID,
+		TurnID:      p.turnID,
+		pending:     p,
+	}, true
+}
+
+// CommitApproval finalizes a previously reserved approval and delivers optionID
+// to the waiting agent callback.
+func (g *Gate) CommitApproval(resv *ApprovalReservation, optionID string) bool {
+	if resv == nil || resv.pending == nil {
+		return false
+	}
+	g.mu.Lock()
+	p, ok := g.approvals[resv.RequestID]
+	if !ok || p != resv.pending || !p.reserved || p.decided || p.cancelled {
+		g.mu.Unlock()
+		return false
+	}
+	p.decided = true
+	delete(g.approvals, resv.RequestID)
+	g.mu.Unlock()
+
+	select {
+	case p.ch <- optionID:
+	default:
+	}
+	return true
+}
+
+// RestoreApproval releases a reservation after persistence fails so the waiting
+// callback remains blocked and the caller can safely retry.
+func (g *Gate) RestoreApproval(resv *ApprovalReservation) {
+	if resv == nil || resv.pending == nil {
+		return
+	}
+	g.mu.Lock()
+	if p, ok := g.approvals[resv.RequestID]; ok && p == resv.pending && p.reserved && !p.decided && !p.cancelled {
+		p.reserved = false
+	}
+	g.mu.Unlock()
+}
+
+// DecideApproval unblocks a pending tool approval belonging to userID.
+func (g *Gate) DecideApproval(userID int64, requestID, optionID string) bool {
+	resv, ok := g.ReserveApproval(userID, requestID)
+	if !ok {
+		return false
+	}
+	return g.CommitApproval(resv, optionID)
+}
+
+func (g *Gate) CancelThreadApprovals(userID int64, threadID string) {
+	g.mu.Lock()
+	var targets []*pendingApproval
+	for id, p := range g.approvals {
+		if p.userID == userID && p.threadID == threadID {
+			p.cancelled = true
+			targets = append(targets, p)
+			delete(g.approvals, id)
+		}
+	}
+	g.mu.Unlock()
+	for _, p := range targets {
+		select {
+		case p.ch <- "":
+		default:
+		}
+	}
+}

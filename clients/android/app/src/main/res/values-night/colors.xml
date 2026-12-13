@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="glacier_canvas">#141B25</color>
+    <color name="glacier_accent">#60A5FA</color>
+    <color name="error_card_bg">#EE1D2735</color>
+    <color name="error_card_stroke">#33FFFFFF</color>
+    <color name="error_title">#E6EDF3</color>
+    <color name="error_detail">#9BA8B8</color>
+</resources>

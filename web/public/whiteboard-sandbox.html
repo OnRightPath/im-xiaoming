@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>im 小明 Interactive Whiteboard Sandbox</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: #64748b;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+    }
+    .wb-boot {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 180px;
+      opacity: 0.72;
+    }
+  </style>
+</head>
+<body>
+  <div class="wb-boot">正在初始化交互实验环境…</div>
+  <script>
+    (function () {
+      var rendered = false;
+
+      function escapeCssVal(val) {
+        return String(val || '').replace(/[;<>}]/g, '').trim();
+      }
+
+      function buildThemeCss(vars, dark) {
+        var entries = [];
+        if (vars && typeof vars === 'object') {
+          Object.keys(vars).forEach(function (k) {
+            if (/^--[a-zA-Z0-9-]+$/.test(k)) {
+              var v = escapeCssVal(vars[k]);
+              if (v) entries.push('  ' + k + ': ' + v + ';');
+            }
+          });
+        }
+        return [
+          ':root {',
+          '  color-scheme: ' + (dark ? 'dark' : 'light') + ';',
+          entries.join('\n'),
+          '}',
+          '*, *::before, *::after { box-sizing: border-box; }',
+          'html, body {',
+          '  margin: 0;',
+          '  padding: 0;',
+          '  background: var(--sheet, ' + (dark ? '#161c24' : '#ffffff') + ');',
+          '  color: var(--ink, ' + (dark ? '#e6edf3' : '#16202b') + ');',
+          '  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);',
+          '  font-size: 13.5px;',
+          '  line-height: 1.5;',
+          '  -webkit-font-smoothing: antialiased;',
+          '}',
+          'body {',
+          '  padding: 14px 16px;',
+          '  overflow-x: auto;',
+          '}',
+          'canvas, svg { max-width: 100%; display: block; }',
+          'button, select, input {',
+          '  font: inherit;',
+          '  color: inherit;',
+          '}',
+          'button {',
+          '  cursor: pointer;',
+          '  padding: 5px 11px;',
+          '  border-radius: 999px;',
+          '  border: 1px solid var(--rule, rgba(128,128,128,0.32));',
+          '  background: var(--paper, rgba(128,128,128,0.08));',
+          '  color: var(--ink, inherit);',
+          '  font-size: 12px;',
+          '  font-weight: 500;',
+          '  transition: border-color 140ms ease, background 140ms ease, color 140ms ease, transform 80ms ease;',
+          '}',
+          'button:hover {',
+          '  border-color: var(--accent, #2e44c6);',
+          '  color: var(--accent, #2e44c6);',
+          '}',
+          'button:active { transform: scale(0.98); }',
+          'button.active, button[aria-pressed="true"], button.primary {',
+          '  background: var(--accent-solid, var(--accent, #2e44c6));',
+          '  border-color: var(--accent-solid, var(--accent, #2e44c6));',
+          '  color: #ffffff;',
+          '}',
+          'input[type="range"] {',
+          '  accent-color: var(--accent, #2e44c6);',
+          '  cursor: pointer;',
+          '}',
+          '.mono, code, pre {',
+          '  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);',
+          '  font-variant-numeric: tabular-nums;',
+          '}'
+        ].join('\n');
+      }
+
+      function buildBridgeScript(nonce, dark, initialState) {
+        var safeNonce = JSON.stringify(String(nonce || ''));
+        var safeDark = dark ? 'true' : 'false';
+        var safeInitialState = JSON.stringify(initialState || null).replace(/<\//g, '<\\/');
+        return [
+          '(function(){',
+          '  var NONCE = ' + safeNonce + ';',
+          '  var INIT_DARK = ' + safeDark + ';',
+          '  var INITIAL_STATE = ' + safeInitialState + ';',
+          '  var restoring = false;',
+          '  var stateTimer = 0;',
+          '  try {',
+          '    document.documentElement.setAttribute("data-theme", INIT_DARK ? "dark" : "light");',
+          '    document.documentElement.style.colorScheme = INIT_DARK ? "dark" : "light";',
+          '  } catch (_) {}',
+          '  function post(payload){',
+          '    try { window.parent.postMessage(Object.assign({ nonce: NONCE }, payload), "*"); } catch (_) {}',
+          '  }',
+          '  function isSnapshotControl(el){',
+          '    if (!el || !el.tagName) return false;',
+          '    var tag = el.tagName.toLowerCase();',
+          '    if (tag === "select" || tag === "textarea") return true;',
+          '    if (tag !== "input") return false;',
+          '    var t = (el.type || "text").toLowerCase();',
+          '    return t !== "button" && t !== "submit" && t !== "reset" && t !== "file" && t !== "image" && t !== "hidden";',
+          '  }',
+          '  function collectState(){',
+          '    var controls = {};',
+          '    var list = document.querySelectorAll("input, select, textarea");',
+          '    var seenIds = Object.create(null);',
+          '    for (var i = 0; i < list.length; i++) {',
+          '      var el = list[i];',
+          '      if (!isSnapshotControl(el)) continue;',
+          '      var id = el.id || "";',
+          '      var key = id && !seenIds[id] ? "id:" + id : "idx:" + i;',
+          '      if (id) seenIds[id] = true;',
+          '      var tag = el.tagName.toLowerCase();',
+          '      var type = tag === "input" ? (el.type || "text").toLowerCase() : tag;',
+          '      var item = { type: type };',
+          '      if (type === "checkbox" || type === "radio") item.checked = Boolean(el.checked);',
+          '      else if (tag === "select") { item.value = el.value; item.selectedIndex = el.selectedIndex; }',
+          '      else item.value = el.value;',
+          '      controls[key] = item;',
+          '    }',
+          '    var out = { controls: controls };',
+          '    if (typeof window.wbGetState === "function") {',
+          '      try { out.custom = window.wbGetState(); } catch (_) {}',
+          '    }',
+          '    return out;',
+          '  }',
+          '  function applyState(state){',
+          '    if (!state || typeof state !== "object") return;',
+          '    restoring = true;',
+          '    try {',
+          '      if (state.controls && typeof state.controls === "object") {',
+          '        var list = document.querySelectorAll("input, select, textarea");',
+          '        var seenIds = Object.create(null);',
+          '        var changed = [];',
+          '        for (var i = 0; i < list.length; i++) {',
+          '          var el = list[i];',
+          '          if (!isSnapshotControl(el)) continue;',
+          '          var id = el.id || "";',
+          '          var key = id && !seenIds[id] ? "id:" + id : "idx:" + i;',
+          '          if (id) seenIds[id] = true;',
+          '          var saved = state.controls[key];',
+          '          if (!saved || typeof saved !== "object") continue;',
+          '          var tag = el.tagName.toLowerCase();',
+          '          var type = tag === "input" ? (el.type || "text").toLowerCase() : tag;',
+          '          var didChange = false;',
+          '          if (type === "checkbox" || type === "radio") {',
+          '            var nextChecked = Boolean(saved.checked);',
+          '            if (el.checked !== nextChecked) { el.checked = nextChecked; didChange = true; }',
+          '          } else if (tag === "select") {',
+          '            if (typeof saved.value === "string" && el.value !== saved.value) { el.value = saved.value; didChange = true; }',
+          '            else if (typeof saved.selectedIndex === "number" && el.selectedIndex !== saved.selectedIndex) { el.selectedIndex = saved.selectedIndex; didChange = true; }',
+          '          } else if (typeof saved.value === "string" && el.value !== saved.value) {',
+          '            el.value = saved.value;',
+          '            didChange = true;',
+          '          }',
+          '          if (didChange) changed.push(el);',
+          '        }',
+          '        for (var c = 0; c < changed.length; c++) {',
+          '          try { changed[c].dispatchEvent(new Event("input", { bubbles: true })); } catch (_) {}',
+          '          try { changed[c].dispatchEvent(new Event("change", { bubbles: true })); } catch (_) {}',
+          '        }',
+          '      }',
+          '      if (state.custom !== undefined && typeof window.wbSetState === "function") {',
+          '        try { window.wbSetState(state.custom); } catch (_) {}',
+          '      }',
+          '    } finally {',
+          '      restoring = false;',
+          '    }',
+          '  }',
+          '  function scheduleStateSync(){',
+          '    if (restoring) return;',
+          '    if (stateTimer) clearTimeout(stateTimer);',
+          '    stateTimer = setTimeout(function(){',
+          '      stateTimer = 0;',
+          '      post({ type: "wb:state", state: collectState() });',
+          '    }, 80);',
+          '  }',
+          '  window.wbAsk = function(prompt){',
+          '    var text = String(prompt || "").trim().slice(0, 600);',
+          '    if (text) post({ type: "wb:ask", prompt: text });',
+          '  };',
+          '  window.addEventListener("error", function(ev){',
+          '    var msg = (ev && (ev.message || (ev.error && ev.error.message))) || "交互脚本运行出错";',
+          '    post({ type: "wb:error", message: String(msg) });',
+          '  });',
+          '  window.addEventListener("unhandledrejection", function(ev){',
+          '    var reason = ev && ev.reason;',
+          '    var msg = (reason && reason.message) ? reason.message : String(reason || "异步任务执行失败");',
+          '    post({ type: "wb:error", message: msg });',
+          '  });',
+          '  window.addEventListener("message", function(ev){',
+          '    var d = ev && ev.data;',
+          '    if (!d || d.nonce !== NONCE) return;',
+          '    if (d.type === "wb:apply-state") {',
+          '      applyState(d.state);',
+          '      return;',
+          '    }',
+          '    if (d.type !== "wb:theme") return;',
+          '    var root = document.documentElement;',
+          '    var dark = Boolean(d.dark);',
+          '    root.setAttribute("data-theme", dark ? "dark" : "light");',
+          '    root.style.colorScheme = dark ? "dark" : "light";',
+          '    if (d.themeVars && typeof d.themeVars === "object") {',
+          '      Object.keys(d.themeVars).forEach(function(k){',
+          '        if (/^--[a-zA-Z0-9-]+$/.test(k)) root.style.setProperty(k, String(d.themeVars[k]));',
+          '      });',
+          '    }',
+          '    try {',
+          '      window.dispatchEvent(new CustomEvent("wb-theme-change", { detail: { dark: dark, themeVars: d.themeVars || {} } }));',
+          '    } catch (_) {}',
+          '  });',
+          '  var lastH = 0;',
+          '  var rafId = 0;',
+          '  var burstCount = 0;',
+          '  var burstStart = 0;',
+          '  function measureAndReport(){',
+          '    rafId = 0;',
+          '    if (!document.body) return;',
+          '    var rectH = Math.ceil(document.body.getBoundingClientRect().height);',
+          '    var offsetH = Math.ceil(document.body.offsetHeight || 0);',
+          '    var nextH = Math.max(rectH, offsetH);',
+          '    if (!Number.isFinite(nextH) || nextH < 120) return;',
+          '    nextH = Math.max(220, Math.min(920, nextH + 2));',
+          '    if (Math.abs(nextH - lastH) < 4) return;',
+          '    var now = Date.now();',
+          '    if (now - burstStart > 800) { burstStart = now; burstCount = 0; }',
+          '    if (++burstCount > 12) return;',
+          '    lastH = nextH;',
+          '    post({ type: "wb:resize", height: nextH });',
+          '  }',
+          '  function scheduleMeasure(){',
+          '    if (!rafId) rafId = requestAnimationFrame(measureAndReport);',
+          '  }',
+          '  function startObservers(){',
+          '    document.addEventListener("input", scheduleStateSync, true);',
+          '    document.addEventListener("change", scheduleStateSync, true);',
+          '    document.addEventListener("click", function(ev){',
+          '      if (ev && ev.target && ev.target.closest && ev.target.closest("button")) scheduleStateSync();',
+          '    }, true);',
+          '    if (INITIAL_STATE) {',
+          '      setTimeout(function(){ applyState(INITIAL_STATE); scheduleMeasure(); }, 25);',
+          '    }',
+          '    scheduleMeasure();',
+          '    setTimeout(scheduleMeasure, 120);',
+          '    setTimeout(scheduleMeasure, 450);',
+          '    if (typeof ResizeObserver === "function" && document.body) {',
+          '      try {',
+          '        var ro = new ResizeObserver(scheduleMeasure);',
+          '        ro.observe(document.body);',
+          '      } catch (_) {}',
+          '    }',
+          '  }',
+          '  if (document.readyState === "loading") {',
+          '    document.addEventListener("DOMContentLoaded", startObservers, { once: true });',
+          '  } else {',
+          '    startObservers();',
+          '  }',
+          '  window.addEventListener("load", scheduleMeasure, { once: true });',
+          '})();'
+        ].join('\n');
+      }
+
+      function ensureHtmlThemeAttr(src, theme) {
+        return src.replace(/<html\b([^>]*)>/i, function (_m, attrs) {
+          if (/\bdata-theme\s*=/i.test(attrs)) {
+            return '<html' + attrs.replace(/\bdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'data-theme="' + theme + '"') + '>';
+          }
+          return '<html' + attrs + ' data-theme="' + theme + '">';
+        });
+      }
+
+      function assembleDocument(rawHtml, themeVars, dark, nonce, initialState) {
+        var theme = dark ? 'dark' : 'light';
+        var headInject =
+          '<meta charset="utf-8" />' +
+          '<meta name="viewport" content="width=device-width, initial-scale=1" />' +
+          '<style id="wb-host-theme">' + buildThemeCss(themeVars, dark) + '</style>' +
+          '<scr' + 'ipt id="wb-host-bridge">' + buildBridgeScript(nonce, dark, initialState) + '</scr' + 'ipt>';
+
+        var src = String(rawHtml || '').trim();
+        if (/<head\b[^>]*>/i.test(src)) {
+          var withTheme = /<html\b/i.test(src) ? ensureHtmlThemeAttr(src, theme) : src;
+          return withTheme.replace(/<head\b[^>]*>/i, function (m) { return m + headInject; });
+        }
+        if (/<html\b[^>]*>/i.test(src)) {
+          var withHtmlTheme = ensureHtmlThemeAttr(src, theme);
+          return withHtmlTheme.replace(/<html\b[^>]*>/i, function (m) { return m + '<head>' + headInject + '</head>'; });
+        }
+        return (
+          '<!doctype html><html lang="zh-CN" data-theme="' +
+          theme +
+          '"><head>' +
+          headInject +
+          '</head><body>' +
+          src +
+          '</body></html>'
+        );
+      }
+
+      // Refuse to execute outside a sandboxed opaque-origin iframe (defense-in-depth against window.open same-origin XSS).
+      if (window.origin !== 'null' || window.top === window) {
+        return;
+      }
+
+      window.addEventListener('message', function (ev) {
+        if (ev.source !== window.parent) return;
+        var d = ev && ev.data;
+        if (!d || d.type !== 'wb:render' || rendered) return;
+        rendered = true;
+        var doc = assembleDocument(d.html, d.themeVars, Boolean(d.dark), d.nonce, d.initialState);
+        document.open();
+        document.write(doc);
+        document.close();
+      });
+
+      try {
+        window.parent.postMessage({ type: 'wb:ready' }, '*');
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>

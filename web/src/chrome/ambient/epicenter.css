@@ -1,0 +1,105 @@
+/* Crisp Near-Field Click Epicenter Ripple (teleported above LeftRail frosted blur, below modals) */
+.cb-switch-epicenter-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+.cb-epicenter-point {
+  position: absolute;
+  pointer-events: none;
+}
+.cb-epicenter-dot {
+  position: absolute;
+  left: -44px;
+  top: -44px;
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  will-change: transform, opacity;
+  animation: cbEpicenterDot 380ms cubic-bezier(0.18, 0.82, 0.3, 1) both;
+}
+.cb-switch-epicenter-overlay.is-light .cb-epicenter-dot {
+  background: radial-gradient(
+    circle closest-side,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(74, 144, 217, 0.44) 46%,
+    rgba(74, 144, 217, 0) 100%
+  );
+}
+.cb-switch-epicenter-overlay.is-dark .cb-epicenter-dot {
+  background: radial-gradient(
+    circle closest-side,
+    rgba(204, 244, 255, 0.68) 0%,
+    rgba(116, 224, 248, 0.36) 46%,
+    rgba(116, 152, 246, 0) 100%
+  );
+}
+.cb-epicenter-ring {
+  position: absolute;
+  left: -170px;
+  top: -170px;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  will-change: transform, opacity;
+  animation: cbEpicenterRing 460ms cubic-bezier(0.18, 0.8, 0.32, 1) both;
+}
+.cb-epicenter-ring-echo {
+  animation-delay: 85ms;
+  animation-duration: 500ms;
+}
+.cb-switch-epicenter-overlay.is-light .cb-epicenter-ring {
+  border: 2px solid rgba(58, 136, 220, 0.68);
+  box-shadow:
+    0 0 12px rgba(74, 144, 217, 0.28),
+    inset 0 0 10px rgba(255, 255, 255, 0.56);
+}
+.cb-switch-epicenter-overlay.is-light .cb-epicenter-ring-echo {
+  border-width: 1.5px;
+  border-color: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 0 10px rgba(74, 144, 217, 0.22);
+}
+.cb-switch-epicenter-overlay.is-dark .cb-epicenter-ring {
+  border: 2px solid rgba(116, 224, 248, 0.72);
+  box-shadow:
+    0 0 14px rgba(116, 214, 246, 0.34),
+    inset 0 0 10px rgba(154, 174, 252, 0.30);
+}
+.cb-switch-epicenter-overlay.is-dark .cb-epicenter-ring-echo {
+  border-width: 1.5px;
+  border-color: rgba(164, 178, 252, 0.62);
+  box-shadow: 0 0 12px rgba(116, 152, 246, 0.24);
+}
+@keyframes cbEpicenterDot {
+  0% {
+    transform: scale(0.16);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+@keyframes cbEpicenterRing {
+  0% {
+    transform: scale(0.08);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.96;
+  }
+  100% {
+    transform: scale(1.12);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cb-switch-epicenter-overlay {
+    display: none !important;
+  }
+}

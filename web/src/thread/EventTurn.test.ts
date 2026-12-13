@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick, reactive } from 'vue'
+import EventTurn from './EventTurn.vue'
+import { useStudioStore } from '@/stores/studio'
+import type { TurnView } from '@/kernel/types'
+
+describe('EventTurn process rail & deliverable separation', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('shows a restart interruption and an explicit retry action', async () => {
+    const studio = useStudioStore()
+    const retry = vi.spyOn(studio, 'regenerateFromTurn').mockResolvedValue()
+    const wrapper = mount(EventTurn, { props: { turn: {
+      id: 'reply', threadId: 't', role: 'assistant', actorId: 'a', createdAt: '',
+      status: 'interrupted', recoveryForTurnId: 'user', content: 'Error: 服务重启前该消息尚未启动代理执行',
+    } } })
+    expect(wrapper.get('.err-tag').text()).toBe('已中断')
+    expect(wrapper.text()).toContain('尚未启动代理执行')
+    expect(retry).not.toHaveBeenCalled()
+    await wrapper.get('button[title="重试"]').trigger('click')
+    expect(retry).toHaveBeenCalledWith('reply')
+    wrapper.unmount()
+  })
+
+  it('expands the process rail while streaming, collapses automatically on completion, and copies only the final deliverable', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const turn = reactive<TurnView>({
+      id: 'turn-multi',
+      threadId: 'th-1',
+      role: 'assistant',
+      actorId: 'claude',
+      actorName: 'Claude',
+      status: 'streaming',
+      content: '先看配置文件。\n\n再检查日志。',
+      tools: [
+        { toolCallId: 'tc-1', title: 'read_file config.go', kind: 'read', status: 'completed' },
+        { toolCallId: 'tc-2', title: 'grep error.log', kind: 'search', status: 'in_progress' },
+      ],
+      blocks: [
+        { kind: 'text', text: '先看配置文件。' },
+        { kind: 'tool_group', toolCallIds: ['tc-1'] },
+        { kind: 'text', text: '再检查日志。' },
+        { kind: 'tool_group', toolCallIds: ['tc-2'] },
+      ],
+      createdAt: '2026-12-12T10:00:00Z',
+    })
+
+    const wrapper = mount(EventTurn, {
+      props: { turn, isLast: true },
+      global: {
+        stubs: { AgentIcon: true },
+      },
+    })
+
+    // While streaming: Process Rail is expanded showing live stage narrations & tool rows
+    expect(wrapper.find('.process-rail').exists()).toBe(true)
+    expect(wrapper.find('.rail-body').exists()).toBe(true)
+    expect(wrapper.find('.rail-body').text()).toContain('先看配置文件。')
+    expect(wrapper.find('.rail-body').text()).toContain('read_file config.go')
+    expect(wrapper.find('.streaming-placeholder').exists()).toBe(false)
+
+    // Final deliverable arrives and turn completes
+    turn.tools![1].status = 'completed'
+    turn.blocks!.push({ kind: 'text', text: '### 排查完成\n根因已修复。' })
+    turn.content += '\n\n### 排查完成\n根因已修复。'
+    turn.status = 'done'
+    await nextTick()
+
+    // Rail auto-collapses into a single summary capsule while deliverable stays crisp & visible
+    expect(wrapper.find('.rail-body').exists()).toBe(false)
+    expect(wrapper.find('.rail-bar').text()).toContain('执行过程')
+    expect(wrapper.find('.rail-bar').text()).toContain('2 个阶段')
+    expect(wrapper.find('.rail-bar').text()).toContain('2 次工具调用')
+    expect(wrapper.find('.assistant-card').text()).toContain('排查完成')
+    expect(wrapper.find('.assistant-card').text()).toContain('根因已修复。')
+
+    // Copy action copies only the clean deliverable (without intermediate narration chatter)
+    await wrapper.find('.turn-actions .act-btn').trigger('click')
+    expect(writeText).toHaveBeenCalledWith('### 排查完成\n根因已修复。')
+
+    // Clicking the summary pill expands the full timeline on demand
+    await wrapper.find('.rail-bar').trigger('click')
+    expect(wrapper.find('.rail-body').exists()).toBe(true)
+    expect(wrapper.find('.rail-body').text()).toContain('再检查日志。')
+  })
+
+  it('keeps AskQuestionCard interactive for retry when sendMessage fails and locks only after success', async () => {
+    const studio = useStudioStore()
+    const sendSpy = vi
+      .spyOn(studio, 'sendMessage')
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(undefined)
+
+    const singleTurn = reactive<TurnView>({
+      id: 'turn-ask-single',
+      threadId: 'th-1',
+      role: 'assistant',
+      actorId: 'claude',
+      actorName: 'Claude',
+      status: 'done',
+      content: '',
+      askCards: [
+        {
+          header: 'Deploy',
+          multiSelect: false,
+          question: 'Choose target?',
+          options: [{ label: 'Staging' }, { label: 'Production' }],
+        },
+      ],
+      createdAt: '2026-12-12T10:00:00Z',
+    })
+
+    const wrapper = mount(EventTurn, {
+      props: { turn: singleTurn, isLast: true },
+      global: { stubs: { AgentIcon: true } },
+    })
+
+    const optBtn = () => wrapper.findAll('.ask-opt')[0]
+    await optBtn().trigger('click')
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1))
+    await nextTick()
+
+    // Failed send must NOT lock the card as submitted; user can retry immediately.
+    expect(wrapper.find('.ask-status-bar').exists()).toBe(false)
+    expect((optBtn().element as HTMLButtonElement).disabled).toBe(false)
+
+    // Retry succeeds and locks the card as submitted.
+    await optBtn().trigger('click')
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2))
+    await nextTick()
+
+    expect(wrapper.find('.ask-status-bar').text()).toContain('已提交选择')
+    expect((optBtn().element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('preserves multi-select AskQuestionCard selections on failed submit and succeeds on retry', async () => {
+    const studio = useStudioStore()
+    const sendSpy = vi
+      .spyOn(studio, 'sendMessage')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(undefined)
+
+    const multiTurn = reactive<TurnView>({
+      id: 'turn-ask-multi',
+      threadId: 'th-1',
+      role: 'assistant',
+      actorId: 'claude',
+      actorName: 'Claude',
+      status: 'done',
+      content: '',
+      askCards: [
+        {
+          header: 'Checks',
+          multiSelect: true,
+          question: 'Select checks to run',
+          options: [{ label: 'Lint' }, { label: 'Unit tests' }],
+        },
+      ],
+      createdAt: '2026-12-12T10:00:00Z',
+    })
+
+    const wrapper = mount(EventTurn, {
+      props: { turn: multiTurn, isLast: true },
+      global: { stubs: { AgentIcon: true } },
+    })
+
+    await wrapper.findAll('.ask-opt')[0].trigger('click')
+    await wrapper.findAll('.ask-opt')[1].trigger('click')
+    await wrapper.find('.ask-submit-btn').trigger('click')
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1))
+    await nextTick()
+
+    expect(wrapper.find('.ask-status-bar').exists()).toBe(false)
+    expect(wrapper.find('.ask-submit-btn').exists()).toBe(true)
+    expect((wrapper.find('.ask-submit-btn').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.find('.ask-submit-btn').trigger('click')
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2))
+    await nextTick()
+
+    expect(wrapper.find('.ask-status-bar').text()).toContain('已提交选择')
+  })
+
+  it('renders LaTeX formulas lazily across assistant deliverables, process rail narrations, thoughts, and user bubbles', async () => {
+    const assistantTurn = reactive<TurnView>({
+      id: 'turn-math',
+      threadId: 'th-1',
+      role: 'assistant',
+      actorId: 'codex',
+      actorName: 'Codex',
+      status: 'streaming',
+      thinking: '先检查 \\(\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}\\)',
+      hasThinking: true,
+      content: '中间步骤：\\(a^2 + b^2 = c^2\\)\n\n最终公式：\n\\[\nE = mc^2\n\\]',
+      tools: [{ toolCallId: 'tc-math', title: 'calc', kind: 'exec', status: 'completed' }],
+      blocks: [
+        { kind: 'thought', text: '先检查 \\(\\nabla \\cdot \\mathbf{E} = \\frac{\\rho}{\\varepsilon_0}\\)' },
+        { kind: 'text', text: '中间步骤：\\(a^2 + b^2 = c^2\\)' },
+        { kind: 'tool_group', toolCallIds: ['tc-math'] },
+        { kind: 'text', text: '最终公式：\n\\[\nE = mc^2\n\\]' },
+      ],
+      createdAt: '2026-12-13T10:00:00Z',
+    })
+
+    const wrapper = mount(EventTurn, {
+      props: { turn: assistantTurn, isLast: true },
+      global: { stubs: { AgentIcon: true } },
+    })
+
+    // Lazy KaTeX resolves asynchronously and re-renders both deliverable and memoized rail narration.
+    await vi.waitFor(() => {
+      expect(wrapper.find('.prose .katex-display').exists()).toBe(true)
+      expect(wrapper.find('.step-narration .katex').exists()).toBe(true)
+    })
+
+    // Expand thought block inside rail and verify formula renders there too.
+    await wrapper.find('.step-thought-head').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.step-thought-body .katex').exists()).toBe(true)
+    wrapper.unmount()
+
+    // User bubble also renders math safely without executing raw HTML.
+    const userWrapper = mount(EventTurn, {
+      props: {
+        turn: {
+          id: 'turn-user-math',
+          threadId: 'th-1',
+          role: 'user',
+          actorId: 'user',
+          status: 'done',
+          content: '请推导 $E=mc^2$ <img src=x onerror=alert(1)>',
+          createdAt: '2026-12-13T10:00:01Z',
+        },
+      },
+      global: { stubs: { AgentIcon: true } },
+    })
+    await vi.waitFor(() => expect(userWrapper.find('.user-bubble .katex').exists()).toBe(true))
+    expect(userWrapper.find('.user-bubble img').exists()).toBe(false)
+    userWrapper.unmount()
+  })
+})

@@ -1,0 +1,79 @@
+package journal
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// EventKind identifies every immutable fact recorded in a tenant's Event Journal.
+type EventKind string
+
+const (
+	// Workspace lifecycle & mutations
+	EventWorkspaceRegistered  EventKind = "workspace.registered"
+	EventWorkspaceUpdated     EventKind = "workspace.updated"
+	EventWorkspaceDeleted     EventKind = "workspace.deleted"
+	EventWorkspaceFileMutated EventKind = "workspace.file.mutated"
+
+	// Thread lifecycle
+	EventThreadCreated EventKind = "thread.created"
+	EventThreadUpdated EventKind = "thread.updated"
+	EventThreadDeleted EventKind = "thread.deleted"
+
+	// Turn execution stream (user, direct agent, group agent, or subagent)
+	EventTurnUserMessage       EventKind = "turn.user_message"
+	EventTurnStarted           EventKind = "turn.started"
+	EventTurnTextDelta         EventKind = "turn.text_delta"
+	EventTurnThoughtDelta      EventKind = "turn.thought_delta"
+	EventTurnToolEvent         EventKind = "turn.tool"
+	EventTurnPlanUpdated       EventKind = "turn.plan"
+	EventTurnContextUpdated    EventKind = "turn.context"
+	EventTurnPermissionAsked   EventKind = "turn.permission.requested"
+	EventTurnPermissionDecided EventKind = "turn.permission.resolved"
+	EventTurnCompleted         EventKind = "turn.completed"
+	EventTurnInterrupted       EventKind = "turn.interrupted"
+	EventTurnDeleted           EventKind = "turn.deleted"
+	EventTurnQueued            EventKind = "turn.queued"
+	EventTurnQueuePopped       EventKind = "turn.queue_popped"
+	EventTurnQueuePrioritized  EventKind = "turn.queue_prioritized"
+	EventTurnQueueCleared      EventKind = "turn.queue_cleared"
+
+	// Snapshot-native workspace facts
+	EventSnapshotCreated  EventKind = "snapshot.created"
+	EventSnapshotRestored EventKind = "snapshot.restored"
+
+	// Unified Artifact + Anchor + SideThread collaboration facts
+	EventArtifactUpserted EventKind = "artifact.upserted"
+	EventAnchorCreated    EventKind = "anchor.created"
+	EventAnchorUpdated    EventKind = "anchor.updated"
+	EventAnchorReplied    EventKind = "anchor.replied"
+	EventAnchorDeleted    EventKind = "anchor.deleted"
+
+	// Non-linear Scratchpad (Idea Inbox) facts
+	EventScratchCreated EventKind = "scratch.created"
+	EventScratchUpdated EventKind = "scratch.updated"
+	EventScratchDeleted EventKind = "scratch.deleted"
+
+	// Vibe Learning facts projected on top of Artifacts
+	EventLearnTopicUpserted EventKind = "learn.topic.upserted"
+	EventLearnRetellLogged  EventKind = "learn.retell.logged"
+
+	// Usage & governance facts
+	EventUsageRecorded EventKind = "usage.recorded"
+
+	// Control frame emitted over WebSocket stream when a subscriber must resync.
+	EventControlResync EventKind = "__resync__"
+)
+
+// Event is the atomic, immutable unit persisted in a tenant Journal and streamed to clients.
+type Event struct {
+	Seq         uint64          `json:"seq"`
+	ID          string          `json:"id"`
+	Kind        EventKind       `json:"kind"`
+	WorkspaceID string          `json:"workspaceId,omitempty"`
+	ThreadID    string          `json:"threadId,omitempty"`
+	TurnID      string          `json:"turnId,omitempty"`
+	ActorID     string          `json:"actorId,omitempty"`
+	Payload     json.RawMessage `json:"payload"`
+	Timestamp   time.Time       `json:"ts"`
+}
