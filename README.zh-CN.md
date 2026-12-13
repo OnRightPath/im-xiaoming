@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/Go-1.25+-00ADD8.svg" alt="Go 1.25+" />
   <img src="https://img.shields.io/badge/Vue-3.5-4FC08D.svg" alt="Vue 3.5" />
   <img src="https://img.shields.io/badge/Protocol-ACP-6366F1.svg" alt="Agent Client Protocol" />
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-1C1C1E.svg" alt="LINUX DO 社区" /></a>
 </p>
 
 <p align="center">
@@ -193,6 +194,12 @@ Go 服务管理工作区、会话和代理执行，Vue 工作台通过 HTTP 获�
 - **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *（MIT）* — 内置代理 SVG 图标来源（见 [`web/src/assets/agent-icons/ATTRIBUTION.md`](web/src/assets/agent-icons/ATTRIBUTION.md)）。
 - **开源字体（SIL OFL 1.1）** — Inter、JetBrains Mono 与 Noto Sans CJK SC（见 [`LICENSE-OFL.txt`](web/src/assets/fonts/LICENSE-OFL.txt)）。
 - **模型定价数据** — 默认价格快照与可选同步源来自 [llmapiprices.xyz](https://llmapiprices.xyz)。
+
+---
+
+## 社区
+
+本项目已链接并认可 **[LINUX DO](https://linux.do)** 社区——真诚、友善、团结、专业的开源与技术交流社区。
 
 ---
 

@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/Go-1.25+-00ADD8.svg" alt="Go 1.25+" />
   <img src="https://img.shields.io/badge/Vue-3.5-4FC08D.svg" alt="Vue 3.5" />
   <img src="https://img.shields.io/badge/Protocol-ACP-6366F1.svg" alt="Agent Client Protocol" />
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-1C1C1E.svg" alt="LINUX DO Community" /></a>
 </p>
 
 <p align="center">
@@ -219,6 +220,12 @@ When adding new journal events, update [`internal/kernel/journal/event.go`](inte
 - **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *(MIT)* — Agent SVG icons in [`web/src/assets/agent-icons/`](web/src/assets/agent-icons/ATTRIBUTION.md).
 - **Typography (SIL OFL 1.1)** — Inter, JetBrains Mono, and Noto Sans CJK SC ([`LICENSE-OFL.txt`](web/src/assets/fonts/LICENSE-OFL.txt)).
 - **Pricing Catalog** — Default snapshot and optional sync powered by [llmapiprices.xyz](https://llmapiprices.xyz).
+
+---
+
+## Community
+
+This project links to and recognizes the **[LINUX DO](https://linux.do)** community — a sincere, friendly, united, and professional open-source and technology community.
 
 ---
 
