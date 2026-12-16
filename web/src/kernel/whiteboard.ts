@@ -68,6 +68,8 @@ export interface WhiteboardAnalogyPair {
 export interface WhiteboardData {
   kind: WhiteboardViewKind
   title: string
+  topics?: string[]
+  topic?: string
   alt?: string
   svg: string
   steps: WhiteboardStep[]
@@ -416,6 +418,11 @@ function normalizeViewObject(obj: any, isStreaming = false): WhiteboardData | nu
   return {
     kind,
     title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : defaultTitleForKind(kind),
+    topics: Array.isArray(obj.topics)
+      ? [...new Set<string>(obj.topics.filter((v: unknown) => typeof v === 'string' && v.trim())
+          .map((v: string) => v.trim().replace(/\s+/g, ' ').slice(0, 40)))].slice(0, 12)
+      : undefined,
+    topic: typeof obj.topic === 'string' ? obj.topic.trim().replace(/\s+/g, ' ').slice(0, 40) : undefined,
     alt: typeof obj.alt === 'string' ? obj.alt : undefined,
     svg,
     steps,

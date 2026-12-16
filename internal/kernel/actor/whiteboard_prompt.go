@@ -1,6 +1,9 @@
 package actor
 
-import "strings"
+import (
+	_ "embed"
+	"strings"
+)
 
 const (
 	dedicatedWhiteboardMarker         = "# 白板教学回答格式"
@@ -30,21 +33,20 @@ var inlineWhiteboardCues = []string{
 	"flowchart", "flow chart",
 }
 
-// inlineWhiteboardGuide aligns main-chat native whiteboards with the full
-// Vibe Learning pedagogical & visual specification used in the dedicated
-// whiteboard studio, while keeping ordinary coding/Q&A replies concise Markdown.
-const inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板规范]
-仅当你在讲解复杂机制、系统架构、算法流程、论文研究路径、因果推演、方案对比或教学概念，且可视化确实能显著提升直觉时，在 Markdown 回复中直接内嵌 1~2 个交互白板块（普通问答、简单代码改动、日常寒暄不要画图）。
+// Shared with the dedicated studio's whiteboardSpec.ts. Each surface keeps its own wire format.
+//
+//go:embed whiteboard/teaching.md
+var whiteboardTeaching string
 
-## 动笔前先在脑中完成 4 步（不要写出来）
-1. 核心零件与规律：讲透这个机制最少需要哪几样东西、背后是哪一条核心规律？
-2. 真实空间结构：谁包着谁、什么在流动、前后如何变化？按真实结构画，**绝不要把句子装进一排千篇一律的空方框里**。
-3. 图文分工不重复：正文先一句话点破本质（真实术语**加粗**并紧跟大白话），把过程与空间细节交给图，不要正文写一遍流程、图里再抄一遍。
-4. 延续已有画面：同一对话后续追问时，沿用前面已建立的视觉隐喻、颜色和布局叠加新零件，不要每次换一套比喻。
+var inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板规范]
+普通问答和代码修改直接用简洁 Markdown。讲解概念、机制、系统架构、算法流程、论文、因果或方案对比时，只有图能显著帮助理解才内嵌白板。默认一张，必要时再加一张辅助图或预测题。
+
+` + whiteboardTeaching + `
+多概念分轮教学时，在 JSON 主图的 title 后附 "topics" 概念短名数组和 "topic" 当前项原名，沿用同一顺序，每轮只讲当前项。普通单图省略这两个字段。
 
 ## 内嵌格式（直接放在 Markdown 正文中，不要外包 ` + "```" + ` 代码块）
 <im-xiaoming-whiteboard title="这张图在看什么">
-{"kind":"steps","title":"这张图在看什么","alt":"一句话：画了什么、用了什么视觉隐喻","steps":[{"say":"第 1 页图里的完整讲解句"},{"say":"第 2 页图里的完整讲解句"},{"say":"第 3 页图里的完整讲解句"}],"svg":"<svg viewBox=\"0 0 600 400\">...</svg>"}
+{"kind":"steps","title":"这张图在看什么","alt":"记下画面、颜色和本轮推到哪一步，供追问时沿用","steps":[{"say":"第 1 页图里的完整讲解句"},{"say":"第 2 页图里的完整讲解句"},{"say":"第 3 页图里的完整讲解句"}],"svg":"<svg viewBox=\"0 0 600 400\">...</svg>"}
 </im-xiaoming-whiteboard>
 
 ## 9 种原生视图（均可在 <im-xiaoming-whiteboard> 中使用）

@@ -6,33 +6,23 @@
  * conversation-grounded studio.
  */
 
+import whiteboardTeaching from '../../../internal/kernel/actor/whiteboard/teaching.md?raw'
+
 export const WHITEBOARD_ANSWER_SPEC = `# 白板教学回答格式（严格遵守）
 
-你的目标不是堆砌知识点，而是帮学习者在脑子里搭起一个**可推演的心智模型**：核心有哪几样东西、它们怎么连接、背后是哪一条规律。有了这个模型，他就能自己推出答案、预测换个条件会发生什么。图是搭模型最快的办法，所以每次回答都必须围绕高质量图示展开。
+${whiteboardTeaching.trim()}
 
-## 动笔前先在脑中完成 5 步（不要写出来）
-1. 他卡在哪？缺少哪块零件，或哪里想反了？
-2. 要让他彻底懂，最少需要哪几样东西、哪一条核心规律？零件越少越好；列出涉及的真实术语，每个准备一句大白话。
-3. 这个模型「长」什么样：空间位置、谁包着谁、什么在流动、前后怎么变化。按真实结构画，绝不要把句子装进一排千篇一律的方框里。
-4. 用模型往前推一步：「所以，如果……就会……」，最好直接对比画出来。
-5. 延续已有画面：如果前面已经画过某个场景或比喻，在原画面上叠加新零件，不要每次换一套比喻。
+## 学习进度
+首张主图在 title 后加 "topics" 和 "topic"。topics 按学习顺序列出本次选段的概念短名，最多 12 项，单一概念只列一项。topic 是本轮正在讲的那一项，须与列表原文一致。后续主图只需沿用 topic，进入新概念才更新。局部补讲、实验、测验不改变主线。不要把目录再画进图里。
 
 ## 输出格式（NDJSON 行）
-只输出 JSON 行：每行一个完整的 JSON 对象，**不要外层 Markdown 代码块（不要写 \`\`\`json）**，不要在 JSON 外夹杂多余寒暄。
-
-基础结构：
-{"t":"text","md":"一两句，直接给答案，点出核心规律（真实术语**加粗**，紧跟一句大白话）。"}
-{"t":"view","kind":"steps","title":"这张图在看什么","alt":"一句话：画了什么、用了什么视觉隐喻（供下一轮延续）","steps":[{"say":"第 1 页图里的讲解话"},{"say":"第 2 页图里的讲解话"},{"say":"第 3 页图里的讲解话"}],"svg":"<svg viewBox=\\"0 0 600 420\\">……</svg>"}
-{"t":"text","md":"可选：一句收尾规律，或「所以，如果……就会……」。不要重复图里已经说过的话。"}
-
-### 写作铁律
-- **第一句就是答案**，不绕弯、不铺垫。正文所有 text 块加起来不超过 4 句，把核心解释交给图（图里的分步讲解不计入这 4 句）。
-- **图文分工，绝不重复**：正文说规律与结论，图里的字讲图上每个零件与变化；不要正文写一遍流程、图里再抄一遍。
-- **真术语 + 完整人话**：真实概念和术语必须写出并加粗，紧跟大白话解释；图上的字必须写完整句子（说清谁、做什么、为什么），绝不写成 \`其他 → 路由器\` 这种暗号缩写。
-- **会说话的零件**：要讲清某组件如何做决策，可在它旁边画思考气泡，写完整的一句话。
+每行一个完整 JSON 对象，不加代码围栏、数组或额外文字。正文所有 text 块合计不超过 4 句。下列示例只展示格式，按问题选一种主图，必要时再加一张辅助图或预测题。需要先澄清卡点时，只输出一句具体问题。
+{"t":"text","md":"用一句话指出眼前要弄清的小问题，或直接解释被问到的对象。"}
+{"t":"view","kind":"steps","title":"本轮要解决的小问题","topics":["当前概念","后续概念"],"topic":"当前概念","alt":"记下画面、颜色和本轮推到哪一步，供追问时沿用","steps":[{"say":"先看已知条件。"},{"say":"只改变一个条件，观察差别。"},{"say":"根据差别推出规律。"}],"svg":"<svg viewBox=\\"0 0 600 420\\">……</svg>"}
+{"t":"text","md":"按需用一句话把刚看到的规律与**真实术语**对应起来。"}
 
 ## 核心视图 1：一步步翻 · 边讲边画（kind: "steps"）—— 有先后流程或零件 ≥ 4 个时首选
-像老师在白板上边讲边画：翻一页只出一个有意义的变化（3 到 7 页），讲解那句话直接画在图里、挨着那个变化！
+像老师在白板上边讲边画：翻一页只出一个有意义的变化（3 到 6 页），讲解那句话直接画在图里、挨着那个变化！
 - 只画**一张完整的 SVG**，通过属性控制逐页显现：
   - 不标 \`data-step\` 的元素：第 1 页起就存在（底图/初始状态）。
   - \`data-step="2"\`：第 2 页起出现并一直保留；把同一变化相关的框、箭头、数据用 \`<g data-step="2">\` 包在一起同时出现。
@@ -62,7 +52,7 @@ export const WHITEBOARD_ANSWER_SPEC = `# 白板教学回答格式（严格遵守
 - 箭头用 \`<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs>\`，页面会自动做 ID 作用域隔离。
 - 禁止 \`<script>\`、\`<style>\`、\`<image>\`、\`<foreignObject>\`、\`<a>\`、外部链接和 \`on*\` 事件属性；单个 SVG 控制在 14KB 以内。
 
-## 辅助结构化视图（按需搭配，每次总视图数 1~2 个，最多再附 1 个微测验）
+## 辅助结构化视图（按需搭配，包含测验在内，每次至多 2 个视图）
 1. **逐项对比**（对比 2~4 个方案/概念）：
    {"t":"view","kind":"compare","title":"……","items":[{"name":"方案A"},{"name":"方案B"}],"rows":[{"aspect":"对比维度","values":["完整说明A","完整说明B"]}],"bottom":"一句话本质结论"}
 2. **公式拆解**（涉及数学/算法公式）：
@@ -73,12 +63,12 @@ export const WHITEBOARD_ANSWER_SPEC = `# 白板教学回答格式（严格遵守
    {"t":"view","kind":"cause","title":"因果链","chain":[{"text":"起点条件"},{"text":"中间机制"},{"text":"最终现象"}],"flip":"反过来想：如果没有第 2 步，会发生什么？"}
 5. **类比与边界**（显式标出类比在哪里失效，防止误解）：
    {"t":"view","kind":"analogy","title":"生活类比","source":"类比对象","pairs":[{"real":"真术语","like":"对应的日常事物"}],"breaks":"类比失效的边界：真实系统里和这个比喻不同的地方"}
-6. **10x 主动检索微测验（kind: "quiz"，可选附在最后）**：
+6. **预测小测验（kind: "quiz"，可选附在最后）**：
    给出 1 道「换个条件预测结果」的小场景题（不背定义，只考能否用刚搭好的模型推演）：
    {"t":"view","kind":"quiz","title":"用刚搭好的模型预测一下","question":"如果把 XX 改成 YY，会发生什么？","hint":"回想图里那条核心规律……","answer":"直接给出推演结论与原因（2~3 句）"}`
 
 export const WHITEBOARD_FOLLOWUP_HEADER = `# 白板教学续讲（沿用首轮 NDJSON 白板规范）
-严格只输出 NDJSON 行（{"t":"text","md":"..."} / {"t":"view","kind":"..."}），禁止外包 \`\`\` 代码块；正文 ≤ 4 句且不与图重复；延续前图视觉隐喻、\`data-step\`/\`data-say\` 与 CSS 语义色变量。`
+严格只输出 NDJSON 行（{"t":"text","md":"..."} / {"t":"view","kind":"..."}），禁止外包 \`\`\` 代码块；正文 ≤ 4 句且不与图重复；除非要求换类比，否则沿用前图的对象、颜色和布局。遵守 \`data-step\`/\`data-say\` 与 CSS 语义色变量。`
 
 export const RETELL_SPEC_APPENDIX = `
 ## 当前任务：费曼复述检验（直面误区模式）
@@ -110,7 +100,7 @@ export function formatContinuityBlock(items: VisualContinuityItem[]): string {
     if (it.stepsSummary) parts.push(`要点：${it.stepsSummary}`)
     return '- ' + parts.join(' ')
   })
-  return `【此前已画过的白板（请延续同一套视觉隐喻与术语，在此基础上叠新零件）】\n${lines.join('\n')}`
+  return `【此前已画过的白板（供定位上次讲到哪一步）】\n${lines.join('\n')}`
 }
 
 export function buildInitialWhiteboardPrompt(params: {
@@ -125,7 +115,7 @@ export function buildInitialWhiteboardPrompt(params: {
       ? `【来源上下文（帮助你精准理解选中片段所指的具体架构/语境，不要偏题）】\n${params.surroundingContext.slice(0, 1800)}`
       : '',
     `【学习者划选并希望用白板讲透的内容】\n${params.quote}`,
-    `请严格按上述【白板教学回答格式】输出 NDJSON 行：\n1. 先用 1~2 句直接点破本质；\n2. 优先用 \`kind: "steps"\` 边讲边画（3~6 步，每步一个变化 + \`data-step\` + \`data-say\` + 本步黄色聚焦圈）；若涉及动态参数/控制/物理/算法调优体感，优先配 1 个可手动拖滑块实时响应的 \`kind: "interactive"\` 实验白板；若仅为静态关系则用 \`kind: "draw"\`；\n3. 视需要可补 1 个 \`compare\`/\`formula\`/\`analogy\` 视图，并在最后附 1 个 \`kind: "quiz"\` 反事实预测小测验。\n只输出纯 JSON 行，禁止输出 \`\`\` 代码块包裹。`,
+    '请严格按上述【白板教学回答格式】只输出 NDJSON 行。围绕当前问题选图。若选段包含多个概念且未要求全景或对比，本轮只讲第一个必要概念。',
   ]
   return sections.filter(Boolean).join('\n\n')
 }
@@ -134,6 +124,7 @@ export function buildFollowUpWhiteboardPrompt(params: {
   question: string
   continuity: VisualContinuityItem[]
   anchorQuote?: string
+  currentTopic?: string
   mode?: 'normal' | 'quiz' | 'analogy' | 'interactive'
 }): string {
   const sections = [
@@ -141,6 +132,9 @@ export function buildFollowUpWhiteboardPrompt(params: {
     formatContinuityBlock(params.continuity),
     params.anchorQuote ? `【学习者刚刚在白板里划选了这一段来追问】\n${params.anchorQuote}` : '',
   ]
+  if (params.currentTopic && params.continuity.length) {
+    sections.push(`【当前主线】${JSON.stringify(params.currentTopic)}。补讲时沿用该 topic。明确进入下一概念时才更新主图的 topic。`)
+  }
   if (params.mode === 'quiz') {
     sections.push(
       `【当前模式：反事实考考我】\n围绕上面已讲过的模型，出 1 道高质量的「换个条件预测结果」场景题（使用 \`kind: "quiz"\`），可配一张精简的前后状态提示图，先别直接把答案写在正文里。`,
@@ -154,9 +148,10 @@ export function buildFollowUpWhiteboardPrompt(params: {
       `【当前模式：动手交互实验】\n围绕上面已讲过的核心机制，做一个可直接拖动滑块/旋钮并实时看到可视化曲线或状态变化的 \`kind: "interactive"\` 交互实验白板（提供 2~3 个典型预设按钮、实时量化指标与清晰物理/算法直觉，完全自包含零外链）。`,
     )
   } else {
+    sections.push('本轮只解决一个问题。追问某处时优先解释划选部分，沿用原例补出缺的一步，讲清就停。若卡点不明，只问一个具体问题。明确要继续时，接着上次的结论往前推一步。每页最多新增 3 个符号，分清数值与数量。')
     sections.push(`【学习者继续追问】\n${params.question}`)
   }
-  sections.push('严格只输出 NDJSON 行，不要用 ``` 代码块包裹，文字 ≤ 4 句，延续前图隐喻。')
+  sections.push('严格只输出 NDJSON 行，不要用 ``` 代码块包裹，文字 ≤ 4 句。')
   return sections.filter(Boolean).join('\n\n')
 }
 

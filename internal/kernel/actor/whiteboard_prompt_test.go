@@ -12,6 +12,11 @@ func TestBuildFreshSessionPrompt_MainChatIncludesUpgradedInlineGuide(t *testing.
 	}
 	for _, want := range []string{
 		"[im 小明 Native Whiteboard",
+		"每轮只讲一个新概念",
+		`"topics"`,
+		"Pointer Events",
+		"每页最多新增 3 个符号",
+		"数值与数量错开",
 		"kind=\"interactive\"",
 		"wb-theme-change",
 		"data-say=",

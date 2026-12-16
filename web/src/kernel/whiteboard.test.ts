@@ -11,6 +11,7 @@ import {
   WHITEBOARD_ANSWER_SPEC,
   WHITEBOARD_FOLLOWUP_HEADER,
   buildFollowUpWhiteboardPrompt,
+  buildInitialWhiteboardPrompt,
   buildRetellWhiteboardPrompt,
 } from './whiteboardSpec'
 import { sanitizeSVG } from './markdown'
@@ -291,6 +292,39 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     expect(step3).toContain('<g class="box" data-step="2">')
     expect(step3).toContain('<rect data-step="2-2" x="1" class="st-off" />')
     expect(step3).toContain('<g data-say="2" class="st-said">')
+  })
+
+  it('guides a multi-topic selection through one concept and keeps NDJSON examples parseable', () => {
+    const quote = '矩阵乘法、维度追踪、查表、正交基、奇异值分解'
+    const prompt = buildInitialWhiteboardPrompt({ quote })
+    expect(prompt).toContain('每轮只讲一个新概念')
+    expect(prompt).toContain('每页最多新增 3 个符号')
+    expect(prompt).toContain('数值与数量错开')
+    expect(prompt).not.toMatch(/第一句就是答案|直接点破本质|并在最后附/)
+    expect(prompt).toContain(`【学习者划选并希望用白板讲透的内容】\n${quote}\n\n请严格按`)
+    const examples = prompt.split('\n').map(line => line.trim())
+      .filter(line => line.startsWith('{"t":')).map(line => JSON.parse(line))
+    expect(examples.filter(item => item.t === 'view').map(item => item.kind)).toEqual(
+      expect.arrayContaining(['steps', 'draw', 'interactive', 'compare', 'formula', 'instance', 'cause', 'analogy', 'quiz']),
+    )
+  })
+
+  it('isolates a question about a dimension from explicit quiz and experiment modes', () => {
+    const params = {
+      question: '为什么 B 个人 T 天后面还有个 2？',
+      anchorQuote: '[B, T, 2]',
+      continuity: [{ kind: 'draw', alt: '病历里一天的记录是 [2, 5]' }],
+    }
+    const prompt = buildFollowUpWhiteboardPrompt(params)
+    expect(prompt).toContain(params.continuity[0].alt)
+    expect(prompt).toContain(params.anchorQuote)
+    expect(prompt).toContain('沿用原例补出缺的一步')
+    expect(prompt).toContain(`【学习者继续追问】\n${params.question}\n\n严格只输出`)
+    for (const mode of ['quiz', 'analogy', 'interactive'] as const) {
+      const explicit = buildFollowUpWhiteboardPrompt({ ...params, mode, question: '' })
+      expect(explicit).toContain(`kind: "${mode}"`)
+      expect(explicit).not.toContain('沿用原例补出缺的一步')
+    }
   })
 
   it('keeps follow-up and retell whiteboard prompts compact without duplicating full spec', () => {

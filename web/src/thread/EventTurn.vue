@@ -358,6 +358,7 @@ onBeforeUnmount(() => {
           <WhiteboardCard
             v-else-if="seg.type === 'whiteboard'"
             :data="seg.data"
+            :card-key="`${turn.id}:${idx}`"
             :ask-handler="props.whiteboardAskHandler"
           />
           <div v-else-if="seg.type === 'whiteboard_pending'" class="wb-pending">

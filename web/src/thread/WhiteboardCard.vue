@@ -31,7 +31,7 @@ function subscribeWbTheme(cb: () => void): () => void {
 
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AlertTriangle,
   ArrowDown,
@@ -53,6 +53,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  ZoomIn,
+  ZoomOut,
   X,
 } from 'lucide-vue-next'
 import { hasMathDelimiters, renderMarkdown, renderMathText, renderTexBlock, sanitizeSVG } from '@/kernel/markdown'
@@ -65,15 +67,22 @@ import {
   type WhiteboardData,
   type WhiteboardInstanceRow,
 } from '@/kernel/whiteboard'
+import WhiteboardPath from './WhiteboardPath.vue'
+import WhiteboardStepActions from './WhiteboardStepActions.vue'
+import { drillQuestion, lessonKey, type Drill } from '@/kernel/whiteboardLesson'
 import { useStudioStore } from '@/stores/studio'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 
 const props = defineProps<{
   data: WhiteboardData
+  cardKey?: string
   askHandler?: (prompt: string) => void
 }>()
 const emit = defineEmits<{ ask: [prompt: string] }>()
 const studio = useStudioStore()
+const lesson = inject(lessonKey, null)
+const selectedLabel = ref('')
+const drillDisabled = computed(() => Boolean(props.data.streaming || lesson?.disabled.value))
 
 const cardEl = ref<HTMLElement | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
@@ -230,6 +239,7 @@ function askFixInteractiveError() {
 // Start on Step 1 for genuine Mayer segmented "边讲边画" pacing!
 const activeStep = ref(1)
 const zoomed = ref(false)
+const magnified = ref(false)
 const playing = ref(false)
 const showHint = ref(false)
 const showAnswer = ref(false)
@@ -448,6 +458,7 @@ function onZoomKeydown(e: KeyboardEvent) {
 }
 
 watch(zoomed, (open, wasOpen) => {
+  if (open) magnified.value = false
   if (open && lastCleanSvg) {
     zoomSafeSvg.value = isSharedStepsSvg.value
       ? stampSvgStepClasses(lastCleanSvg, activeStep.value)
@@ -645,14 +656,47 @@ function askFollowUp(topic: string) {
   }
 }
 
+function selectLabel(event: MouseEvent) {
+  if (window.getSelection()?.toString().trim()) return
+  const text = (event.target as Element)?.closest('text')?.textContent?.trim().slice(0, 160)
+  if (!text) return
+  stopPlay()
+  selectedLabel.value = selectedLabel.value === text ? '' : text
+}
+
+watch(activeStep, () => { selectedLabel.value = '' })
+
+function drill(mode: Drill) {
+  if (drillDisabled.value) return
+  stopPlay()
+  zoomed.value = false
+  const question = drillQuestion(props.data, activeStep.value, selectedLabel.value, mode)
+  if (lesson && props.cardKey) {
+    void lesson.drill({ key: props.cardKey, step: activeStep.value, draw: props.data.kind === 'draw' }, question, props.data, mode)
+  } else {
+    askFollowUp(question)
+  }
+}
+
+function reveal(step?: number) {
+  stopPlay()
+  if (step) goToStep(step)
+  void nextTick(() => {
+    cardEl.value?.focus({ preventScroll: true })
+    cardEl.value?.scrollIntoView?.({ block: 'start' })
+  })
+}
+
+watch(() => props.cardKey, (key, _, cleanup) => {
+  if (!key || !lesson) return
+  lesson.cards.set(key, reveal)
+  cleanup(() => { if (lesson.cards.get(key) === reveal) lesson.cards.delete(key) })
+}, { immediate: true })
+
 function askAboutCurrentStep() {
-  if (props.data.kind === 'steps') {
-    const cur = currentStepObj.value
-    const detail = cur?.say || cur?.md || cur?.title || ''
-    const topic = detail
-      ? tr("关于白板「{0}」第 {1} 步（{2}），请再展开讲清这一步背后的原因：", [props.data.title, activeStep.value, detail])
-      : tr("关于白板「{0}」第 {1} 步，请详细解释：", [props.data.title, activeStep.value])
-    askFollowUp(topic)
+  if (props.data.kind === 'steps' || props.data.kind === 'draw') {
+    stopPlay()
+    askFollowUp(drillQuestion(props.data, activeStep.value, selectedLabel.value, 'derive'))
     return
   }
   askFollowUp(tr("关于「{0}」，请进一步画图拆解：", [props.data.title]))
@@ -698,7 +742,7 @@ function askQuizExplain() {
           </button>
           <button
             type="button"
-            class="wb-op-btn"
+            class="wb-op-btn wb-show-all"
             :title="tr('跳到完整全图')"
             @click="goToStep(totalSteps)"
           >
@@ -731,6 +775,9 @@ function askQuizExplain() {
       </div>
     </figcaption>
 
+    <WhiteboardPath v-if="!lesson && data.topics && data.topics.length > 1"
+      :inline="data" @ask="askFollowUp" />
+
     <!-- 1 & 2. Interactive SVG Stage (draw & steps) -->
     <template v-if="data.kind === 'draw' || data.kind === 'steps'">
       <!-- If step uses external markdown caption (not drawn inside SVG with data-say), render cleanly above SVG -->
@@ -759,6 +806,7 @@ function askQuizExplain() {
           class="wb-stage"
           :class="{ 'wb-streaming': data.streaming }"
           :style="{ maxWidth: svgMaxWidth }"
+          @click="selectLabel"
           v-html="safeSvg"
         />
         <div v-else-if="isSvgOversized" class="wb-sandbox-err wb-oversized-err">
@@ -799,6 +847,10 @@ function askQuizExplain() {
           <ChevronRight :size="14" />
         </button>
       </div>
+      <WhiteboardStepActions
+        v-if="safeSvg" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
+        @clear="selectedLabel = ''" @drill="drill"
+      />
     </template>
 
     <!-- 2.5 Interactive Sandboxed HTML/Canvas/SVG Simulation Lab -->
@@ -992,7 +1044,7 @@ function askQuizExplain() {
 
     <!-- Full-Screen Zoom Lightbox (with interactive step controls!) -->
     <Teleport to="body">
-      <div v-if="zoomed" class="modal-scrim" @click.self="zoomed = false">
+      <div v-if="zoomed" class="modal-scrim wb-scrim" @click.self="zoomed = false">
         <div class="modal-card wb-zoom-modal wb-svg-scope" role="dialog" aria-modal="true" :aria-label="data.title">
           <div class="wb-head">
             <div class="wb-title-wrap">
@@ -1011,6 +1063,10 @@ function askQuizExplain() {
                 @click="resetInteractive"
               >
                 <RotateCcw :size="13" />
+              </button>
+              <button v-if="safeSvg" type="button" class="wb-op-btn" :aria-pressed="magnified"
+                :title="magnified ? tr('适应屏幕') : tr('放大后拖动查看')" @click="magnified = !magnified">
+                <ZoomOut v-if="magnified" :size="17" /><ZoomIn v-else :size="17" />
               </button>
               <button type="button" class="icon-btn" :title="tr('关闭 (Esc)')" @click="zoomed = false"><X :size="16" /></button>
             </div>
@@ -1031,7 +1087,8 @@ function askQuizExplain() {
               v-else
               ref="zoomStageEl"
               class="wb-stage wb-stage-zoom"
-              :class="{ 'wb-streaming': data.streaming }"
+              :class="{ 'wb-streaming': data.streaming, magnified }"
+              @click="selectLabel"
               v-html="zoomSafeSvg || safeSvg"
             />
           </div>
@@ -1060,6 +1117,10 @@ function askQuizExplain() {
               <ChevronRight :size="14" />
             </button>
           </div>
+          <WhiteboardStepActions
+            v-if="safeSvg" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
+            @clear="selectedLabel = ''" @drill="drill"
+          />
         </div>
       </div>
     </Teleport>
@@ -1068,7 +1129,11 @@ function askQuizExplain() {
 
 <style scoped>
 /* Liquid Glass Whiteboard Multi-View Card */
+.wb-stage :deep(text) { cursor:pointer }
+.wb-stage :deep(text:hover) { text-decoration:underline }
 .wb-card {
+  container-type:inline-size;
+  scroll-margin-top:12px;
   margin: 14px 0;
   border-radius: 16px;
   border-width: 1px;
@@ -1635,9 +1700,16 @@ function askQuizExplain() {
 
 /* Zoom Modal */
 .wb-zoom-modal {
+  display:flex;
+  flex-direction:column;
   max-width: 1040px;
   width: 94vw;
 }
+.wb-stage-zoom.magnified {
+  flex:none;
+  min-width:max(150%, 600px);
+}
+.wb-zoom-body:has(.magnified) { justify-content:flex-start }
 .wb-zoom-body {
   padding: 24px;
   overflow: auto;
@@ -1655,10 +1727,6 @@ function askQuizExplain() {
     padding: 8px 10px;
     gap: 6px;
   }
-  .wb-op-btn {
-    width: 30px;
-    height: 30px;
-  }
   .wb-step-caption {
     padding: 8px 11px;
   }
@@ -1672,7 +1740,7 @@ function askQuizExplain() {
     gap: 6px;
   }
   .wb-nav-btn {
-    height: 32px;
+    height: 44px;
     padding: 0 10px;
   }
   .wb-struct-body {
@@ -1694,26 +1762,47 @@ function askQuizExplain() {
     flex-direction: column;
     gap: 2px;
   }
-  .wb-zoom-modal {
-    width: 100vw;
-    max-width: 100vw;
-    height: 100dvh;
-    max-height: 100dvh;
-    border-radius: 0;
-  }
-  .wb-zoom-body {
-    padding: 12px;
-    flex: 1;
-    -webkit-overflow-scrolling: touch;
-  }
+
 }
 
-@media (max-width: 460px) {
+@container (max-width: 520px) {
+  .wb-badge, .wb-dot { display:none }
+  .wb-step-bar { padding:4px 6px; gap:4px }
+  .wb-nav-btn { padding-inline:7px; white-space:nowrap }
+  .wb-head { gap:3px; padding:3px 6px }
+  .wb-head-ops { gap:0 }
+  .wb-show-all { display:none }
+  .wb-step-counter { margin-left:0; white-space:nowrap }
+  .wb-title { white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical }
+}
+@media (max-width: 520px) {
+  .wb-badge { display:none }
+  .wb-zoom-modal .wb-head { padding-block:2px }
+
   .wb-dot {
     display: none;
   }
   .wb-step-counter {
     margin-left: 0;
   }
+}
+@media (pointer:coarse), (max-width:680px) {
+  .wb-scrim { padding:0 }
+  .wb-zoom-modal {
+    width:100vw; max-width:100vw; height:100dvh; max-height:100dvh;
+    border-radius:0;
+    padding:var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  }
+  .wb-zoom-body { flex:1; min-height:0; padding:8px }
+  .wb-zoom-body:not(.wb-zoom-interactive) { justify-content:flex-start; align-items:safe center }
+  .wb-zoom-body .wb-stage-zoom:not(.magnified) :deep(svg) {
+    max-height:calc(100dvh - 175px - var(--safe-top) - var(--safe-bottom));
+  }
+  .wb-op-btn, .wb-zoom-modal .icon-btn { width:44px; height:44px }
+  .wb-head, .wb-step-bar { padding-block:2px; flex:none }
+  .wb-nav-btn { min-height:44px }
+  .wb-dots { gap:0 }
+  .wb-dot { width:36px; height:44px }
+  .wb-zoom-modal .wb-dot { display:none }
 }
 </style>

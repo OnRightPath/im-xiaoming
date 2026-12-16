@@ -97,6 +97,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The studio and Go actor share this one prompt outside the web root.
+    fs: { allow: ['.', '../internal/kernel/actor/whiteboard'] },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:20200',

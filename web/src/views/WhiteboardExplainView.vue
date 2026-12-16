@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
+import WhiteboardPath from '@/thread/WhiteboardPath.vue'
+import { provideWhiteboardLesson } from '@/kernel/whiteboardLesson'
 import EventTurn from '@/thread/EventTurn.vue'
 import ThreadScrollControls from '@/thread/ThreadScrollControls.vue'
 import { dispatchCommand } from '@/kernel/protocol'
@@ -140,6 +142,7 @@ watch(
 )
 
 const {
+  autoFollow,
   isStreaming,
   canScroll,
   atTop,
@@ -156,6 +159,20 @@ const {
   turns: computed(() => studio.activeTurns),
   isRunning: computed(() => Boolean(activeThread.value?.running)),
 })
+
+const lesson = provideWhiteboardLesson(
+  computed(() => studio.activeTurns),
+  computed(() => Boolean(sending.value || activeThread.value?.running || retellMode.value)),
+  async prompt => {
+    sending.value = true
+    try {
+      await studio.sendMessage(prompt, false)
+    } finally {
+      sending.value = false
+    }
+  },
+  () => { autoFollow.value = false },
+)
 
 function enterRetellMode() {
   if (retellMode.value) {
@@ -207,6 +224,7 @@ async function submitFollowUp() {
     } else {
       prompt = buildFollowUpWhiteboardPrompt({
         question: text,
+        currentTopic: lesson.current.value,
         continuity: visualContinuity.value,
         anchorQuote: curAnchor || undefined,
       })
@@ -477,6 +495,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <WhiteboardPath v-if="ready && !retellMode && !initError" />
     <main ref="scrollEl" class="wb-main" @mouseup="onStudioMouseUp" @touchend="onStudioTouchEnd">
       <div ref="contentEl" class="wb-container">
         <div v-if="seed?.quote" class="source-quote">
@@ -1084,5 +1103,17 @@ onBeforeUnmount(() => {
     height: 32px;
     padding: 0 12px;
   }
+}
+@media (max-width:520px) {
+  .wb-bar { gap:4px; padding-inline:max(6px, var(--safe-left)) max(6px, var(--safe-right)) }
+  .wb-bar-left { gap:2px }
+  .wb-mark, .wb-agent-tag { display:none }
+  .wb-bar-right { gap:0 }
+  .wb-bar-right .glass-pill-btn, .wb-bar-right .icon-btn { width:44px; height:44px }
+  .wb-model-anchor { min-width:0 }
+  .wb-model-btn { max-width:100% }
+}
+@media (max-width:420px) {
+  .wb-bar-left:has(.wb-model-anchor) .wb-heading { display:none }
 }
 </style>
