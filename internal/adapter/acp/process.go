@@ -20,6 +20,17 @@ import (
 )
 
 func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPrivacy bool) (*connClient, error) {
+	if _, err := req.Tenant.ResolveWorkspacePath(req.CWD); err != nil {
+		return nil, err
+	}
+	policy := a.NonAdminAuthPolicy()
+	if _, err := a.syncSharedAuth(ctx, req.Tenant, req.Agent, policy); err != nil {
+		return nil, err
+	}
+	return a.spawnPrepared(ctx, req, wantPrivacy, policy)
+}
+
+func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantPrivacy bool, authPolicy string) (*connClient, error) {
 	// Validate the working directory before directory creation, credential
 	// preparation or mounting a privacy overlay.
 	cwd, err := req.Tenant.ResolveWorkspacePath(req.CWD)
@@ -37,12 +48,13 @@ func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPriva
 	for k, v := range a.agentAuth.extraSecrets(req.Tenant, req.Agent) {
 		extraEnv[k] = v
 	}
-	authPolicy := a.NonAdminAuthPolicy()
+
 	// Inject Codex environment cleanly while preserving strict non-admin isolation.
 	if req.Agent.Backend == "codex" {
 		injectCodexEnv(req.Tenant, extraEnv, authPolicy)
 	}
 
+	sharedEnv(req.Tenant, req.Agent, authPolicy, extraEnv)
 	cmdBin := req.Agent.Command
 	cmdArgs := req.Agent.Args
 	cmdDir := cwd
@@ -84,8 +96,7 @@ func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPriva
 	}
 
 	if a.sandbox != nil {
-		mounts := buildAgentSandboxMounts(req.Tenant, req.Agent, extraEnv, authPolicy)
-		delete(extraEnv, "IM_XIAOMING_HOST_CODEX_HOME")
+		mounts := buildAgentSandboxMounts(req.Tenant, req.Agent, authPolicy)
 		if privacyExecToken != "" && a.privacyExec != nil && !req.Tenant.IsAdmin() {
 			if sock := a.privacyExec.SocketPath(); sock != "" {
 				mounts = append(mounts, sandbox.MountSpec{Src: sock, Dst: sock, ReadOnly: false})
@@ -296,7 +307,6 @@ func injectCodexEnv(tc *tenant.Context, env map[string]string, authPolicy string
 				hostCodex = filepath.Join(home, ".codex")
 			}
 			if !isManagedAccountPath(hostCodex) {
-				env["IM_XIAOMING_HOST_CODEX_HOME"] = hostCodex
 				authDir = hostCodex
 			}
 		} else {

@@ -19,12 +19,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"im-xiaoming/internal/adapter/account"
 )
 
 var (
-	ErrUnsupportedResetCards   = errors.New("当前代理不支持重置卡")
-	ErrConsumeInProgress       = errors.New("重置卡正在核销中，请稍候")
-	ErrResetCardAuthRequired   = errors.New("需先登录账号以使用重置卡")
+	ErrUnsupportedResetCards = errors.New("当前代理不支持重置卡")
+	ErrConsumeInProgress     = errors.New("重置卡正在核销中，请稍候")
+	ErrResetCardAuthRequired = errors.New("需先登录账号以使用重置卡")
 )
 
 // Window represents a single remaining quota percentage and reset timestamp.
@@ -283,6 +285,8 @@ func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv ma
 	var err error
 	if probeFn != nil {
 		res, err = probeFn(probeCtx, prov, extraEnv)
+	} else if unlock, lockErr := account.Lock(probeCtx, prov, extraEnv); lockErr != nil {
+		err = lockErr
 	} else {
 		switch prov {
 		case "codex":
@@ -294,6 +298,7 @@ func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv ma
 		case "minimax":
 			res, err = readMiniMaxQuota(probeCtx, extraEnv)
 		}
+		unlock()
 	}
 
 	r.mu.Lock()
@@ -341,14 +346,18 @@ func (r *Reader) ConsumeResetCard(ctx context.Context, provider, agentID string,
 	opCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
+	unlock, err := account.Lock(opCtx, prov, extraEnv)
+	if err != nil {
+		return ConsumeResult{}, err
+	}
 	var out ConsumeResult
-	var err error
 	switch prov {
 	case "codex":
 		out, err = consumeCodexResetCard(opCtx, extraEnv, strings.TrimSpace(cardID))
 	case "minimax":
 		out, err = consumeMiniMaxResetCard(opCtx, extraEnv, strings.TrimSpace(cardID))
 	}
+	unlock()
 	if err != nil {
 		return ConsumeResult{}, err
 	}
@@ -701,6 +710,18 @@ func parseAntigravityUsageJSON(out []byte) (Result, error) {
 }
 
 var kimiLocalURL = regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+/#token=([A-Za-z0-9_-]+)`)
+
+// RefreshHostLogin asks the native CLI to obtain a fresh access token without
+// sending a model prompt. Caller holds account.Lock and verifies the file after
+// the call, since usage decoding can fail even when renewal succeeded.
+func RefreshHostLogin(ctx context.Context, provider string) {
+	switch provider {
+	case "kimi":
+		_, _ = readKimiQuota(ctx)
+	case "antigravity":
+		_, _ = readAntigravityQuota(ctx)
+	}
+}
 
 func readKimiQuota(ctx context.Context) (Result, error) {
 	bin := resolveBinary("", []string{"kimi"})

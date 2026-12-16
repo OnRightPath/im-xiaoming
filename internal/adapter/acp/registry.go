@@ -16,8 +16,6 @@ import (
 // Admin-only managed Codex team accounts are dynamically discovered when managedCodexAccountsDir is configured.
 func SeedAgents(ctrl *store.ControlStore, studioAgentBin string, managedCodexAccountsDir ...string) {
 	home, _ := os.UserHomeDir()
-	codexNpx := filepath.Join(home, ".local", "share", "im-xiaoming", "codex-acp-bin", "npx")
-
 	for i := range providerDescriptors {
 		d := &providerDescriptors[i]
 		if !d.SeedOnBoot || d.ResolveLaunch == nil {
@@ -50,11 +48,11 @@ func SeedAgents(ctrl *store.ControlStore, studioAgentBin string, managedCodexAcc
 						acctDir := filepath.Join(managedAccountsRoot, id)
 						upsertIfMissing(ctrl, &store.AgentRecord{
 							ID: id, Name: fmt.Sprintf("Codex team %d", idx+1), Backend: "codex",
-							Command: codexNpx, Args: []string{"-y", "@agentclientprotocol/codex-acp@latest"},
-							Env: map[string]string{"CODEX_HOME": acctDir},
+							Command: cmd, Args: []string{"-y", "@agentclientprotocol/codex-acp@latest"},
+							Env:  map[string]string{"CODEX_HOME": acctDir},
 							Icon: "codex", Specialty: "管理员专属 OpenAI Codex Team 账号",
 							DefaultEffort: "high",
-							Enabled: true, Builtin: false, AdminOnly: true,
+							Enabled:       true, Builtin: false, AdminOnly: true,
 						})
 					}
 				}

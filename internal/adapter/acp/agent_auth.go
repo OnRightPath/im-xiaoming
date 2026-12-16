@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -326,6 +327,14 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 	}
 
 	if desc != nil && desc.ID != "custom-acp" {
+		if desc.ID == "kimi" {
+			if hasEnvKey || hasExtraSecrets {
+				return "configured", "", canManage
+			}
+			if state := kimiLoginState(homeDir); state != "" {
+				return state, "", canManage
+			}
+		}
 		foundLocal := false
 		for _, rel := range desc.QuickAuthHomeFiles {
 			if anyNonEmptyFile(filepath.Join(homeDir, rel)) {
@@ -350,14 +359,6 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 			}
 		}
 		if !foundLocal {
-			for _, rel := range desc.QuickAuthHomeDirs {
-				if dirHasNonEmptyFile(filepath.Join(homeDir, rel)) {
-					foundLocal = true
-					break
-				}
-			}
-		}
-		if !foundLocal {
 			for _, rel := range desc.QuickAuthSecretYAML {
 				if fileMatchesSecretYAML(filepath.Join(homeDir, rel)) {
 					foundLocal = true
@@ -375,7 +376,7 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 		if hasExtraSecrets || hasEnvKey {
 			return "configured", "", canManage
 		}
-		if hasLiveMeta {
+		if hasLiveMeta && desc.ID != "kimi" {
 			return "connected", "", canManage
 		}
 		return "signedOut", "", canManage
@@ -466,25 +467,6 @@ func anyNonEmptyFile(paths ...string) bool {
 			continue
 		}
 		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func dirHasNonEmptyFile(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			return true
 		}
 	}
@@ -614,6 +596,13 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if d := LookupProvider(ag); tc.IsAdmin() && d != nil {
+		unlock, err := account.Lock(ctx, d.ID, ag.Env)
+		if err != nil {
+			return status
+		}
+		defer unlock()
+	}
 	if ag.Backend == "codex" {
 		if home, err := s.validateCodexHome(tc, ag); err == nil {
 			status.SupportsRelay = s.writable(tc)
@@ -638,6 +627,12 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 		}
 	} else {
 		status.State, status.Methods, status.CanLogout = s.acpStatus(ctx, tc, ag)
+	}
+	if d := LookupProvider(ag); d != nil && d.ID == "kimi" {
+		if st, _, _ := s.QuickState(tc, ag); st == "signedOut" {
+			status.State = st
+			status.CanLogout = false
+		}
 	}
 	if !s.writable(tc) {
 		status.Hint = "此代理的凭据由服务器管理。"
@@ -753,7 +748,17 @@ func (s *AgentAuth) run(tc *tenant.Context, ag *store.AgentRecord, work func(con
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		err := work(ctx, f)
+		var err error
+		if d := LookupProvider(ag); tc.IsAdmin() && d != nil {
+			var unlock func()
+			unlock, err = account.Lock(ctx, d.ID, ag.Env)
+			if err == nil {
+				err = work(ctx, f)
+				unlock()
+			}
+		} else {
+			err = work(ctx, f)
+		}
 		finish()
 		if s.onChange != nil {
 			s.onChange(ag.ID)

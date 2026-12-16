@@ -141,6 +141,10 @@ Key environment variables (all optional; CLI flags `--host`, `--port`, `--data-d
 | `IM_XIAOMING_PRIVACY_URL` | `http://127.0.0.1:20205` | Optional local [PasteGuard](https://github.com/sgasser/pasteguard) NER endpoint |
 | `IM_XIAOMING_PRIVACY_FAIL_CLOSED` | `false` | Block requests if external PasteGuard sidecar is unreachable |
 
+With `shared-ro`, the host CLI renews shared OAuth logins. The server copies access tokens to separate member runtime directories and strips recognized refresh tokens. Static API keys are still shared. Enable this only for trusted members. Use `isolated` for personal logins.
+
+If Kimi already rejected the old credentials, sign in once on the host after upgrading. CLIs that cannot renew during a quota check or session initialization may need a host login update. Existing member directories remain intact. New shared sessions use a separate HOME.
+
 ---
 
 ## Architecture & Code Map

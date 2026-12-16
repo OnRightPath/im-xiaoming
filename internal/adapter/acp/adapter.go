@@ -43,6 +43,8 @@ type Adapter struct {
 	mu           sync.Mutex
 	conns        map[poolKey]*connClient
 	agentAuth    *AgentAuth
+	refreshHost  func(context.Context, string, *store.AgentRecord)
+	renewRetry   sync.Map // host source -> earliest retry after an unchanged credential
 	authChanging map[string]bool
 	authEpoch    map[string]uint64
 	lastErrors   map[string]string
@@ -379,7 +381,15 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 	key := poolKey{userID: req.Tenant.UserID, threadID: req.ThreadID, agentID: req.Agent.ID}
 	wantPrivacy := a.privacyEnabledFor(req.Tenant)
 	cleanWantCWD := sessionCWD(req.Tenant, req.CWD)
-	wantCfgHash := a.computeConnConfigHash(req.Agent)
+	if _, err := req.Tenant.ResolveWorkspacePath(req.CWD); err != nil {
+		return nil, err
+	}
+	policy := a.NonAdminAuthPolicy()
+	revision, err := a.syncSharedAuth(ctx, req.Tenant, req.Agent, policy)
+	if err != nil {
+		return nil, err
+	}
+	wantCfgHash := a.computeConnConfigHash(req.Agent) + policy + revision
 	binding := ""
 	if a.agentAuth != nil {
 		binding = a.agentAuth.binding(req.Tenant, req.Agent)
@@ -409,7 +419,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 	if existing != nil {
 		existing.close()
 	}
-	c, err := a.spawnConn(ctx, req, wantPrivacy)
+	c, err := a.spawnPrepared(ctx, req, wantPrivacy, policy)
 	if err != nil {
 		a.recordAgentError(req.Agent.ID, err)
 		return nil, err

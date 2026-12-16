@@ -141,6 +141,10 @@ IM_XIAOMING_ADMIN_PASS="请替换为你的密码" \
 | `IM_XIAOMING_PRIVACY_URL` | `http://127.0.0.1:20205` | 可选的本地 [PasteGuard](https://github.com/sgasser/pasteguard) NER 伴生服务地址 |
 | `IM_XIAOMING_PRIVACY_FAIL_CLOSED` | `false` | 外部 PasteGuard 不可达时是否严格拦截请求 |
 
+使用 `shared-ro` 时，宿主 CLI 负责共享 OAuth 账号的续期。小明向成员的独立运行目录同步访问令牌，移除已识别的刷新令牌。静态 API Key 仍会共享，请仅对可信成员启用。需要各自登录时选择 `isolated`。
+
+升级后，若 Kimi 已拒绝旧凭据，请管理员在宿主机重新登录一次。其他 CLI 若无法在配额查询或会话初始化时续期，需要在宿主端更新登录态。旧版成员目录保留原样，新共享会话使用单独的 HOME。
+
 ---
 
 ## 原生客户端

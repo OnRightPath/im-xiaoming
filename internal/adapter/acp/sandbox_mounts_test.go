@@ -31,7 +31,7 @@ func TestBuildAgentSandboxMounts_IsolatedDefaultZeroHostCredentialsAndZeroRW(t *
 
 	// Admin gets no extra bwrap mounts (runs directly).
 	adminTC := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin}
-	require.Nil(t, buildAgentSandboxMounts(adminTC, &store.AgentRecord{ID: "codex", Backend: "codex"}, nil, AuthPolicyIsolated))
+	require.Nil(t, buildAgentSandboxMounts(adminTC, &store.AgentRecord{ID: "codex", Backend: "codex"}, AuthPolicyIsolated))
 
 	agents := []*store.AgentRecord{
 		{ID: "codex", Backend: "codex", Command: "/home/u/.local/share/im-xiaoming/codex-acp-bin/npx"},
@@ -45,9 +45,7 @@ func TestBuildAgentSandboxMounts_IsolatedDefaultZeroHostCredentialsAndZeroRW(t *
 	}
 
 	for _, ag := range agents {
-		mounts := buildAgentSandboxMounts(tc, ag, map[string]string{
-			"IM_XIAOMING_HOST_CODEX_HOME": "/home/u/.codex",
-		}, AuthPolicyIsolated)
+		mounts := buildAgentSandboxMounts(tc, ag, AuthPolicyIsolated)
 		for _, m := range mounts {
 			require.True(t, m.ReadOnly, "agent %s must NEVER receive RW host mount: %+v", ag.ID, m)
 			require.NotContains(t, m.Src, "agent-accounts")
@@ -81,20 +79,22 @@ func TestBuildAgentSandboxMounts_SharedROStagesLeafAuthAndNeverMountsHostAuthRW(
 	require.NoError(t, tc.EnsureDirs())
 
 	// Codex stages ONLY auth.json & config.toml into tenant's isolated .codex; never mounts host .codex or copies history.
-	codexMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "codex", Backend: "codex", Command: "/home/u/.local/share/im-xiaoming/codex-acp-bin/npx"}, map[string]string{
-		"IM_XIAOMING_HOST_CODEX_HOME": fakeHostCodex,
-	}, AuthPolicySharedRO)
+	ad := NewAdapter(nil, nil)
+	ag := &store.AgentRecord{ID: "codex", Backend: "codex", Env: map[string]string{"CODEX_HOME": fakeHostCodex}}
+	_, err := ad.syncSharedAuth(context.Background(), tc, ag, AuthPolicySharedRO)
+	require.NoError(t, err)
+	codexMounts := buildAgentSandboxMounts(tc, ag, AuthPolicySharedRO)
 	for _, m := range codexMounts {
 		require.True(t, m.ReadOnly, "shared-ro must NEVER return RW mount: %+v", m)
 		require.NotContains(t, m.Src, "agent-accounts")
 		require.NotEqual(t, fakeHostCodex, m.Src, "must not mount entire host .codex directory")
 	}
-	stagedAuth := filepath.Join(tc.RuntimeRoot, "home", ".codex", "auth.json")
+	stagedAuth := filepath.Join(tc.RuntimeRoot, sharedDir(LookupProvider(ag), ag), "home", ".codex", "auth.json")
 	raw, err := os.ReadFile(stagedAuth)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "sk-test")
 	// Admin history must NEVER be staged into tenant runtime.
-	_, histErr := os.Stat(filepath.Join(tc.RuntimeRoot, "home", ".codex", "history.jsonl"))
+	_, histErr := os.Stat(filepath.Join(tc.RuntimeRoot, sharedDir(LookupProvider(ag), ag), "home", ".codex", "history.jsonl"))
 	require.True(t, os.IsNotExist(histErr))
 
 	// Modifying the tenant's staged copy must NEVER affect the host file.
@@ -116,18 +116,19 @@ func TestBuildAgentSandboxMounts_SharedROStagesLeafAuthAndNeverMountsHostAuthRW(
 		RuntimeRoot:   filepath.Join(tmp, "runtime-bob"),
 	}
 	require.NoError(t, tc2.EnsureDirs())
-	teamMounts := buildAgentSandboxMounts(tc2, &store.AgentRecord{ID: "codex-team", Backend: "codex"}, map[string]string{
-		"IM_XIAOMING_HOST_CODEX_HOME": teamDir,
-	}, AuthPolicySharedRO)
+	team := &store.AgentRecord{ID: "codex-team", Backend: "codex", Env: map[string]string{"CODEX_HOME": teamDir}}
+	_, err = ad.syncSharedAuth(context.Background(), tc2, team, AuthPolicySharedRO)
+	require.ErrorIs(t, err, ErrAuthUnsupported)
+	teamMounts := buildAgentSandboxMounts(tc2, team, AuthPolicySharedRO)
 	for _, m := range teamMounts {
 		require.True(t, m.ReadOnly)
 		require.NotContains(t, m.Src, "agent-accounts")
 	}
-	_, teamStagedErr := os.Stat(filepath.Join(tc2.RuntimeRoot, "home", ".codex", "auth.json"))
+	_, teamStagedErr := os.Stat(filepath.Join(tc2.RuntimeRoot, sharedDir(LookupProvider(team), team), "home", ".codex", "auth.json"))
 	require.True(t, os.IsNotExist(teamStagedErr))
 
 	// Antigravity mounts only immutable bin/builtin RO, never ~/.gemini or hooks/mcp/conversations.
-	agMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "antigravity", Backend: "antigravity", Command: "/home/u/.local/bin/agy"}, nil, AuthPolicySharedRO)
+	agMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "antigravity", Backend: "antigravity", Command: "/home/u/.local/bin/agy"}, AuthPolicySharedRO)
 	for _, m := range agMounts {
 		require.True(t, m.ReadOnly, "antigravity mount must be read-only: %+v", m)
 		require.False(t, strings.HasSuffix(m.Src, "/.gemini"), "must not mount entire ~/.gemini dir")
@@ -137,11 +138,40 @@ func TestBuildAgentSandboxMounts_SharedROStagesLeafAuthAndNeverMountsHostAuthRW(
 	}
 
 	// Claude never mounts ~/.claude or settings.json.
-	claudeMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "claude", Backend: "claude", Command: "/home/u/.local/bin/claude"}, nil, AuthPolicySharedRO)
+	claudeMounts := buildAgentSandboxMounts(tc, &store.AgentRecord{ID: "claude", Backend: "claude", Command: "/home/u/.local/bin/claude"}, AuthPolicySharedRO)
 	for _, m := range claudeMounts {
 		require.True(t, m.ReadOnly)
 		require.False(t, strings.HasSuffix(m.Src, "/.claude"))
 		require.NotContains(t, m.Src, "settings.json")
+	}
+}
+
+func TestCodexRuntimeFollowsRegisteredLauncherAcrossInstallNames(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".local", "share", "renamed-runtime")
+	launcher := filepath.Join(root, "codex-acp-bin", "npx")
+	require.NoError(t, os.MkdirAll(filepath.Dir(launcher), 0700))
+	require.NoError(t, os.WriteFile(launcher, []byte("#!/bin/sh\n"), 0700))
+
+	cmd, _, _, ok := LookupProviderByID("codex").ResolveLaunch(home, true)
+	require.True(t, ok)
+	require.Equal(t, launcher, cmd)
+	require.Equal(t, root, codexACPRuntimeRoot(cmd))
+	require.Empty(t, codexACPRuntimeRoot(filepath.Join(home, "codex-acp-bin", "npx")))
+
+	tc := &tenant.Context{
+		UserID: 4, Username: "alice", Role: tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(home, "workspace"),
+		SkillsRoot:    filepath.Join(home, "skills"),
+		RuntimeRoot:   filepath.Join(home, "runtime"),
+	}
+	mounts := buildAgentSandboxMounts(tc, &store.AgentRecord{
+		ID: "codex", Backend: "codex", Command: cmd,
+	}, AuthPolicySharedRO)
+	require.Contains(t, mounts, sandbox.MountSpec{Src: root, Dst: root, ReadOnly: true})
+	for _, mount := range mounts {
+		require.NotEqual(t, filepath.Join(home, ".local", "share", "im-xiaoming"), mount.Src)
 	}
 }
 

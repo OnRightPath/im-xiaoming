@@ -91,6 +91,12 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		}
 	}()
 
+	if sharedProvider(req.Tenant, req.Agent, a.NonAdminAuthPolicy()) != nil {
+		watchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go a.maintainSharedAuth(watchCtx, req.Tenant, req.Agent)
+	}
+
 	stopSessWatch := c.watchCancel(ctx, a.cancelGrace(), func() {
 		a.evictIfSame(key, c)
 		c.close()

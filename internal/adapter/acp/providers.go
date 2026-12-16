@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"im-xiaoming/internal/store"
@@ -66,9 +67,8 @@ type ProviderDescriptor struct {
 	SandboxRODirs   []string // mounted 1:1 src->src RO
 	SandboxROMapped []string // mounted hostHome/<rel> -> tenantHome/<rel> RO
 
-	// Shared-ro leaf files/dirs (staged into tenant runtime root, never mounted RW).
+	// Shared-ro leaf files. OAuth refresh tokens stay on the host.
 	SharedHomeFiles      []string // hostHome/<rel> -> tenantHome/<rel>
-	SharedHomeDirs       []string // non-recursive regular leaf files in dir
 	SharedXDGConfigFiles []string // hostHome/.config/<rel> -> tenantXDGConfig/<rel>
 	SharedXDGConfigBoth  []string // staged into BOTH tenantXDGConfig/<rel> and tenantHome/.config/<rel>
 	SharedXDGDataFiles   []string // hostHome/.local/share/<rel> -> tenantXDGData/<rel>
@@ -76,7 +76,6 @@ type ProviderDescriptor struct {
 	// Fast non-spawning local auth state inspection.
 	QuickAuthState      string // "connected" (default) or "configured"
 	QuickAuthHomeFiles  []string
-	QuickAuthHomeDirs   []string
 	QuickAuthXDGConfig  []string
 	QuickAuthXDGData    []string
 	QuickAuthSecretYAML []string
@@ -88,16 +87,16 @@ type ProviderDescriptor struct {
 
 var providerDescriptors = []ProviderDescriptor{
 	{
-		ID:            "antigravity",
-		Name:          "Antigravity",
-		Icon:          "antigravity",
-		Specialty:     "Google Antigravity 深度推理与全栈工程代理",
+		ID:             "antigravity",
+		Name:           "Antigravity",
+		Icon:           "antigravity",
+		Specialty:      "Google Antigravity 深度推理与全栈工程代理",
 		DefaultCommand: "agy",
-		DefaultArgs:   []string{"acp"},
-		DefaultEffort: "high",
-		Hint:          "支持 Google OAuth 个人授权与多模型切换",
-		SeedOnBoot:    true,
-		SupportsQuota: true,
+		DefaultArgs:    []string{"acp"},
+		DefaultEffort:  "high",
+		Hint:           "支持 Google OAuth 个人授权与多模型切换",
+		SeedOnBoot:     true,
+		SupportsQuota:  true,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "antigravity" || cmdBase == "agy"
 		},
@@ -153,10 +152,13 @@ var providerDescriptors = []ProviderDescriptor{
 			return backend == "codex" || strings.Contains(cmdBase, "codex")
 		},
 		ResolveLaunch: func(home string, forBootSeed bool) (string, []string, map[string]string, bool) {
-			codexNpx := filepath.Join(home, ".local", "share", "im-xiaoming", "codex-acp-bin", "npx")
-			if st, err := os.Stat(codexNpx); err == nil && !st.IsDir() {
-				return codexNpx, []string{"-y", "@agentclientprotocol/codex-acp@latest"},
-					map[string]string{"CODEX_HOME": filepath.Join(home, ".codex")}, true
+			launchers, _ := filepath.Glob(filepath.Join(home, ".local", "share", "*", "codex-acp-bin", "npx"))
+			sort.Strings(launchers)
+			for _, launcher := range launchers {
+				if st, err := os.Stat(launcher); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+					return launcher, []string{"-y", "@agentclientprotocol/codex-acp@latest"},
+						map[string]string{"CODEX_HOME": filepath.Join(home, ".codex")}, true
+				}
 			}
 			if forBootSeed {
 				return "", nil, nil, false
@@ -173,22 +175,18 @@ var providerDescriptors = []ProviderDescriptor{
 			}
 			return "", nil, nil, false
 		},
-		SandboxRODirs: []string{
-			filepath.Join(".local", "share", "im-xiaoming"),
-			filepath.Join(".local", "share", "im-xiaoming-server", "data", "runtime", "codex-acp-preload"),
-		},
 	},
 	{
-		ID:            "kimi",
-		Name:          "Kimi Code",
-		Icon:          "kimi",
-		Specialty:     "Kimi 长上下文分析与中文工程代理",
+		ID:             "kimi",
+		Name:           "Kimi Code",
+		Icon:           "kimi",
+		Specialty:      "Kimi 长上下文分析与中文工程代理",
 		DefaultCommand: "kimi",
-		DefaultArgs:   []string{"acp"},
-		DefaultEffort: "on",
-		Hint:          "支持 Kimi Code 应用内终端登录与配额查询",
-		SeedOnBoot:    true,
-		SupportsQuota: true,
+		DefaultArgs:    []string{"acp"},
+		DefaultEffort:  "on",
+		Hint:           "支持 Kimi Code 应用内终端登录与配额查询",
+		SeedOnBoot:     true,
+		SupportsQuota:  true,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "kimi" || cmdBase == "kimi"
 		},
@@ -207,20 +205,14 @@ var providerDescriptors = []ProviderDescriptor{
 			filepath.Join(".kimi-code", "device_id"),
 			filepath.Join(".kimi-code", "region"),
 			filepath.Join(".kimi-code", "credentials.json"),
+			filepath.Join(".kimi-code", "credentials", "kimi-code.json"),
 			filepath.Join(".kimi-code", "auth.json"),
-		},
-		SharedHomeDirs: []string{
-			filepath.Join(".kimi-code", "credentials"),
-			filepath.Join(".kimi-code", "oauth"),
 		},
 		QuickAuthState: "connected",
 		QuickAuthHomeFiles: []string{
 			filepath.Join(".kimi-code", "credentials.json"),
+			filepath.Join(".kimi-code", "credentials", "kimi-code.json"),
 			filepath.Join(".kimi-code", "auth.json"),
-		},
-		QuickAuthHomeDirs: []string{
-			filepath.Join(".kimi-code", "credentials"),
-			filepath.Join(".kimi-code", "oauth"),
 		},
 		CLILoginMethods: func(ag *store.AgentRecord) []acpLoginMethod {
 			if filepath.Base(ag.Command) != "kimi" {
@@ -236,15 +228,15 @@ var providerDescriptors = []ProviderDescriptor{
 		AllowedLoginDomains: []string{"www.kimi.com", "www.kimi.ai", "kimi.com", "kimi.ai"},
 	},
 	{
-		ID:            "pi",
-		Name:          "Pi Agent",
-		Icon:          "pi",
-		Specialty:     "轻量极速多模型编码代理",
+		ID:             "pi",
+		Name:           "Pi Agent",
+		Icon:           "pi",
+		Specialty:      "轻量极速多模型编码代理",
 		DefaultCommand: "npx",
-		DefaultArgs:   []string{"-y", "pi-acp@latest"},
-		DefaultEffort: "medium",
-		Hint:          "通过 npx 运行 pi-acp，支持多供应商模型",
-		SeedOnBoot:    true,
+		DefaultArgs:    []string{"-y", "pi-acp@latest"},
+		DefaultEffort:  "medium",
+		Hint:           "通过 npx 运行 pi-acp，支持多供应商模型",
+		SeedOnBoot:     true,
 		Match: func(backend, cmdBase, _ string, args []string) bool {
 			return backend == "pi" || cmdBase == "pi" || hasArgContaining(args, "pi-acp")
 		},
@@ -259,7 +251,6 @@ var providerDescriptors = []ProviderDescriptor{
 			return npxBin, []string{"-y", "pi-acp@latest"}, nil, true
 		},
 		SandboxRODirs: []string{
-			filepath.Join(".local", "share", "im-xiaoming"),
 			filepath.Join(".npm", "_npx"),
 		},
 		SandboxROMapped: []string{
@@ -279,15 +270,15 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 	},
 	{
-		ID:            "claude",
-		Name:          "Claude Code",
-		Icon:          "claude",
-		Specialty:     "架构重构与深度代码审阅",
+		ID:             "claude",
+		Name:           "Claude Code",
+		Icon:           "claude",
+		Specialty:      "架构重构与深度代码审阅",
 		DefaultCommand: "claude-code-acp",
-		DefaultArgs:   []string{"--acp"},
-		DefaultEffort: "high",
-		Hint:          "支持 Claude 订阅与 Anthropic Console 终端授权",
-		SeedOnBoot:    true,
+		DefaultArgs:    []string{"--acp"},
+		DefaultEffort:  "high",
+		Hint:           "支持 Claude 订阅与 Anthropic Console 终端授权",
+		SeedOnBoot:     true,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "claude" || strings.Contains(cmdBase, "claude")
 		},
@@ -322,15 +313,15 @@ var providerDescriptors = []ProviderDescriptor{
 		AllowedLoginDomains: []string{"claude.ai", "console.anthropic.com", "platform.claude.com"},
 	},
 	{
-		ID:            "opencode",
-		Name:          "OpenCode",
-		Icon:          "opencode",
-		Specialty:     "开源多模型编码代理",
+		ID:             "opencode",
+		Name:           "OpenCode",
+		Icon:           "opencode",
+		Specialty:      "开源多模型编码代理",
 		DefaultCommand: "opencode",
-		DefaultArgs:   []string{"acp"},
-		DefaultEffort: "medium",
-		Hint:          "支持 OpenCode 多供应商终端登录",
-		SeedOnBoot:    true,
+		DefaultArgs:    []string{"acp"},
+		DefaultEffort:  "medium",
+		Hint:           "支持 OpenCode 多供应商终端登录",
+		SeedOnBoot:     true,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "opencode" || cmdBase == "opencode"
 		},
@@ -367,16 +358,16 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 	},
 	{
-		ID:            "minimax",
-		Name:          "MiniMax Code",
-		Icon:          "minimax",
-		Specialty:     "MiniMax 高速中文编码与工程代理",
+		ID:             "minimax",
+		Name:           "MiniMax Code",
+		Icon:           "minimax",
+		Specialty:      "MiniMax 高速中文编码与工程代理",
 		DefaultCommand: "mcode",
-		DefaultArgs:   []string{"acp"},
-		DefaultEffort: "medium",
-		Hint:          "支持 MiniMax 账号配额查询与重置卡核销",
-		SeedOnBoot:    false,
-		SupportsQuota: true,
+		DefaultArgs:    []string{"acp"},
+		DefaultEffort:  "medium",
+		Hint:           "支持 MiniMax 账号配额查询与重置卡核销",
+		SeedOnBoot:     false,
+		SupportsQuota:  true,
 		Match: func(backend, cmdBase, nameLow string, _ []string) bool {
 			return backend == "minimax" || cmdBase == "mcode" || strings.Contains(nameLow, "minimax")
 		},
@@ -410,15 +401,15 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 	},
 	{
-		ID:            "gemini",
-		Name:          "Gemini CLI",
-		Icon:          "antigravity",
-		Specialty:     "Google Gemini CLI 通用编程与多模态代理",
+		ID:             "gemini",
+		Name:           "Gemini CLI",
+		Icon:           "antigravity",
+		Specialty:      "Google Gemini CLI 通用编程与多模态代理",
 		DefaultCommand: "gemini",
-		DefaultArgs:   []string{"--experimental-acp"},
-		DefaultEffort: "high",
-		Hint:          "Google 官方 Gemini CLI（ACP 模式）",
-		SeedOnBoot:    false,
+		DefaultArgs:    []string{"--experimental-acp"},
+		DefaultEffort:  "high",
+		Hint:           "Google 官方 Gemini CLI（ACP 模式）",
+		SeedOnBoot:     false,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "gemini" || cmdBase == "gemini"
 		},
@@ -439,15 +430,15 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 	},
 	{
-		ID:            "copilot",
-		Name:          "GitHub Copilot",
-		Icon:          "copilot",
-		Specialty:     "GitHub Copilot 编码与 PR 协作代理",
+		ID:             "copilot",
+		Name:           "GitHub Copilot",
+		Icon:           "copilot",
+		Specialty:      "GitHub Copilot 编码与 PR 协作代理",
 		DefaultCommand: "copilot",
-		DefaultArgs:   []string{"--acp"},
-		DefaultEffort: "medium",
-		Hint:          "GitHub Copilot CLI（ACP 模式）",
-		SeedOnBoot:    false,
+		DefaultArgs:    []string{"--acp"},
+		DefaultEffort:  "medium",
+		Hint:           "GitHub Copilot CLI（ACP 模式）",
+		SeedOnBoot:     false,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "copilot" || cmdBase == "copilot"
 		},
@@ -469,15 +460,15 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 	},
 	{
-		ID:            "commandcode",
-		Name:          "Command Code",
-		Icon:          "acp",
-		Specialty:     "Command Code 编码代理",
+		ID:             "commandcode",
+		Name:           "Command Code",
+		Icon:           "acp",
+		Specialty:      "Command Code 编码代理",
 		DefaultCommand: "cmdc",
-		DefaultArgs:   []string{"acp"},
-		DefaultEffort: "medium",
-		Hint:          "Command Code CLI（ACP 模式）",
-		SeedOnBoot:    false,
+		DefaultArgs:    []string{"acp"},
+		DefaultEffort:  "medium",
+		Hint:           "Command Code CLI（ACP 模式）",
+		SeedOnBoot:     false,
 		Match: func(backend, cmdBase, _ string, _ []string) bool {
 			return backend == "commandcode" || cmdBase == "cmdc"
 		},
@@ -499,15 +490,15 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 	},
 	{
-		ID:            "custom-acp",
-		Name:          "自定义 ACP",
-		Icon:          "acp",
-		Specialty:     "任意兼容 ACP v1 协议的本地命令行代理",
+		ID:             "custom-acp",
+		Name:           "自定义 ACP",
+		Icon:           "acp",
+		Specialty:      "任意兼容 ACP v1 协议的本地命令行代理",
 		DefaultCommand: "",
-		DefaultArgs:   []string{"acp"},
-		DefaultEffort: "medium",
-		Hint:          "填写任意实现 ACP JSON-RPC stdio 协议的可执行程序与启动参数",
-		SeedOnBoot:    false,
+		DefaultArgs:    []string{"acp"},
+		DefaultEffort:  "medium",
+		Hint:           "填写任意实现 ACP JSON-RPC stdio 协议的可执行程序与启动参数",
+		SeedOnBoot:     false,
 	},
 }
 

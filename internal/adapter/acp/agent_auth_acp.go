@@ -66,9 +66,15 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 		delete(env, "XDG_CACHE_HOME")
 		delete(env, "XDG_DATA_HOME")
 	}
+	policy := s.adapter.NonAdminAuthPolicy()
+	if _, err := s.adapter.syncSharedAuth(ctx, tc, ag, policy); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	sharedEnv(tc, ag, policy, env)
 	cmdEnv := identity.SubprocessEnv(env)
 	if s.adapter.sandbox != nil {
-		mounts := buildAgentSandboxMounts(tc, ag, env, s.adapter.NonAdminAuthPolicy())
+		mounts := buildAgentSandboxMounts(tc, ag, policy)
 		var specBin string
 		if tty {
 			spec, err := s.adapter.sandbox.WrapInteractivePTYWithMounts(&identity, dir, bin, args, env, mounts)
