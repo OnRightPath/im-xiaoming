@@ -19,6 +19,7 @@ html[data-visual-style='still'] {
   --glass-composer-bg: var(--bg-surface);
   --glass-composer-shadow: var(--still-shadow);
   --glass-queue-bg: var(--still-panel);
+  --glass-queue-shadow: var(--still-shadow);
   --glass-seg-track-shadow: 0 2px 5px rgb(10 24 46 / 9%);
   --glass-pill-shadow: var(--still-edge);
   --glass-assistant-shadow: var(--still-edge);

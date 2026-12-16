@@ -94,6 +94,14 @@ describe('Kyant Liquid Glass SDF optical math & engine', () => {
     topIsland.className = 'top-glass-island top-context-island'
     expect(resolvePresetForElement(topIsland)).toBe('topbar')
 
+    const queueStrip = document.createElement('div')
+    queueStrip.className = 'queue-strip'
+    expect(resolvePresetForElement(queueStrip)).toBe('pill')
+
+    const queuePanel = document.createElement('div')
+    queuePanel.className = 'queue-panel'
+    expect(resolvePresetForElement(queuePanel)).toBe('pill')
+
     // Small circular orbs & scrolling timeline bubbles stay off SVG displacement for 120Hz budget
     const topOrb = document.createElement('button')
     topOrb.className = 'bar-pill-icon top-glass-orb'
@@ -248,6 +256,37 @@ describe('Kyant Liquid Glass SDF optical math & engine', () => {
       expect(optInPopover.style.getPropertyValue('--kyant-lens-filter')).toContain('blur(15px)')
       expect(workspaceMenu.getAttribute('data-kyant-filter')).toBeNull()
 
+      // Queue strip & expanded queue panel receive live single-pass meniscus refraction
+      // and stretch their filter viewport cleanly while resizing without immediate rebakes.
+      const queueStrip = document.createElement('div')
+      queueStrip.className = 'queue-strip'
+      queueStrip.style.borderTopLeftRadius = '999px'
+      Object.defineProperty(queueStrip, 'offsetWidth', { value: 640, configurable: true })
+      Object.defineProperty(queueStrip, 'offsetHeight', { value: 42, configurable: true })
+      document.body.appendChild(queueStrip)
+
+      const queuePanel = document.createElement('div')
+      queuePanel.className = 'queue-panel'
+      queuePanel.style.borderTopLeftRadius = '20px'
+      Object.defineProperty(queuePanel, 'offsetWidth', { value: 640, configurable: true })
+      Object.defineProperty(queuePanel, 'offsetHeight', { value: 120, configurable: true })
+      document.body.appendChild(queuePanel)
+
+      await Promise.resolve()
+      expect(queueStrip.getAttribute('data-kyant-filter')).toMatch(/^kyant-f-\d+$/)
+      expect(queuePanel.getAttribute('data-kyant-filter')).toMatch(/^kyant-f-\d+$/)
+      const panelFilter = document.getElementById(queuePanel.dataset.kyantFilter!)!
+      const bakedBeforeResize = captured.length
+      reportSize([{
+        target: queuePanel, borderBoxSize: [{ inlineSize: 640, blockSize: 184 }],
+      } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+      expect(panelFilter.querySelectorAll('feImage')).toHaveLength(1)
+      for (const el of [panelFilter, ...panelFilter.querySelectorAll('feImage')]) {
+        expect(el.getAttribute('width')).toBe('640')
+        expect(el.getAttribute('height')).toBe('184')
+      }
+      expect(captured).toHaveLength(bakedBeforeResize)
+
       // An unmeasured child has no data-kyant-filter yet. Removing its
       // parent must still release it and allow observation after remount.
       const parent = document.createElement('div')
@@ -303,5 +342,28 @@ describe('Kyant Liquid Glass SDF optical math & engine', () => {
       window.cancelAnimationFrame = origCaf
       globalThis.ResizeObserver = origObserver
     }
+  })
+
+  it('wires ComposerQueueDock into the full Kyant liquid glass rim, bevel, and still-mode contract', async () => {
+    const fsMod: any = await import(/* @vite-ignore */ `${'node:'}fs`)
+    const urlMod: any = await import(/* @vite-ignore */ `${'node:'}url`)
+    const pathMod: any = await import(/* @vite-ignore */ `${'node:'}path`)
+    const srcDir = pathMod.resolve(pathMod.dirname(urlMod.fileURLToPath(import.meta.url)), '..')
+    const read = (rel: string) => fsMod.readFileSync(pathMod.join(srcDir, rel), 'utf8') as string
+
+    const baseCss = read('styles/base.css')
+    const tokensCss = read('styles/tokens.css')
+    const stillCss = read('styles/still.css')
+    const queueVue = read('thread/ComposerQueueDock.vue')
+
+    expect(baseCss).toContain('.queue-strip::before')
+    expect(baseCss).toContain('.queue-panel::before')
+    expect(stillCss).toContain('--glass-queue-shadow:')
+    expect((tokensCss.match(/--glass-queue-shadow:\s*\n\s*var\(--kyant-inner-shadow-pill\)/g) || []).length).toBe(2)
+
+    // Entrance keyframes must keep opacity at 1 so Chromium SVG & WebKit backdrop-filter stay active on frame 0
+    const enterKeyframes = queueVue.match(/@keyframes queueStripEnter\s*\{[\s\S]*?\n\}/)?.[0] || ''
+    expect(enterKeyframes).not.toBe('')
+    expect(enterKeyframes).not.toContain('opacity:')
   })
 })

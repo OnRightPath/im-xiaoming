@@ -310,12 +310,15 @@
     0 3px 10px rgba(15, 23, 42, 0.08),
     0 12px 26px -4px rgba(15, 23, 42, 0.15);
 
-  /* Ultra-translucent Rimless Thin-Glass Queue Strip */
+  /* Kyant Crystal Liquid Glass Queue Capsule & Panel */
   --glass-queue-bg:
-    linear-gradient(180deg, color-mix(in srgb, var(--glass-tint) 14%, transparent) 0%, color-mix(in srgb, var(--glass-tint) 20%, transparent) 100%);
-  --glass-queue-blur: blur(2.5px) saturate(175%);
+    radial-gradient(ellipse 90% 54% at 22% 0%, rgba(255, 255, 255, 0.38) 0%, transparent 62%),
+    linear-gradient(162deg, color-mix(in srgb, var(--glass-tint) 30%, transparent) 0%, color-mix(in srgb, var(--glass-tint) 16%, transparent) 54%, color-mix(in srgb, var(--glass-tint) 26%, transparent) 100%);
+  --glass-queue-blur: blur(2.5px) saturate(185%) contrast(1.04);
   --glass-queue-shadow:
-    0 2px 10px -3px rgba(15, 23, 42, 0.06);
+    var(--kyant-inner-shadow-pill),
+    0 10px 26px -6px rgba(15, 23, 42, 0.13),
+    0 2px 7px rgba(15, 23, 42, 0.055);
 
   /* Suspended Crystal Search & Settings Islands (Kyant crystal-clear liquid slabs) */
   --glass-search-backdrop: rgba(196, 212, 234, 0.12);
@@ -825,13 +828,15 @@
     0 3px 10px rgba(0, 0, 0, 0.40),
     0 12px 26px -4px rgba(0, 0, 0, 0.54);
 
-  /* Ultra-translucent Rimless Thin-Glass Queue Strip (Dark) */
+  /* Kyant Smoked Obsidian Liquid Glass Queue Capsule & Panel (Dark) */
   --glass-queue-bg:
-    linear-gradient(180deg, color-mix(in srgb, var(--glass-tint) 24%, transparent) 0%, color-mix(in srgb, var(--glass-tint) 34%, transparent) 100%);
-  --glass-queue-blur: blur(2.5px) saturate(175%);
+    radial-gradient(ellipse 90% 54% at 22% 0%, rgba(168, 206, 255, 0.11) 0%, transparent 62%),
+    linear-gradient(162deg, color-mix(in srgb, var(--glass-tint) 36%, transparent) 0%, color-mix(in srgb, var(--glass-tint) 24%, transparent) 54%, color-mix(in srgb, var(--glass-tint) 38%, transparent) 100%);
+  --glass-queue-blur: blur(3px) saturate(185%) contrast(1.05);
   --glass-queue-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 2px 12px -3px rgba(0, 0, 0, 0.32);
+    var(--kyant-inner-shadow-pill),
+    0 10px 28px -6px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.28);
 
   /* Suspended Crystal Search & Settings Islands (Dark) */
   --glass-search-backdrop: rgba(5, 7, 12, 0.34);

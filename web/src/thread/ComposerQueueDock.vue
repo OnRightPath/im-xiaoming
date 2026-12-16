@@ -30,7 +30,7 @@ const lastItem = computed(() =>
     class="queue-dock"
     :class="{ expanded, 'catch-pulse': catchPulse }"
   >
-    <!-- Expanded Thin-Glass Queue List (shows all queued items in execution order) -->
+    <!-- Expanded Liquid Glass Queue List (shows all queued items in execution order) -->
     <div v-if="expanded" class="queue-panel">
       <div class="queue-panel-head">
         <span class="queue-dot" />
@@ -95,7 +95,7 @@ const lastItem = computed(() =>
       </div>
     </div>
 
-    <!-- Collapsed Thin-Glass Queue Strip (defaults to showing the LAST queued item) -->
+    <!-- Collapsed Liquid Glass Queue Capsule (defaults to showing the LAST queued item) -->
     <div v-else class="queue-strip">
       <button
         type="button"
@@ -152,16 +152,15 @@ const lastItem = computed(() =>
 .queue-dock {
   margin-bottom: 8px;
   transform-origin: center bottom;
-  animation: queueStripEnter 280ms var(--ease-recoil);
+  animation: queueStripEnter 260ms var(--ease-recoil);
 }
+/* Keep opacity at 1 throughout entrance so Chromium SVG & WebKit backdrop-filter stay pixel-locked */
 @keyframes queueStripEnter {
   0% {
-    opacity: 0;
-    transform: translateY(10px) scale(0.95);
+    transform: translate3d(0, 8px, 0) scale(0.985);
   }
   100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 .queue-dock.catch-pulse {
@@ -175,10 +174,12 @@ const lastItem = computed(() =>
 
 .queue-strip,
 .queue-panel {
-  border-radius: 13px;
+  position: relative;
   background: var(--glass-queue-bg);
   background-clip: padding-box;
-  border: none;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--glass-composer-rim-top) var(--glass-composer-rim-side) var(--glass-composer-rim-bottom);
   box-shadow: var(--glass-queue-shadow);
   backdrop-filter: var(--glass-queue-blur);
   -webkit-backdrop-filter: var(--glass-queue-blur);
@@ -186,10 +187,11 @@ const lastItem = computed(() =>
 }
 
 .queue-strip {
+  border-radius: var(--radius-pill);
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 7px 5px 12px;
+  padding: 5px 6px 5px 14px;
 }
 .queue-summary-btn {
   flex: 1;
@@ -210,16 +212,18 @@ const lastItem = computed(() =>
 }
 
 .queue-panel {
-  padding: 6px 8px 7px;
+  border-radius: 20px;
+  padding: 8px 10px 9px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
+  box-shadow: var(--glass-composer-shadow);
 }
 .queue-panel-head {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 2px 3px 5px;
+  padding: 0 2px 3px 6px;
 }
 .queue-sub {
   font-size: var(--ui-font-meta);
@@ -233,7 +237,7 @@ const lastItem = computed(() =>
 .queue-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   max-height: 186px;
   overflow-y: auto;
 }
@@ -241,27 +245,33 @@ const lastItem = computed(() =>
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 4px 4px 7px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--glass-tint) 16%, transparent);
-  transition: background 120ms var(--ease-out);
+  padding: 5px 5px 5px 9px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--glass-tint) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--glass-border) 55%, transparent);
+  box-shadow: var(--glass-highlight-subtle);
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out);
 }
 .queue-item:hover {
-  background: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+  background: color-mix(in srgb, var(--glass-tint) 32%, transparent);
+  border-color: var(--glass-border);
 }
 .queue-idx {
   font-size: var(--ui-font-meta);
   font-weight: 600;
   color: var(--vibrancy-text-secondary, var(--ink-secondary));
-  padding: 2px 6px;
-  border-radius: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--ink-muted) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--glass-border) 60%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-light-diffuse);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .queue-idx.next {
   color: var(--accent-color);
   background: color-mix(in srgb, var(--accent-color) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 28%, transparent);
 }
 .queue-item-text {
   flex: 1;
@@ -286,13 +296,15 @@ const lastItem = computed(() =>
 .queue-act-btn {
   width: calc(30px * var(--ui-scale));
   height: calc(30px * var(--ui-scale));
-  border-radius: 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--vibrancy-text-secondary, var(--ink-secondary));
   transition:
     background 120ms var(--ease-out),
+    border-color 120ms var(--ease-out),
     color 120ms var(--ease-out),
     box-shadow 170ms var(--ease-liquid),
     filter 150ms var(--ease-out);
@@ -300,12 +312,14 @@ const lastItem = computed(() =>
 .queue-act-btn:active {
   filter: brightness(1.07);
   color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--glass-rim-border-top));
   box-shadow: var(--glass-refract-rim), var(--glass-refract-glow);
   transition-duration: 80ms;
 }
 .queue-act-btn.zap-spark {
   color: var(--accent-color);
   background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 36%, transparent);
   animation: zapSpark 280ms var(--ease-liquid);
 }
 @keyframes zapSpark {
@@ -313,15 +327,19 @@ const lastItem = computed(() =>
   100% { filter: brightness(1); box-shadow: none; }
 }
 .queue-act-btn:hover {
-  background: color-mix(in srgb, var(--glass-tint) 42%, transparent);
+  background: var(--glass-pill-bg);
+  border-color: color-mix(in srgb, var(--glass-border) 75%, transparent);
+  box-shadow: var(--glass-highlight-subtle);
   color: var(--vibrancy-text-primary, var(--ink-primary));
 }
 .queue-act-btn.accent:hover {
-  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 32%, transparent);
   color: var(--accent-color);
 }
 .queue-act-btn.danger:hover {
   background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
   color: var(--danger);
 }
 
@@ -359,5 +377,18 @@ const lastItem = computed(() =>
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--vibrancy-text-secondary, var(--ink-secondary));
+}
+
+@media (max-width: 768px) {
+  .queue-panel {
+    border-radius: 22px;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .queue-strip,
+  .queue-panel {
+    background: color-mix(in srgb, var(--bg-elevated) 92%, var(--glass-tint));
+  }
 }
 </style>

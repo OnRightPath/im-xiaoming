@@ -560,6 +560,8 @@ html[data-kyant-refract='svg'] .login-page.is-exiting .login-card[data-kyant-fil
 
 /* Position context ONLY for elements that are not already fixed/absolute */
 .composer-card,
+.queue-strip,
+.queue-panel,
 .login-card,
 .modal-card,
 .glass-pill-btn,
@@ -583,6 +585,8 @@ html[data-kyant-refract='svg'] .login-page.is-exiting .login-card[data-kyant-fil
 
 /* Kyant DefaultHighlightShaderString (45° twin opposing diagonal prismatic specular rim) */
 .composer-card::before,
+.queue-strip::before,
+.queue-panel::before,
 .login-card::before,
 .popover-menu::before,
 .modal-card::before,

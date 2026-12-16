@@ -120,7 +120,7 @@ const PRESET_SELECTORS: Array<{ preset: KyantGlassPreset; selector: string }> = 
   },
   {
     preset: 'pill',
-    selector: '.anchor-pop, .scratch-toast',
+    selector: '.anchor-pop, .scratch-toast, .queue-strip, .queue-panel',
   },
   {
     preset: 'thumb',
@@ -759,12 +759,19 @@ function evictUnusedFiltersIfNeeded() {
   }
 }
 
+function adaptiveFilterPrefix(el: HTMLElement): string {
+  if (el.classList.contains('composer-card')) return 'composer:'
+  if (el.classList.contains('queue-panel')) return 'queue-panel:'
+  if (el.classList.contains('queue-strip')) return 'queue-strip:'
+  return ''
+}
+
 function acquireFilter(
   preset: KyantGlassPreset,
   w: number,
   h: number,
   radius: number,
-  composer: boolean,
+  adaptivePrefix: string,
 ): string | null {
   const defs = ensureSvgDefs()
   if (!defs) return null
@@ -772,8 +779,8 @@ function acquireFilter(
   const qW = quantize(w, w > 200 ? 16 : w > 64 ? 8 : 4)
   const qH = quantize(h, h > 120 ? 8 : 4)
   const qR = Math.min(Math.round(radius / 2) * 2, Math.floor(Math.min(qW, qH) / 2))
-  // The composer adapts its SVG viewport while expanding. Other islands keep fixed maps.
-  const key = `${composer ? 'composer:' : ''}${preset}:${qW}x${qH}:r${qR}`
+  // Composer and queue surfaces adapt their SVG viewport while resizing. Other islands keep fixed maps.
+  const key = `${adaptivePrefix}${preset}:${qW}x${qH}:r${qR}`
 
   const cached = filterCache.get(key)
   if (cached) {
@@ -794,7 +801,7 @@ function acquireFilter(
 
 // Stretch the existing displacement maps during the motion. Recompute the exact
 // lens profile only after the resize settles, keeping the filter edge on the rim.
-function fitComposerFilter(id: string, w: number, h: number) {
+function fitAdaptiveFilter(id: string, w: number, h: number) {
   const filter = filterById.get(id)?.el
   if (!filter) return
   for (const node of [filter, ...filter.querySelectorAll('feImage')]) {
@@ -877,10 +884,10 @@ function flushDirtyElements() {
   for (let i = 0; i < plans.length; i++) {
     const { el, preset, w, h, radius } = plans[i]
     const prevId = trackedElements.get(el)
-    const composer = el.classList.contains('composer-card')
-    const nextId = acquireFilter(preset, w, h, radius, composer)
+    const adaptivePrefix = adaptiveFilterPrefix(el)
+    const nextId = acquireFilter(preset, w, h, radius, adaptivePrefix)
     if (!nextId) continue
-    if (composer) fitComposerFilter(nextId, w, h)
+    if (adaptivePrefix) fitAdaptiveFilter(nextId, w, h)
 
     if (prevId && prevId !== nextId) {
       releaseFilterById(prevId)
@@ -1007,7 +1014,7 @@ export function installKyantGlassEngine(): void {
           const h = Math.round(box.blockSize)
           observedSizes.set(entry.target, { w, h })
           const id = trackedElements.get(entry.target)
-          if (id && entry.target.classList.contains('composer-card')) fitComposerFilter(id, w, h)
+          if (id && adaptiveFilterPrefix(entry.target)) fitAdaptiveFilter(id, w, h)
         } else {
           observedSizes.delete(entry.target)
         }
