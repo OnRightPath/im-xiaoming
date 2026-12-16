@@ -627,7 +627,7 @@ watch(activeQuickLensIdx, (next, prev) => {
         </button>
         <button type="button" class="popover-item ws-rebind-foot" @click="openCreateWorkspace">
           <FolderPlus :size="12.5" />
-          <span>{{ tr("新建目录…") }}</span>
+          <span>{{ tr("新建项目…") }}</span>
         </button>
       </div>
 
