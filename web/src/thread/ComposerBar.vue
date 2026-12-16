@@ -37,7 +37,7 @@ const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const shellEl = ref<HTMLElement | null>(null)
 const composerWrapEl = ref<HTMLElement | null>(null)
 const modelTriggerEl = ref<HTMLElement | null>(null)
-const modelMenuLeft = ref(0)
+const modelMenuStyle = ref<Record<string, string>>({})
 const usageTrigger = ref<HTMLButtonElement | null>(null)
 const mobilePlusTrigger = ref<HTMLButtonElement | null>(null)
 
@@ -66,6 +66,7 @@ const {
   uploadInputEl,
   triggerUploadPicker,
   cancelUpload,
+  handleUploadFiles,
   onUploadInputChange,
   onPaste,
   removeUploadedFile,
@@ -76,6 +77,27 @@ const {
     openMenu.value = null
   },
 })
+
+const draggingFiles = ref(false)
+
+function onFileDrag(e: DragEvent) {
+  const transfer = e.dataTransfer
+  if (!transfer || !(transfer.types.includes('Files') || transfer.files.length)) return
+  e.preventDefault()
+  const accept = !writingDraft.value && !uploading.value && !!studio.activeWorkspace
+  if (e.type === 'drop') {
+    draggingFiles.value = false
+    if (accept) void handleUploadFiles(transfer.files)
+    return
+  }
+  transfer.dropEffect = accept ? 'copy' : 'none'
+  draggingFiles.value = accept
+}
+
+function onFileDragLeave(e: DragEvent) {
+  if (e.relatedTarget instanceof Node && cardEl.value?.contains(e.relatedTarget)) return
+  draggingFiles.value = false
+}
 
 function triggerComposerImpulse(mode: 'sent' | 'queued') {
   vibrateTap(mode === 'sent' ? 12 : 8)
@@ -445,26 +467,33 @@ watch(() => scratch.dialogueInsert, (text) => {
   void switchEditor(false, text)
 })
 
-function syncModelMenuLeft() {
+// Track the anchor only while open. The dialogue can resize independently of the window.
+watch(openMenu, (menu, _, onCleanup) => {
   const wrap = composerWrapEl.value
-  const trig = modelTriggerEl.value
-  if (!wrap || !trig) {
-    modelMenuLeft.value = 0
-    return
+  const trigger = modelTriggerEl.value
+  if (menu !== 'model' || !wrap || !trigger) return
+
+  const sync = () => {
+    const rect = wrap.getBoundingClientRect()
+    modelMenuStyle.value = {
+      '--model-anchor': `${trigger.getBoundingClientRect().left - rect.left}px`,
+      // Leave the menu gap (8px) and a 16px viewport inset above the composer.
+      '--model-space': `${Math.max(0, rect.top - 24)}px`,
+    }
   }
-  const wrapRect = wrap.getBoundingClientRect()
-  const trigRect = trig.getBoundingClientRect()
-  const menuW = 284
-  const rawLeft = trigRect.left - wrapRect.left
-  modelMenuLeft.value = Math.max(0, Math.min(rawLeft, Math.max(0, wrapRect.width - menuW)))
-}
+  sync()
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync)
+  observer?.observe(wrap)
+  observer?.observe(trigger)
+  window.addEventListener('resize', sync)
+  onCleanup(() => {
+    observer?.disconnect()
+    window.removeEventListener('resize', sync)
+  })
+})
 
 function toggleMenu(menu: Exclude<ComposerOpenMenu, null>) {
-  const next = openMenu.value === menu ? null : menu
-  openMenu.value = next
-  if (next === 'model') {
-    syncModelMenuLeft()
-  }
+  openMenu.value = openMenu.value === menu ? null : menu
 }
 
 function activeEditorEl(): HTMLTextAreaElement | null {
@@ -1080,7 +1109,7 @@ function refreshModelOptions() {
           :current-auto-approve="currentAutoApprove"
           :probing-agent="studio.probingAgent"
           :refresh-pulse="refreshPulse"
-          :model-menu-left="modelMenuLeft"
+          :model-menu-style="modelMenuStyle"
           :uploading="uploading"
           @select-agent="selectAgent"
           @select-model="selectModel"
@@ -1101,11 +1130,16 @@ function refreshModelOptions() {
           ref="cardEl"
           class="composer-card"
           :class="{
-            'can-compact': canCompact,
+            'can-compact': canCompact && !draggingFiles,
+            'dragging-files': draggingFiles,
             'writing-draft': writingDraft,
             'impulse-sent': composerImpulse === 'sent',
             'impulse-queued': composerImpulse === 'queued',
           }"
+          @dragenter="onFileDrag"
+          @dragover="onFileDrag"
+          @dragleave="onFileDragLeave"
+          @drop="onFileDrag"
           @pointerdown="keepComposerFocus"
           @mousedown="keepComposerFocus"
         >
@@ -1400,6 +1434,10 @@ function refreshModelOptions() {
     border-color 180ms var(--ease-out),
     box-shadow 220ms var(--ease-tactile),
     transform 220ms var(--ease-tactile);
+}
+.composer-card.dragging-files {
+  outline: 2px dashed var(--accent-color);
+  outline-offset: -3px;
 }
 .composer-card:focus-within {
   transform: translateY(-1px);

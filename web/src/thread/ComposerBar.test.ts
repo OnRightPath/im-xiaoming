@@ -1,7 +1,7 @@
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
-import { dispatchCommand } from '@/kernel/protocol'
+import { apiPostForm, dispatchCommand } from '@/kernel/protocol'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
 import ComposerBar from './ComposerBar.vue'
@@ -9,7 +9,43 @@ import ComposerBar from './ComposerBar.vue'
 vi.mock('@/kernel/protocol', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/kernel/protocol')>(),
   dispatchCommand: vi.fn(),
+  apiPostForm: vi.fn(),
 }))
+
+it('expands the compact composer for file drags and attaches dropped files', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const studio = useStudioStore()
+  studio.isMobile = false
+  studio.projected.workspaces = [{ id: 'ws', name: 'ws', path: '/', createdAt: '' }]
+  const wrapper = shallowMount(ComposerBar, { global: { plugins: [pinia] } })
+  try {
+    const card = wrapper.get('.composer-card')
+    const input = wrapper.get('textarea')
+    await input.trigger('dragover', { dataTransfer: { types: ['text/plain'], files: [] } })
+    expect(card.classes()).toContain('can-compact')
+    const dataTransfer = { types: ['Files'], files: [] as File[], dropEffect: 'none' }
+    await input.trigger('dragover', { dataTransfer })
+    expect(dataTransfer.dropEffect).toBe('copy')
+    expect(card.classes()).not.toContain('can-compact')
+    await card.trigger('dragleave')
+    expect(card.classes()).toContain('can-compact')
+    await card.trigger('dragenter', { dataTransfer })
+    dataTransfer.files = [new File(['a'], 'a.txt'), new File(['b'], 'b.txt')]
+    vi.mocked(apiPostForm).mockResolvedValueOnce({
+      uploaded: dataTransfer.files.map(({ name, size }) => ({ name, size, path: 'uploads/' + name })),
+    })
+    await input.trigger('drop', { dataTransfer })
+    await flushPromises()
+    expect(vi.mocked(apiPostForm).mock.calls[0][1].getAll('files')).toHaveLength(2)
+    expect(wrapper.findAll('.attach-chip')).toHaveLength(2)
+    expect(card.classes()).not.toContain('dragging-files')
+    expect(card.classes()).not.toContain('can-compact')
+  } finally {
+    wrapper.unmount()
+    studio.shutdown()
+  }
+})
 
 it('keeps the first draft if creating the thread fails', async () => {
   const pinia = createPinia()

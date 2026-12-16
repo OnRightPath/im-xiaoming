@@ -12,6 +12,7 @@ export interface EffortChoice {
 const props = defineProps<{
   choices: EffortChoice[]
   modelValue: string
+  compact?: boolean
   defaultValue?: string
 }>()
 
@@ -59,6 +60,36 @@ function stopRatio(idx: number): number {
 function stopPct(idx: number): number {
   return stopRatio(idx) * 100
 }
+
+const ticksEl = ref<HTMLElement | null>(null)
+const inlineWidth = ref(0)
+const narrow = computed(() => props.compact || stageW.value < 300)
+const gridColumns = computed(() => {
+  const n = props.choices.length
+  if (n <= (narrow.value ? 3 : 5) && inlineWidth.value <= stageW.value) return 0
+  if (!narrow.value && (n === 4 || n === 8)) return 4
+  return Math.min(n, 3)
+})
+
+// Measure the actual font and default star independently of the current grid layout.
+// End labels extend inward from the rail ends, interior labels straddle each stop.
+function measureLabels() {
+  const ticks = ticksEl.value
+  const n = props.choices.length
+  if (!ticks || !n || n > 5) return
+  ticks.classList.add('measuring')
+  const widths = Array.from(ticks.querySelectorAll('button'), el => el.offsetWidth)
+  ticks.classList.remove('measuring')
+  let gap = 0
+  for (let i = 1; i < n; i++) {
+    const left = widths[i - 1]! * (i === 1 ? 1 : 0.5)
+    const right = widths[i]! * (i === n - 1 ? 1 : 0.5)
+    gap = Math.max(gap, left + right + 8)
+  }
+  inlineWidth.value = 2 * padX + (n === 1 ? widths[0]! : gap * (n - 1))
+}
+
+watch([() => props.choices, () => props.defaultValue], measureLabels, { flush: 'post' })
 
 function arcX(t: number): number {
   const usable = Math.max(20, stageW.value - padX * 2)
@@ -392,19 +423,25 @@ onMounted(() => {
   if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
     themeObserver = new MutationObserver(() => {
       isDarkTheme.value = detectDarkTheme()
+      measureLabels()
     })
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme', 'data-theme-base'],
+      attributeFilter: ['data-theme', 'data-theme-base', 'data-ui-scale'],
     })
   }
 
   if (stageEl.value) {
-    stageW.value = Math.max(180, stageEl.value.clientWidth || 256)
+    stageW.value = stageEl.value.clientWidth || 256
+    measureLabels()
+    document.fonts?.addEventListener('loadingdone', measureLabels)
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
         const w = entries[0]?.contentRect?.width
-        if (w && w > 80) stageW.value = w
+        if (w && w !== stageW.value) {
+          stageW.value = w
+          measureLabels()
+        }
       })
       ro.observe(stageEl.value)
     }
@@ -417,6 +454,7 @@ onBeforeUnmount(() => {
   stopTransition()
   motionMedia?.removeEventListener?.('change', onReducedMotionChange)
   motionMedia = null
+  document.fonts?.removeEventListener('loadingdone', measureLabels)
   themeObserver?.disconnect()
   themeObserver = null
   ro?.disconnect()
@@ -556,8 +594,14 @@ onBeforeUnmount(() => {
       </svg>
     </div>
 
-    <!-- Crisp Stop Labels Under Detents -->
-    <div class="solar-ticks" :style="{ margin: `0 ${padX}px` }">
+    <div
+      ref="ticksEl"
+      class="solar-ticks"
+      :class="{ grid: gridColumns > 0 }"
+      :style="gridColumns
+        ? { gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }
+        : { marginInline: `${padX}px` }"
+    >
       <button
         v-for="(c, idx) in choices"
         :key="c.value"
@@ -566,10 +610,11 @@ onBeforeUnmount(() => {
         :class="{
           active: idx === visualIndex,
           'is-default': Boolean(defaultValue) && c.value === defaultValue,
-          first: idx === 0,
-          last: idx === choices.length - 1,
+          first: idx === 0 && choices.length > 1,
+          last: idx === choices.length - 1 && choices.length > 1,
         }"
-        :style="{ left: `${stopPct(idx)}%` }"
+        :aria-pressed="idx === visualIndex"
+        :style="gridColumns ? undefined : { left: `${stopPct(idx)}%` }"
         :title="c.title"
         @pointerdown.stop
         @click.stop="selectByIndex(idx)"
@@ -595,6 +640,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .solar-slider {
+  padding-top: 4px;
   outline: none;
   user-select: none;
   -webkit-user-select: none;
@@ -677,6 +723,7 @@ onBeforeUnmount(() => {
 }
 
 .solar-tick {
+  width: max-content;
   position: absolute;
   top: 1px;
   transform: translateX(-50%);
@@ -708,6 +755,43 @@ onBeforeUnmount(() => {
 .solar-tick.active {
   color: var(--vibrancy-text-primary, var(--ink-primary));
   font-weight: 650;
+}
+
+.solar-ticks.grid {
+  display: grid;
+  gap: 5px;
+  height: auto;
+  margin-top: 6px;
+}
+.solar-ticks.grid .solar-tick {
+  position: static;
+  transform: none;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--ui-control-h-sm, 32px);
+  padding: 5px 6px;
+  justify-content: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+  background: var(--glass-seg-item-hover);
+}
+.solar-ticks.grid .solar-tick.active {
+  background: var(--accent-soft);
+  color: var(--accent-color);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-color) 26%, transparent);
+}
+.solar-ticks.measuring .solar-tick {
+  position: absolute;
+  width: max-content;
+  white-space: nowrap;
+  padding-inline: 4px;
+  font-weight: 650;
+}
+@media (hover: none) {
+  .solar-ticks.grid .solar-tick {
+    min-height: 40px;
+  }
 }
 
 @media (max-width: 680px) {

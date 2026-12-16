@@ -133,6 +133,85 @@ describe('Kyant Liquid Glass SDF optical math & engine', () => {
     expect(document.documentElement.getAttribute('data-kyant-refract')).toBe('css')
   })
 
+  it('keeps CSS glass fallbacks and attaches the composer when a queue lens fails', () => {
+    const origUa = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    const origCss = (globalThis as Record<string, unknown>).CSS
+    const origGetCtx = HTMLCanvasElement.prototype.getContext
+    const origToDataUrl = HTMLCanvasElement.prototype.toDataURL
+    const origRaf = window.requestAnimationFrame
+    const origCaf = window.cancelAnimationFrame
+    const origObserver = globalThis.ResizeObserver
+    let rafQueue: FrameRequestCallback[] = []
+    let failNextMap = true
+
+    try {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36',
+        configurable: true,
+      })
+      ;(globalThis as Record<string, unknown>).CSS = { supports: () => true }
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string) {
+        if (kind !== '2d') return null
+        return {
+          createImageData: (w: number, h: number) => {
+            if (failNextMap) {
+              failNextMap = false
+              throw new Error('map allocation failed')
+            }
+            return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }
+          },
+          putImageData: () => {},
+        } as unknown as CanvasRenderingContext2D
+      } as typeof HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,TEST'
+      window.requestAnimationFrame = (cb) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      }
+      window.cancelAnimationFrame = () => {}
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+
+      const queue = document.createElement('div')
+      queue.className = 'queue-strip'
+      queue.style.borderTopLeftRadius = '22px'
+      Object.defineProperty(queue, 'offsetWidth', { value: 640, configurable: true })
+      Object.defineProperty(queue, 'offsetHeight', { value: 44, configurable: true })
+      document.body.appendChild(queue)
+
+      const composer = document.createElement('div')
+      composer.className = 'composer-card'
+      composer.style.borderTopLeftRadius = '20px'
+      Object.defineProperty(composer, 'offsetWidth', { value: 640, configurable: true })
+      Object.defineProperty(composer, 'offsetHeight', { value: 96, configurable: true })
+      document.body.appendChild(composer)
+
+      installKyantGlassEngine()
+      while (rafQueue.length) {
+        const callbacks = rafQueue
+        rafQueue = []
+        callbacks.forEach((callback) => callback(0))
+      }
+
+      expect(queue.getAttribute('data-kyant-filter')).toBeNull()
+      expect(queue.style.getPropertyValue('--kyant-lens-filter')).toBe('')
+      expect(composer.getAttribute('data-kyant-filter')).toMatch(/^kyant-f-\d+$/)
+      expect(composer.style.getPropertyValue('--kyant-lens-filter')).toContain('url(#kyant-f-')
+    } finally {
+      teardownKyantGlassEngine()
+      if (origUa) Object.defineProperty(navigator, 'userAgent', origUa)
+      ;(globalThis as Record<string, unknown>).CSS = origCss
+      HTMLCanvasElement.prototype.getContext = origGetCtx
+      HTMLCanvasElement.prototype.toDataURL = origToDataUrl
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCaf
+      globalThis.ResizeObserver = origObserver
+    }
+  })
+
   it('bakes pixel-exact 4-way symmetric 3-channel SDF maps in Blink mode and skips unpressed switch thumbs', async () => {
     const origUa = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     const origVendor = Object.getOwnPropertyDescriptor(navigator, 'vendor')

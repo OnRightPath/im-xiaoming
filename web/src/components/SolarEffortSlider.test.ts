@@ -70,6 +70,56 @@ describe('SolarEffortSlider (Day Sunrise Arc / Night Moonrise Arc)', () => {
     wrapper.unmount()
   })
 
+  it('keeps all levels selectable as the rail switches between inline and three columns', async () => {
+    mockReducedMotion(true)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(318)
+    const wrapper = mount(SolarEffortSlider, { props: { choices: CHOICES, modelValue: 'high' } })
+    await nextTick()
+    const ticks = wrapper.get('.solar-ticks')
+    expect(ticks.classes()).not.toContain('grid')
+    await wrapper.setProps({ compact: true })
+    expect(ticks.attributes('style')).toContain('repeat(3,')
+    const choices = [...CHOICES, { value: 'extra', label: 'Extra', title: '' }, { value: 'max', label: 'Max', title: '' }]
+    await wrapper.setProps({ compact: false, choices })
+    expect(ticks.attributes('style')).toContain('repeat(3,')
+    const buttons = wrapper.findAll('.solar-tick')
+    expect(buttons.map(button => button.text())).toEqual(choices.map(choice => choice.label))
+    expect(buttons[2]!.attributes('aria-pressed')).toBe('true')
+    await buttons[5]!.trigger('click')
+    expect(wrapper.emitted('select')?.[0]).toEqual(['max', { autoClose: false }])
+    await wrapper.setProps({ choices: CHOICES })
+    expect(ticks.classes()).not.toContain('grid')
+    wrapper.unmount()
+  })
+
+  it('uses rendered label widths to avoid collisions and recovers after a wider resize', async () => {
+    mockReducedMotion(true)
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    let resize!: (width: number) => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (entries: unknown[]) => void) {
+        resize = width => cb([{ contentRect: { width } }])
+      }
+      observe = observe
+      disconnect = disconnect
+    })
+    try {
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(84)
+      const wrapper = mount(SolarEffortSlider, { props: { choices: CHOICES.slice(0, 3), modelValue: 'high' } })
+      await nextTick()
+      expect(wrapper.get('.solar-ticks').classes()).toContain('grid')
+      resize(360)
+      await nextTick()
+      expect(wrapper.get('.solar-ticks').classes()).not.toContain('grid')
+      expect(wrapper.get('.solar-tick.active').text()).toBe('高')
+      wrapper.unmount()
+      expect(disconnect).toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('animates rising and falling continuously, then stops requesting frames', async () => {
     const frames: FrameRequestCallback[] = []
     rafSpy.mockImplementation((cb) => { frames.push(cb); return frames.length })

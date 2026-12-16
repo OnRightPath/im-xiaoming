@@ -885,9 +885,16 @@ function flushDirtyElements() {
     const { el, preset, w, h, radius } = plans[i]
     const prevId = trackedElements.get(el)
     const adaptivePrefix = adaptiveFilterPrefix(el)
-    const nextId = acquireFilter(preset, w, h, radius, adaptivePrefix)
-    if (!nextId) continue
-    if (adaptivePrefix) fitAdaptiveFilter(nextId, w, h)
+    let nextId: string | null = null
+    try {
+      nextId = acquireFilter(preset, w, h, radius, adaptivePrefix)
+      if (!nextId) continue
+      if (adaptivePrefix) fitAdaptiveFilter(nextId, w, h)
+    } catch {
+      if (nextId) releaseFilterById(nextId)
+      untrackElement(el)
+      continue
+    }
 
     if (prevId && prevId !== nextId) {
       releaseFilterById(prevId)

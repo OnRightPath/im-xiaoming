@@ -31,7 +31,7 @@ const props = defineProps<{
   currentAutoApprove: boolean
   probingAgent: boolean
   refreshPulse: boolean
-  modelMenuLeft: number
+  modelMenuStyle: Record<string, string>
   uploading: boolean
 }>()
 
@@ -75,22 +75,6 @@ const effortVisualChoice = computed(
 const isEffortVisualDefault = computed(
   () => Boolean(props.defaultEffortValue) && effortVisualChoice.value?.value === props.defaultEffortValue,
 )
-
-// Space native labels by their width, regardless of the provider's number of levels.
-const effortSliderMinWidth = computed(() => {
-  const widths = props.effortChoices.map((c) => {
-    const base = Math.max(
-      40,
-      Array.from(c.label).reduce((width, char) => width + (/[^\u0000-\u00ff]/.test(char) ? 14 : 8.5), 18),
-    )
-    return props.defaultEffortValue && c.value === props.defaultEffortValue ? base + 14 : base
-  })
-  const gap = Math.max(56, ...widths.slice(1).map((width, i) =>
-    widths[i]! * (i === 0 ? 1 : 0.5) + width * (i === widths.length - 2 ? 1 : 0.5) + 10,
-  ))
-  return Math.max(288, gap * Math.max(0, widths.length - 1) + 36)
-})
-
 </script>
 
 <template>
@@ -125,7 +109,7 @@ const effortSliderMinWidth = computed(() => {
   <div
     v-if="!isGroupThread && currentAgent && openMenu === 'model'"
     class="popover-menu composer-frosted-pop menu-up model-menu"
-    :style="isMobile ? undefined : { left: `${modelMenuLeft}px`, width: `min(${effortSliderMinWidth + 32}px, calc(100vw - 32px))` }"
+    :style="modelMenuStyle"
   >
     <template v-if="isMobile && agents.length > 1">
       <div class="popover-label">Coding Agent</div>
@@ -200,7 +184,7 @@ const effortSliderMinWidth = computed(() => {
       <div class="effort-head-row">
         <span class="popover-label effort-head">{{ tr("思考强度") }}</span>
         <div v-if="effortVisualChoice" class="effort-head-actions">
-          <span class="effort-live-badge">
+          <span class="effort-live-badge" :title="effortVisualChoice.label">
             <b :style="{ color: effortColorFor(effortVisualChoice.value) }">{{ effortVisualChoice.label }}</b>
           </span>
           <button
@@ -222,16 +206,14 @@ const effortSliderMinWidth = computed(() => {
         </div>
       </div>
 
-      <div class="effort-slider-scroll">
-        <SolarEffortSlider
-          :style="{ minWidth: `${effortSliderMinWidth}px` }"
-          :choices="effortChoices"
-          :model-value="currentEffortValue"
-          :default-value="defaultEffortValue"
-          @preview="(c) => { effortPreviewChoice = c }"
-          @select="(val, opts) => emit('selectEffort', val, opts)"
-        />
-      </div>
+      <SolarEffortSlider
+        :choices="effortChoices"
+        :compact="isMobile"
+        :model-value="currentEffortValue"
+        :default-value="defaultEffortValue"
+        @preview="(c) => { effortPreviewChoice = c }"
+        @select="(val, opts) => emit('selectEffort', val, opts)"
+      />
     </div>
   </div>
 
@@ -333,10 +315,6 @@ const effortSliderMinWidth = computed(() => {
 </template>
 
 <style scoped>
-.effort-slider-scroll {
-  overflow-x: auto;
-  padding-top: 4px;
-}
 .composer-frosted-pop {
   background: var(--glass-popover-frosted-bg);
   background-clip: padding-box;
@@ -360,7 +338,19 @@ const effortSliderMinWidth = computed(() => {
   width: min(calc(302px * var(--ui-scale)), calc(100vw - 32px));
 }
 .model-menu {
-  width: min(calc(314px * var(--ui-scale)), calc(100vw - 32px));
+  --model-width: min(100%, calc(344px * var(--ui-scale, 1)), calc(100vw - 32px));
+  width: var(--model-width);
+  left: clamp(0px, var(--model-anchor, 0px), 100% - var(--model-width));
+  max-height: min(70dvh, var(--model-space, 70dvh));
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.model-menu > :not(.menu-scroll) {
+  flex-shrink: 0;
+}
+.model-menu .menu-scroll {
+  min-height: min(var(--ui-menu-item-h, 36px), 20dvh);
 }
 .model-option-row {
   display: flex;
@@ -429,6 +419,7 @@ const effortSliderMinWidth = computed(() => {
   cursor: default;
 }
 .effort-head-actions {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -452,9 +443,11 @@ const effortSliderMinWidth = computed(() => {
   padding: 0 3px 4px;
 }
 .effort-head {
+  flex-shrink: 0;
   padding: 0;
 }
 .effort-live-badge {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -462,6 +455,9 @@ const effortSliderMinWidth = computed(() => {
   color: var(--vibrancy-text-secondary, var(--ink-secondary));
 }
 .effort-live-badge b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 650;
   color: var(--effort-color-mid);
   transition: color 180ms var(--ease-out);
@@ -650,6 +646,8 @@ const effortSliderMinWidth = computed(() => {
     padding: 3px 2px 5px;
   }
   .mobile-chip-btn {
+    max-width: 100%;
+    overflow-wrap: anywhere;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -680,8 +678,9 @@ const effortSliderMinWidth = computed(() => {
     bottom: calc(100% + 8px);
   }
   .model-menu {
-    max-height: min(460px, 60dvh);
-    overflow-y: auto;
+    /* The mobile composer already has at least 10px of side padding. */
+    margin-inline: 6px;
+    max-height: min(60dvh, var(--model-space, 60dvh));
   }
   .menu-scroll {
     max-height: 28dvh;
