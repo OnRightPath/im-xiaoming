@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { CanvasLens } from '@/kernel/types'
 
-export type ActiveSpoke = 'none' | 'canvas' | 'whiteboard' | 'scratch'
+export type ActiveSpoke = 'none' | 'canvas' | 'whiteboard' | 'scratch' | 'schedule'
 
 export interface InShellWhiteboardSeed {
   quote: string
@@ -87,6 +87,27 @@ export const useStageStore = defineStore('stage', () => {
     }
   }
 
+  function openSchedule() {
+    activeSpoke.value = 'schedule'
+    if (!dialoguePinned.value) {
+      dialogueExpanded.value = false
+    }
+  }
+
+  function toggleSchedule() {
+    if (activeSpoke.value === 'schedule') {
+      closeSpoke()
+    } else {
+      openSchedule()
+    }
+  }
+
+  function closeSchedule() {
+    if (activeSpoke.value === 'schedule') {
+      closeSpoke()
+    }
+  }
+
   function closeSpoke() {
     activeSpoke.value = 'none'
     autoSlideApproval.value = false
@@ -149,6 +170,9 @@ export const useStageStore = defineStore('stage', () => {
     toggleScratch,
     closeScratch,
     closeWhiteboard,
+    openSchedule,
+    toggleSchedule,
+    closeSchedule,
     closeSpoke,
     toggleCompanion,
     syncBlockingApprovals,

@@ -532,3 +532,63 @@ export interface KernelInfo {
   }
   [key: string]: unknown
 }
+
+export interface AgentTurnPayload {
+  agentId?: string
+  model?: string
+  thinkingEffort?: string
+  prompt: string
+  sessionMode?: 'new_thread' | 'reuse' | string
+  threadId?: string
+  autoApprove?: boolean
+  keepRecentThreads?: number
+}
+
+export interface CommandPayload {
+  mode?: 'shell' | 'workspace_snapshot' | string
+  command?: string
+  snapshotLabel?: string
+  onFailureAgent?: boolean
+  agentId?: string
+}
+
+export interface ScheduledJob {
+  id: string
+  userId: number
+  name: string
+  description: string
+  enabled: boolean
+  scheduleKind: 'cron' | 'interval' | 'once' | string
+  cronExpr: string
+  intervalSec: number
+  runAt?: string
+  timezone: string
+  executorKind: 'agent_turn' | 'command' | string
+  workspaceId: string
+  payload: AgentTurnPayload | CommandPayload | Record<string, any>
+  misfirePolicy: 'skip' | 'run_once' | string
+  concurrencyPolicy: 'forbid' | 'allow' | string
+  timeoutSec: number
+  nextRunAt?: string
+  lastRunAt?: string
+  lastRunId?: string
+  lastStatus?: string
+  lastError?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ScheduledRun {
+  id: string
+  jobId: string
+  userId: number
+  triggerKind: 'scheduled' | 'manual' | string
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | string
+  threadId?: string
+  startedAt: string
+  finishedAt?: string
+  durationMs: number
+  exitCode?: number | null
+  outputSummary: string
+  errorText?: string
+}

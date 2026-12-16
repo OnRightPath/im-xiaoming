@@ -44,6 +44,7 @@ export const useStudioStore = defineStore('studio', () => {
   const wsConnected = ref(false)
   const kernelInfo = shallowRef<KernelInfo>({})
   const lastTurnCompleted = shallowRef<TurnCompletedSignal | null>(null)
+  const scheduleRevision = ref(0)
 
   const draftAgentId = ref('')
   const draftModel = ref('')
@@ -410,6 +411,8 @@ export const useStudioStore = defineStore('studio', () => {
         if (result === 'applied') thMod.onThreadEvent(ev)
         if (result === 'gap') {
           void triggerResync()
+        } else if (result === 'applied' && ev.kind === 'schedule.updated') {
+          scheduleRevision.value++
         } else if (result === 'applied' && ev.threadId && (ev.kind === 'turn.completed' || ev.kind === 'turn.interrupted')) {
           const th = thMod.threadById.value.get(ev.threadId)
           lastTurnCompleted.value = {
@@ -539,6 +542,7 @@ export const useStudioStore = defineStore('studio', () => {
     agents.value = []
     kernelInfo.value = {}
     lastTurnCompleted.value = null
+    scheduleRevision.value = 0
     lastStablePulse = null
     wsMod.resetWorkspaces()
     thMod.resetThreads()
@@ -603,6 +607,7 @@ export const useStudioStore = defineStore('studio', () => {
     activeAgentMeta,
     activeThreadPulse,
     lastTurnCompleted,
+    scheduleRevision,
     probingAgent,
     wsConnected,
     kernelInfo,

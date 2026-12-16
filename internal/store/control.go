@@ -118,20 +118,6 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
 	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS user_notification_channels (
-	id TEXT PRIMARY KEY,
-	user_id INTEGER NOT NULL,
-	kind TEXT NOT NULL,
-	name TEXT NOT NULL,
-	config_json TEXT NOT NULL DEFAULT '{}',
-	secret_enc TEXT NOT NULL DEFAULT '',
-	is_default INTEGER NOT NULL DEFAULT 0,
-	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_notify_channels_user ON user_notification_channels(user_id);
-
 CREATE TABLE IF NOT EXISTS scheduled_jobs (
 	id TEXT PRIMARY KEY,
 	user_id INTEGER NOT NULL,
@@ -146,7 +132,6 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
 	executor_kind TEXT NOT NULL DEFAULT 'agent_turn',
 	workspace_id TEXT NOT NULL DEFAULT '',
 	payload_json TEXT NOT NULL DEFAULT '{}',
-	delivery_json TEXT NOT NULL DEFAULT '{}',
 	misfire_policy TEXT NOT NULL DEFAULT 'skip',
 	concurrency_policy TEXT NOT NULL DEFAULT 'forbid',
 	timeout_sec INTEGER NOT NULL DEFAULT 600,
@@ -175,8 +160,6 @@ CREATE TABLE IF NOT EXISTS scheduled_runs (
 	exit_code INTEGER,
 	output_summary TEXT NOT NULL DEFAULT '',
 	error_text TEXT NOT NULL DEFAULT '',
-	delivery_status TEXT NOT NULL DEFAULT '',
-	delivery_error TEXT NOT NULL DEFAULT '',
 	FOREIGN KEY(job_id) REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
 	FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );

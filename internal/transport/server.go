@@ -17,6 +17,7 @@ import (
 	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/scheduler"
 	"im-xiaoming/internal/kernel/workbench"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -36,6 +37,7 @@ type Server struct {
 	privacy   *privacy.Guard
 	actor     *actor.Runtime
 	workbench *workbench.Service
+	scheduler *scheduler.Service
 	pricing   *pricing.Syncer
 	quota     *quota.Reader
 	sysmon    *sysmon.Collector
@@ -112,6 +114,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/account-quota/reset-card/consume", s.auth.RequireAuth(s.HandleConsumeAccountQuotaResetCard))
 	s.mux.HandleFunc("/api/query/host-metrics", s.auth.RequireAuth(s.HandleQueryHostMetrics))
 	s.mux.HandleFunc("/api/query/host-dirs", s.auth.RequireAuth(s.HandleQueryHostDirs))
+	s.mux.HandleFunc("/api/query/schedules", s.auth.RequireAuth(s.HandleQuerySchedules))
+	s.mux.HandleFunc("/api/query/schedule/runs", s.auth.RequireAuth(s.HandleQueryScheduleRuns))
+	s.mux.HandleFunc("/api/query/schedule/preview", s.auth.RequireAuth(s.HandleQuerySchedulePreview))
 	s.mux.HandleFunc("/api/query/admin/overview", s.auth.RequireAuth(s.HandleQueryAdminOverview))
 
 	// Monotonic Seq WebSocket Event Stream & Sandboxed PTY

@@ -71,6 +71,15 @@ func (e *Engine) Probe() (string, bool) {
 	return e.bwrapPath, e.bwrapOK
 }
 
+// CanIsolate reports whether a non-admin command will actually run under bubblewrap.
+func (e *Engine) CanIsolate() bool {
+	if e == nil || e.mode == ModeDisabled {
+		return false
+	}
+	_, ok := e.Probe()
+	return ok
+}
+
 // Status reports the active isolation posture for diagnostics/telemetry.
 func (e *Engine) Status() map[string]any {
 	p, ok := e.Probe()

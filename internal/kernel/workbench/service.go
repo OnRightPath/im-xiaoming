@@ -19,6 +19,7 @@ import (
 	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/scheduler"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -74,6 +75,7 @@ type Service struct {
 	quotaInvalidate func(string)
 	containerCtrl   *privacy.ContainerController
 	sandbox         *sandbox.Engine
+	scheduler       *scheduler.Service
 
 	autoArchiveDays atomic.Int32
 	archiveMu       sync.Mutex
@@ -237,6 +239,17 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.userPrivacySet(ctx, tc, raw)
 	case "user.agent_defaults.set":
 		return s.userAgentDefaultsSet(tc, raw)
+
+	case "schedule.upsert":
+		return s.scheduleUpsert(tc, raw)
+	case "schedule.toggle":
+		return s.scheduleToggle(tc, raw)
+	case "schedule.delete":
+		return s.scheduleDelete(tc, raw)
+	case "schedule.run_now":
+		return s.scheduleRunNow(tc, raw)
+	case "schedule.run.cancel":
+		return s.scheduleRunCancel(tc, raw)
 
 	case "admin.user.create":
 		return s.adminUserCreate(tc, raw)

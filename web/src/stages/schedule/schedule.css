@@ -1,0 +1,57 @@
+.schedule-ui {
+  font-size: var(--ui-font-control);
+  color: var(--ink-primary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.schedule-ui :is(.row, h2, button, .check) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.schedule-ui :is(h2, h3, p) { margin: 0; }
+.schedule-ui h2 { font-weight: 620; font-size: var(--ui-font-title); }
+.schedule-ui h3 { font-size: var(--ui-font-control); font-weight: 560; color: var(--ink-secondary); padding: 5px 0; }
+.schedule-ui .row > :is(strong, h2, h3, .check) { margin-right: auto; }
+.schedule-ui :where(.content, .card, label:not(.check), .grid) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 13px;
+}
+.schedule-ui .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+.schedule-ui label { color: var(--ink-secondary); font-size: var(--ui-font-sub); }
+.schedule-ui label:not(.check) { gap: 5px; }
+.schedule-ui :is(small, p) { font-size: var(--ui-font-sub); color: var(--ink-muted); }
+.schedule-ui :is(input:not([type=checkbox]), select, textarea, button) {
+  font: inherit;
+  color: var(--ink-primary);
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: color-mix(in srgb, var(--glass-tint) 36%, transparent);
+}
+.schedule-ui :is(input:not([type=checkbox]), select, textarea) { width: 100%; font-size: var(--ui-font-control); }
+.schedule-ui input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent-color); appearance: auto; }
+.schedule-ui textarea { resize: vertical; }
+.schedule-ui option { color: CanvasText; background: Canvas; }
+.schedule-ui button { cursor: pointer; justify-content: center; line-height: 1.35; font-size: var(--ui-font-sub); }
+.schedule-ui .card {
+  padding: 17px;
+  background: var(--glass-frosted-card-bg);
+  border: 1px solid var(--glass-rim-border-side);
+  border-radius: 18px;
+  box-shadow: var(--glass-frosted-card-shadow);
+}
+.schedule-ui button:is(:hover, [aria-expanded=true], .primary) {
+  color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 38%, transparent);
+  background: var(--accent-soft);
+}
+.schedule-ui button:disabled { opacity: .55; cursor: default; }
+.schedule-ui :focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
+.schedule-ui :is(.danger, .failed) { color: var(--danger); }
+.schedule-ui .succeeded { color: var(--success); }
+.schedule-ui .running { color: var(--accent-color); }

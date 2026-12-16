@@ -16,6 +16,7 @@ const CreateGroupModal = defineAsyncComponent(() => import('@/modals/CreateGroup
 const SearchPaletteModal = defineAsyncComponent(() => import('@/modals/SearchPaletteModal.vue'))
 const SettingsModal = defineAsyncComponent(() => import('@/modals/SettingsModal.vue'))
 const WorkspaceManagerModal = defineAsyncComponent(() => import('@/modals/WorkspaceManagerModal.vue'))
+const ScheduleStage = defineAsyncComponent(() => import('@/stages/ScheduleStage.vue'))
 const ScratchStage = defineAsyncComponent(() => import('@/stages/ScratchStage.vue'))
 const WhiteboardStage = defineAsyncComponent(() => import('@/stages/WhiteboardStage.vue'))
 const SurfaceHost = defineAsyncComponent(() => import('@/surfaces/SurfaceHost.vue'))
@@ -136,6 +137,7 @@ onBeforeUnmount(() => {
         <!-- Active Spoke Stage -->
         <SurfaceHost v-if="stage.activeSpoke === 'canvas'" />
         <WhiteboardStage v-else-if="stage.activeSpoke === 'whiteboard'" />
+        <ScheduleStage v-else-if="stage.activeSpoke === 'schedule'" :key="studio.sessionEpoch" />
         <ScratchStage v-else-if="stage.activeSpoke === 'scratch'" />
       </div>
     </div>

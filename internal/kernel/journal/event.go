@@ -61,6 +61,9 @@ const (
 	// Usage & governance facts
 	EventUsageRecorded EventKind = "usage.recorded"
 
+	// Scheduled task status notifications (lightweight live UI signal)
+	EventScheduleUpdated EventKind = "schedule.updated"
+
 	// Control frame emitted over WebSocket stream when a subscriber must resync.
 	EventControlResync EventKind = "__resync__"
 )

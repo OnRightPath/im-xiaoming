@@ -24,6 +24,7 @@ import (
 	"im-xiaoming/internal/kernel/privacyfs"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/scheduler"
 	"im-xiaoming/internal/kernel/workbench"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -46,6 +47,7 @@ type Container struct {
 	Quota       *quota.Reader
 	Actor       *actor.Runtime
 	Workbench   *workbench.Service
+	Scheduler   *scheduler.Service
 	Auth        *transport.AuthService
 	Server      *transport.Server
 
@@ -166,10 +168,13 @@ func Build(cfg config.Config) (*Container, error) {
 	quotaReader := quota.NewReader()
 	rt := actor.NewRuntime(j, proj, ws, gate, ctrl, acpAdapter)
 	addCleanup(func() { rt.Close() })
+	schedSvc := scheduler.NewService(cfg.DataDir, ctrl, j, proj, rt, ws, gate, sb)
+	addCleanup(func() { schedSvc.Close() })
 	wb := workbench.NewService(cfg, ctrl, j, proj, ws, gate, rt, pricingSync)
 	addCleanup(func() { wb.CloseAutoArchive() })
 	wb.SetPrivacyGuard(privacyGuard)
 	wb.SetSystemController(acpAdapter, containerCtrl, sb)
+	wb.SetScheduler(schedSvc)
 	auth := transport.NewAuthService(cfg, ctrl)
 
 	adminUser, err := auth.EnsureBootstrapAdmin()
@@ -208,6 +213,8 @@ func Build(cfg config.Config) (*Container, error) {
 
 	// Start periodic auto-archiving for inactive chat threads (default > 15 days).
 	wb.StartAutoArchive(workbench.DefaultThreadAutoArchiveInterval)
+	// Start kernel-native multi-tenant job scheduler.
+	schedSvc.Start(scheduler.DefaultTickInterval)
 
 	if seq, err := j.LatestSeq(adminUser.ID); err == nil && seq == 0 {
 		firstWSID := "ws-default"
@@ -275,6 +282,7 @@ func Build(cfg config.Config) (*Container, error) {
 	wb.SetQuotaInvalidator(quotaReader.Invalidate)
 	srv := transport.NewServer(cfg, auth, ctrl, j, proj, ws, gate, sb, privacyGuard, rt, wb, pricingSync, quotaReader)
 	srv.SetAgentAuth(agentAuth)
+	srv.SetScheduler(schedSvc)
 	reaperStop := make(chan struct{})
 	reaperDone := make(chan struct{})
 	startIdleReaper(reaperStop, reaperDone, ctrl, acpAdapter, j, cfg.ACPIdleTTL, cfg.JournalIdleTTL)
@@ -295,6 +303,7 @@ func Build(cfg config.Config) (*Container, error) {
 		Quota:       quotaReader,
 		Actor:       rt,
 		Workbench:   wb,
+		Scheduler:   schedSvc,
 		Auth:        auth,
 		Server:      srv,
 		reaperStop:  reaperStop,
@@ -349,6 +358,9 @@ func (c *Container) Close() {
 				<-c.reaperDone
 			}
 		})
+	}
+	if c.Scheduler != nil {
+		c.Scheduler.Close()
 	}
 	if c.Workbench != nil {
 		c.Workbench.CloseAutoArchive()

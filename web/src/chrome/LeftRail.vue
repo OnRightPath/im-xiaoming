@@ -6,6 +6,7 @@ import {
   ArchiveRestore,
   Check,
   CheckCheck,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
@@ -117,7 +118,7 @@ const UserMenuUsage = defineComponent({
   setup() {
     return () =>
       h('div', { class: 'user-usage-row mono' }, [
-        h('span', `24h $${studio.projected.usage.costDailyUsd.toFixed(3)}`),
+        h('span', studio.projected.usage.unpriced24hTurns ? tr('未完整') : `24h $${studio.projected.usage.costDailyUsd.toFixed(3)}`),
         h('span', `seq #${studio.projected.lastSeq}`),
       ])
   },
@@ -675,6 +676,10 @@ onBeforeUnmount(() => {
     </button>
 
     <!-- Layer 3: Unified Flat-First Capped Session Stream -->
+    <button type="button" class="schedule-entry" :aria-pressed="stage.activeSpoke === 'schedule'"
+      @click="stage.toggleSchedule(); closeRailOnMobile()">
+      <CalendarClock :size="15" /> {{ tr('定时任务') }}
+    </button>
     <div class="rail-body">
       <nav class="thread-list">
         <!-- Attention Section (auto-surfaces ONLY when running or unreviewed tasks exist; zero duplicate rows) -->
@@ -1327,6 +1332,21 @@ onBeforeUnmount(() => {
 }
 
 /* Scrollable Flat-First Session Stream */
+.schedule-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  margin: 0 8px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-secondary);
+  font-size: var(--ui-font-menu);
+  font-weight: 550;
+}
+.schedule-entry:hover, .schedule-entry[aria-pressed=true] {
+  color: var(--accent-color);
+  background: var(--accent-soft);
+}
 .rail-body {
   flex: 1;
   min-height: 0;
