@@ -890,6 +890,34 @@ describe('useStudioStore + useUiStore decomposition', () => {
     expect(loadWhiteboardSeed(sid)).toBeNull()
   })
 
+  it('probes the selected model and ignores late reasoning options from another model', async () => {
+    const studio = useStudioStore()
+    studio.agents = [{ id: 'relay', name: 'Relay', backend: 'codex', enabled: true, defaultModel: 'model-a' }]
+    studio.draftAgentId = 'relay'
+    let finish!: (v: unknown) => void
+    apiGetMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const old = studio.loadAgentMeta('relay')
+    expect(apiGetMock.mock.calls[0][0]).toContain('&model=model-a')
+
+    studio.draftModel = 'model-b'
+    const effort = { id: 'reasoning_effort', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }
+    apiGetMock.mockResolvedValueOnce({ meta: { agentId: 'relay', configOptions: [effort] } })
+    await studio.loadAgentMeta('relay')
+    expect(apiGetMock.mock.calls[1][0]).toContain('&model=model-b')
+    finish({ meta: { agentId: 'relay', configOptions: [] } })
+    await old
+    expect(studio.activeAgentMeta?.configOptions).toEqual([effort])
+    await studio.loadAgentMeta('relay')
+    expect(apiGetMock).toHaveBeenCalledTimes(2)
+
+    studio.draftModel = ''
+    expect(studio.activeAgentMeta).toBeNull()
+    apiGetMock.mockResolvedValueOnce({ meta: { agentId: 'relay', configOptions: [] } })
+    await studio.loadAgentMeta('relay')
+    expect(apiGetMock).toHaveBeenCalledTimes(3)
+    expect(studio.activeAgentMeta?.configOptions).toEqual([])
+  })
+
   it('keeps the latest force refresh and discards old workspace metadata', async () => {
     const studio = useStudioStore()
     studio.projected.workspaces = ['a', 'b'].map(id => ({ id, name: id, path: '/', createdAt: '' }))

@@ -61,7 +61,7 @@ export const useStudioStore = defineStore('studio', () => {
   let resyncing: Promise<void> | null = null
   let bootSeq = 0
   let activeProbeCount = 0
-  const agentMetaWsById = reactive<Record<string, string>>({})
+  const agentMetaKeyById = reactive<Record<string, string>>({})
   const agentMetaInFlight = new Map<string, Promise<void>>()
 
   function prefUsername(): string {
@@ -153,11 +153,24 @@ export const useStudioStore = defineStore('studio', () => {
     for (const id of Object.keys(agentAuthNeeded)) delete agentAuthNeeded[id]
   }, { flush: 'sync' })
 
+  function modelForAgent(agentId: string) {
+    const thread = thMod.activeThread.value
+    const override = thread
+      ? (thread.agentId === agentId && thread.kind !== 'group' ? thread.model : '')
+      : ((draftAgentId.value || agents.value[0]?.id) === agentId ? draftModel.value : '')
+    return override || agentById.value.get(agentId)?.defaultModel || ''
+  }
+
+  function agentMetaKey(agentId: string) {
+    return JSON.stringify([agentId, wsMod.activeWorkspace.value?.id || '', modelForAgent(agentId)])
+  }
+
   async function loadAgentMeta(agentId: string, force = false) {
     if (!agentId) return
     const wsId = wsMod.activeWorkspace.value?.id || ''
-    if (!force && agentMetaById[agentId] && agentMetaWsById[agentId] === wsId) return
-    const key = `${agentId}@${wsId}`
+    const model = modelForAgent(agentId)
+    const key = agentMetaKey(agentId)
+    if (!force && agentMetaById[agentId] && agentMetaKeyById[agentId] === key) return
     if (!force) {
       const existing = agentMetaInFlight.get(key)
       if (existing) return existing
@@ -169,18 +182,18 @@ export const useStudioStore = defineStore('studio', () => {
       probingAgent.value = true
       try {
         const res = await apiGet<{ meta?: AgentMeta; authRequired?: boolean }>(
-          `/api/query/agent/meta?agentId=${encodeURIComponent(agentId)}&workspaceId=${encodeURIComponent(wsId)}`,
+          `/api/query/agent/meta?agentId=${encodeURIComponent(agentId)}&workspaceId=${encodeURIComponent(wsId)}&model=${encodeURIComponent(model)}`,
         )
         if (epoch !== sessionEpoch.value || agentMetaInFlight.get(key) !== req ||
-            (wsMod.activeWorkspace.value?.id || '') !== wsId) return
+            agentMetaKey(agentId) !== key) return
         agentAuthNeeded[agentId] = !!res.authRequired
         if (res.authRequired) {
           delete agentMetaById[agentId]
-          delete agentMetaWsById[agentId]
+          delete agentMetaKeyById[agentId]
         }
         if (res.meta && !res.authRequired) {
           agentMetaById[agentId] = markRaw(res.meta)
-          agentMetaWsById[agentId] = wsId
+          agentMetaKeyById[agentId] = key
         }
       } catch {
         // Keep UI responsive even if a specific host binary takes longer or is offline
@@ -259,11 +272,13 @@ export const useStudioStore = defineStore('studio', () => {
     return Number.isFinite(raw) && raw > 0 ? raw : 15
   })
 
+  const activeAgentId = computed(() => thMod.activeThread.value?.agentId || draftAgentId.value || agents.value[0]?.id || '')
+  const selectedModel = computed(() => modelForAgent(activeAgentId.value))
   const activeAgentMeta = computed(() => {
-    const aid = thMod.activeThread.value?.agentId || draftAgentId.value || agents.value[0]?.id || ''
+    const aid = activeAgentId.value
     if (!aid) return null
-    const source = agentMetaWsById[aid]
-    if (source !== undefined && source !== (wsMod.activeWorkspace.value?.id || '')) return null
+    const source = agentMetaKeyById[aid]
+    if (source !== undefined && source !== agentMetaKey(aid)) return null
     return agentMetaById[aid] || null
   })
 
@@ -527,7 +542,7 @@ export const useStudioStore = defineStore('studio', () => {
     shutdown()
     sessionEpoch.value++
     agentMetaInFlight.clear()
-    for (const record of [agentMetaById, agentMetaWsById, agentAuthNeeded]) {
+    for (const record of [agentMetaById, agentMetaKeyById, agentAuthNeeded]) {
       for (const key of Object.keys(record)) delete record[key]
     }
     activeProbeCount = 0
@@ -605,6 +620,7 @@ export const useStudioStore = defineStore('studio', () => {
     agentAuthNeeded,
     settingsAgentAuthId,
     activeAgentMeta,
+    selectedModel,
     activeThreadPulse,
     lastTurnCompleted,
     scheduleRevision,

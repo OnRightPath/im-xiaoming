@@ -1,7 +1,7 @@
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
-import { apiPostForm, dispatchCommand } from '@/kernel/protocol'
+import { apiGet, apiPostForm, dispatchCommand } from '@/kernel/protocol'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
 import ComposerBar from './ComposerBar.vue'
@@ -10,6 +10,7 @@ vi.mock('@/kernel/protocol', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/kernel/protocol')>(),
   dispatchCommand: vi.fn(),
   apiPostForm: vi.fn(),
+  apiGet: vi.fn(),
 }))
 
 it('expands the compact composer for file drags and attaches dropped files', async () => {
@@ -968,5 +969,50 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
   } finally {
     wrapper.unmount()
     studio.shutdown()
+  }
+})
+
+it('reloads reasoning levels when switching the current thread to a relay model', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const studio = useStudioStore()
+  studio.isMobile = false
+  studio.agents = [{ id: 'relay', name: 'Relay', backend: 'codex', enabled: true, defaultModel: 'model-a' }]
+  studio.projected.threads = [{
+    id: 'thread', workspaceId: 'ws', kind: 'direct', title: 'Relay', agentId: 'relay',
+    model: 'model-a', thinkingEffort: '', autoApprove: false, pinned: false, archived: false,
+    running: false, queue: [], updatedAt: '', createdAt: '',
+  }]
+  studio.activeThreadId = 'thread'
+  studio.draftModel = 'other-draft'
+  const model = {
+    id: 'model', name: 'Model', currentValue: 'model-a',
+    options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }],
+  }
+  const effort = {
+    id: 'reasoning_effort', category: 'thought_level', currentValue: 'high',
+    options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].map(value => ({ value, name: value })),
+  }
+  const get = vi.mocked(apiGet).mockReset()
+  get.mockResolvedValueOnce({ meta: { agentId: 'relay', configOptions: [model] } })
+  get.mockResolvedValueOnce({ meta: { agentId: 'relay', configOptions: [{ ...model, currentValue: 'model-b' }, effort] } })
+  const cmd = vi.mocked(dispatchCommand).mockReset().mockResolvedValue({ ok: true })
+  const wrapper = mount(ComposerBar, { global: { plugins: [pinia], stubs: { UsageMenu: true, QuickTools: true } } })
+  try {
+    await wrapper.get('.model-trigger').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(wrapper.find('.effort-section').exists()).toBe(false)
+    await wrapper.findAll('.model-pick-btn')[1]!.trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('&model=model-b'))
+    expect(wrapper.findAll('.solar-tick')).toHaveLength(7)
+    await wrapper.findAll('.solar-tick')[3]!.trigger('click')
+    expect(cmd).toHaveBeenLastCalledWith('thread.update', { threadId: 'thread', thinkingEffort: 'xhigh' })
+  } finally {
+    wrapper.unmount()
+    studio.shutdown()
+    get.mockReset()
+    cmd.mockReset()
   }
 })

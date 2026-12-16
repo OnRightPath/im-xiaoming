@@ -157,16 +157,18 @@ const modelOption = computed(() =>
   meta.value?.configOptions?.find((o) => o.id === 'model' || o.category === 'model') || null,
 )
 
-const effortOption = computed(() =>
-  meta.value?.configOptions?.find(
+const effortOption = computed(() => {
+  const liveModel = modelOption.value?.currentValue
+  if (liveModel && studio.selectedModel && liveModel !== studio.selectedModel) return null
+  return meta.value?.configOptions?.find(
     (o) =>
       o.category === 'thought_level' ||
       o.id === 'thought_level' ||
       o.id === 'reasoning_effort' ||
       o.id === 'thinking_effort' ||
       o.id === 'effort',
-  ) || null,
-)
+  ) || null
+})
 
 const effortChoices = computed(() => buildEffortChoices(effortOption.value?.options))
 
@@ -175,9 +177,7 @@ const defaultEffortValue = computed(() => currentAgent.value?.defaultEffort || '
 const savingDefault = ref(false)
 
 const currentModelValue = computed(() =>
-  activeThread.value?.model ||
-  studio.draftModel ||
-  currentAgent.value?.defaultModel ||
+  studio.selectedModel ||
   modelOption.value?.currentValue ||
   '',
 )
@@ -189,8 +189,7 @@ const currentModelLabel = computed(() => {
 })
 
 const currentEffortValue = computed(() =>
-  activeThread.value?.thinkingEffort ||
-  studio.draftThinkingEffort ||
+  (activeThread.value ? activeThread.value.thinkingEffort : studio.draftThinkingEffort) ||
   currentAgent.value?.defaultEffort ||
   effortOption.value?.currentValue ||
   '',
@@ -225,7 +224,7 @@ const canCompact = computed(() =>
 )
 
 watch(
-  [() => currentAgent.value?.id, () => studio.activeWorkspace?.id],
+  [() => currentAgent.value?.id, () => studio.activeWorkspace?.id, () => studio.selectedModel],
   ([aid]) => {
     if (aid) void studio.loadAgentMeta(aid)
   },
