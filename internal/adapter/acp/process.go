@@ -179,6 +179,7 @@ func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPriva
 		cmd:              cmd,
 		stdin:            stdinW,
 		stdout:           stdoutR,
+		stderrBuf:        stderrBuf,
 		waitDone:         make(chan struct{}),
 		privacyActive:    wantPrivacy,
 		privacyMount:     privacyMount,
@@ -227,6 +228,14 @@ func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPriva
 		return nil, fmt.Errorf("acp init %s: %w (%s)", req.Agent.ID, err, strings.TrimSpace(stderrBuf.String()))
 	}
 	c.supportsLoad = initResp.AgentCapabilities.LoadSession
+	c.mcpCapHTTP = initResp.AgentCapabilities.McpCapabilities.Http
+	c.mcpCapSSE = initResp.AgentCapabilities.McpCapabilities.Sse
+	c.protocolVersion = int(initResp.ProtocolVersion)
+	if initResp.AgentInfo != nil {
+		c.agentInfoName = initResp.AgentInfo.Name
+		c.agentInfoVersion = initResp.AgentInfo.Version
+	}
+	c.advertisedAuthMethods = initResp.AuthMethods
 
 	// Antigravity needs its selected account source before session/new. Only
 	// apply an agent method for the configured or existing personal login.
@@ -286,7 +295,7 @@ func injectCodexEnv(tc *tenant.Context, env map[string]string, authPolicy string
 			if hostCodex == "" {
 				hostCodex = filepath.Join(home, ".codex")
 			}
-			if !strings.Contains(hostCodex, "agent-accounts") {
+			if !isManagedAccountPath(hostCodex) {
 				env["IM_XIAOMING_HOST_CODEX_HOME"] = hostCodex
 				authDir = hostCodex
 			}

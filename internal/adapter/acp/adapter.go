@@ -15,6 +15,7 @@ import (
 	"im-xiaoming/internal/kernel/privacyexec"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
 )
 
 type poolKey struct {
@@ -33,6 +34,7 @@ type Adapter struct {
 	privacyFSMountRoot string
 
 	cfgMu              sync.RWMutex
+	control            *store.ControlStore
 	privacyFUSENER     bool
 	nonAdminAuthPolicy string
 	idleTTL            time.Duration
@@ -43,6 +45,7 @@ type Adapter struct {
 	agentAuth    *AgentAuth
 	authChanging map[string]bool
 	authEpoch    map[string]uint64
+	lastErrors   map[string]string
 
 	// Keep only the latest workspace per tenant/agent. Protected by mu so
 	// auth invalidation and publishing fresh metadata are serialized.
@@ -185,6 +188,7 @@ func NewAdapter(gate *policy.Gate, sb *sandbox.Engine, idleTTL ...time.Duration)
 		metaCache:          make(map[string]cachedAgentMeta),
 		authChanging:       make(map[string]bool),
 		authEpoch:          make(map[string]uint64),
+		lastErrors:         make(map[string]string),
 	}
 }
 
@@ -375,6 +379,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 	key := poolKey{userID: req.Tenant.UserID, threadID: req.ThreadID, agentID: req.Agent.ID}
 	wantPrivacy := a.privacyEnabledFor(req.Tenant)
 	cleanWantCWD := sessionCWD(req.Tenant, req.CWD)
+	wantCfgHash := a.computeConnConfigHash(req.Agent)
 	binding := ""
 	if a.agentAuth != nil {
 		binding = a.agentAuth.binding(req.Tenant, req.Agent)
@@ -390,7 +395,8 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 		a.mu.Unlock()
 		return nil, errTurnBusy
 	}
-	if existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy && filepath.Clean(existing.cwd) == cleanWantCWD {
+	if existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy &&
+		filepath.Clean(existing.cwd) == cleanWantCWD && (existing.configHash == "" || existing.configHash == wantCfgHash) {
 		existing.inFlight.Add(1)
 		existing.touch()
 		a.mu.Unlock()
@@ -405,8 +411,11 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 	}
 	c, err := a.spawnConn(ctx, req, wantPrivacy)
 	if err != nil {
+		a.recordAgentError(req.Agent.ID, err)
 		return nil, err
 	}
+	c.configHash = wantCfgHash
+	a.clearAgentError(req.Agent.ID)
 	a.mu.Lock()
 	if a.authChanging[binding] || a.authEpoch[binding] != epoch {
 		a.mu.Unlock()

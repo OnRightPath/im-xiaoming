@@ -16,97 +16,50 @@ import (
 // Admin-only managed Codex team accounts are dynamically discovered when managedCodexAccountsDir is configured.
 func SeedAgents(ctrl *store.ControlStore, studioAgentBin string, managedCodexAccountsDir ...string) {
 	home, _ := os.UserHomeDir()
-	localBin := filepath.Join(home, ".local", "bin")
-	kimiBin := filepath.Join(home, ".kimi-code", "bin")
 	codexNpx := filepath.Join(home, ".local", "share", "im-xiaoming", "codex-acp-bin", "npx")
 
-	// 1. Antigravity (agy acp — verified 20 real models)
-	if bin := findBin([]string{"agy"}, []string{localBin}); bin != "" {
-		upsertIfMissing(ctrl, &store.AgentRecord{
-			ID: "antigravity", Name: "Antigravity", Backend: "antigravity",
-			Command: bin, Args: []string{"acp"},
-			Icon: "sparkles", Specialty: "Google Antigravity 深度推理与全栈工程代理",
-			DefaultEffort: "high", Enabled: true, Builtin: false,
-		})
-	}
-
-	// 2. Codex (@agentclientprotocol/codex-acp — verified real GPT/Codex models)
-	if st, err := os.Stat(codexNpx); err == nil && !st.IsDir() {
-		upsertIfMissing(ctrl, &store.AgentRecord{
-			ID: "codex", Name: "Codex", Backend: "codex",
-			Command: codexNpx, Args: []string{"-y", "@agentclientprotocol/codex-acp@latest"},
-			Env: map[string]string{"CODEX_HOME": filepath.Join(home, ".codex")},
-			Icon: "terminal", Specialty: "OpenAI Codex 编码与自动测试修复",
-			DefaultEffort: "medium", Enabled: true, Builtin: false,
-		})
-
-		// 2b. Optional admin-only managed Codex team accounts discovered from configured directory.
-		managedAccountsRoot := ""
-		if len(managedCodexAccountsDir) > 0 {
-			managedAccountsRoot = strings.TrimSpace(managedCodexAccountsDir[0])
+	for i := range providerDescriptors {
+		d := &providerDescriptors[i]
+		if !d.SeedOnBoot || d.ResolveLaunch == nil {
+			continue
 		}
-		if managedAccountsRoot != "" {
-			if entries, err := os.ReadDir(managedAccountsRoot); err == nil {
-				var dirs []string
-				for _, e := range entries {
-					if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-						dirs = append(dirs, e.Name())
+		cmd, args, env, ok := d.ResolveLaunch(home, true)
+		if !ok || strings.TrimSpace(cmd) == "" {
+			continue
+		}
+		upsertIfMissing(ctrl, &store.AgentRecord{
+			ID: d.ID, Name: d.Name, Backend: d.ID,
+			Command: cmd, Args: args, Env: env,
+			Icon: d.Icon, Specialty: d.Specialty,
+			DefaultEffort: d.DefaultEffort, Enabled: true, Builtin: false,
+		})
+
+		// Optional admin-only managed Codex team accounts discovered from configured directory.
+		if d.ID == "codex" && len(managedCodexAccountsDir) > 0 {
+			managedAccountsRoot := strings.TrimSpace(managedCodexAccountsDir[0])
+			if managedAccountsRoot != "" {
+				if entries, err := os.ReadDir(managedAccountsRoot); err == nil {
+					var dirs []string
+					for _, e := range entries {
+						if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+							dirs = append(dirs, e.Name())
+						}
 					}
-				}
-				sort.Strings(dirs)
-				for idx, id := range dirs {
-					acctDir := filepath.Join(managedAccountsRoot, id)
-					upsertIfMissing(ctrl, &store.AgentRecord{
-						ID: id, Name: fmt.Sprintf("Codex team %d", idx+1), Backend: "codex",
-						Command: codexNpx, Args: []string{"-y", "@agentclientprotocol/codex-acp@latest"},
-						Env: map[string]string{"CODEX_HOME": acctDir},
-						Icon: "terminal", Specialty: "管理员专属 OpenAI Codex Team 账号",
-						DefaultEffort: "high",
-						Enabled: true, Builtin: false, AdminOnly: true,
-					})
+					sort.Strings(dirs)
+					for idx, id := range dirs {
+						acctDir := filepath.Join(managedAccountsRoot, id)
+						upsertIfMissing(ctrl, &store.AgentRecord{
+							ID: id, Name: fmt.Sprintf("Codex team %d", idx+1), Backend: "codex",
+							Command: codexNpx, Args: []string{"-y", "@agentclientprotocol/codex-acp@latest"},
+							Env: map[string]string{"CODEX_HOME": acctDir},
+							Icon: "codex", Specialty: "管理员专属 OpenAI Codex Team 账号",
+							DefaultEffort: "high",
+							Enabled: true, Builtin: false, AdminOnly: true,
+						})
+					}
 				}
 			}
 		}
-	}
-
-	// 3. Kimi Code (kimi acp — verified K2.8 / K3 models)
-	if bin := findBin([]string{"kimi"}, []string{kimiBin, localBin}); bin != "" {
-		upsertIfMissing(ctrl, &store.AgentRecord{
-			ID: "kimi", Name: "Kimi Code", Backend: "kimi",
-			Command: bin, Args: []string{"acp"},
-			Icon: "moon", Specialty: "Kimi 长上下文分析与中文工程代理",
-			DefaultEffort: "on", Enabled: true, Builtin: false,
-		})
-	}
-
-	// 4. Pi Agent (npx -y pi-acp@latest — verified 18 real models)
-	if _, err := exec.LookPath("pi"); err == nil {
-		if npxBin, err := exec.LookPath("npx"); err == nil {
-			upsertIfMissing(ctrl, &store.AgentRecord{
-				ID: "pi", Name: "Pi Agent", Backend: "pi",
-				Command: npxBin, Args: []string{"-y", "pi-acp@latest"},
-				Icon: "compass", Specialty: "轻量极速多模型编码代理",
-				DefaultEffort: "medium", Enabled: true, Builtin: false,
-			})
-		}
-	}
-
-	// 5. Claude Code / OpenCode / Copilot if installed on host
-	if bin := findBin([]string{"claude-code-acp", "claude"}, []string{localBin}); bin != "" {
-		upsertIfMissing(ctrl, &store.AgentRecord{
-			ID: "claude", Name: "Claude Code", Backend: "claude",
-			Command: bin, Args: []string{"--acp"},
-			Icon: "cpu", Specialty: "架构重构与深度代码审阅",
-			DefaultEffort: "high", Enabled: true, Builtin: false,
-		})
-	}
-	if bin := findBin([]string{"opencode"}, []string{localBin}); bin != "" {
-		upsertIfMissing(ctrl, &store.AgentRecord{
-			ID: "opencode", Name: "OpenCode", Backend: "opencode",
-			Command: bin, Args: []string{"acp"},
-			Icon: "code", Specialty: "开源多模型编码代理",
-			Enabled: true, Builtin: false,
-		})
 	}
 
 	// Optional explicit test mock agent (ONLY used in integration tests, never in production service!)
@@ -121,6 +74,36 @@ func SeedAgents(ctrl *store.ControlStore, studioAgentBin string, managedCodexAcc
 			})
 		}
 	}
+}
+
+// SeedDefaultMCPServers performs a one-time migration of host-installed default MCP plugins
+// (such as self-evolve) into the managed mcp_servers table so admins can toggle or edit them.
+func SeedDefaultMCPServers(ctrl *store.ControlStore) {
+	if ctrl == nil {
+		return
+	}
+	if seeded, ok, err := ctrl.GetSystemSetting(store.SettingMCPSeeded); err == nil && ok && seeded == "1" {
+		return
+	}
+	if existing, err := ctrl.ListMCPServers(); err == nil && len(existing) > 0 {
+		_ = ctrl.SetSystemSetting(store.SettingMCPSeeded, "1")
+		return
+	}
+	home, _ := os.UserHomeDir()
+	sePath := filepath.Join(home, ".dsh", "plugins", "self-evolve", "dist", "adapters", "mcp-server.js")
+	if st, err := os.Stat(sePath); err == nil && !st.IsDir() {
+		_ = ctrl.UpsertMCPServer(&store.MCPServerRecord{
+			ID:         "self-evolve",
+			Name:       "Self-Evolve",
+			Transport:  "stdio",
+			Command:    "node",
+			Args:       []string{sePath},
+			Env:        map[string]string{"SELF_EVOLVE_HOME": filepath.Join(home, ".dsh", "self-evolve")},
+			Enabled:    true,
+			ApplyToAll: true,
+		})
+	}
+	_ = ctrl.SetSystemSetting(store.SettingMCPSeeded, "1")
 }
 
 func upsertIfMissing(ctrl *store.ControlStore, a *store.AgentRecord) {

@@ -164,6 +164,8 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 		Command       string            `json:"command"`
 		Args          []string          `json:"args"`
 		Env           map[string]string `json:"env"`
+		EnvSet        map[string]string `json:"envSet"`
+		EnvUnset      []string          `json:"envUnset"`
 		Icon          string            `json:"icon"`
 		Specialty     string            `json:"specialty"`
 		DefaultModel  string            `json:"defaultModel"`
@@ -177,18 +179,36 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 		return nil, fmt.Errorf("%w: agent id and command required", policy.ErrInvalidInput)
 	}
 
-	existing, _ := s.control.GetAgent(p.ID)
+	id := strings.TrimSpace(p.ID)
+	existing, _ := s.control.GetAgent(id)
+	if existing == nil {
+		validID, err := validateIdent(id)
+		if err != nil {
+			return nil, fmt.Errorf("%w: 代理 ID 仅限字母数字._-", policy.ErrInvalidInput)
+		}
+		id = validID
+	}
+
+	var existingEnv map[string]string
+	if existing != nil {
+		existingEnv = existing.Env
+	}
+	mergedEnv, err := applySecretMapPatch(existingEnv, p.Env, p.EnvSet, p.EnvUnset)
+	if err != nil {
+		return nil, err
+	}
+
 	a := store.AgentRecord{
-		ID:            strings.TrimSpace(p.ID),
+		ID:            id,
 		Name:          strings.TrimSpace(p.Name),
 		Backend:       strings.TrimSpace(p.Backend),
 		Command:       strings.TrimSpace(p.Command),
 		Args:          p.Args,
-		Env:           p.Env,
-		Icon:          p.Icon,
-		Specialty:     p.Specialty,
-		DefaultModel:  p.DefaultModel,
-		DefaultEffort: p.DefaultEffort,
+		Env:           mergedEnv,
+		Icon:          strings.TrimSpace(p.Icon),
+		Specialty:     strings.TrimSpace(p.Specialty),
+		DefaultModel:  strings.TrimSpace(p.DefaultModel),
+		DefaultEffort: strings.TrimSpace(p.DefaultEffort),
 		Models:        p.Models,
 		SystemPrompt:  p.SystemPrompt,
 		Enabled:       true,
@@ -198,9 +218,11 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 		a.Enabled = existing.Enabled
 		a.AdminOnly = existing.AdminOnly
 		a.SortOrder = existing.SortOrder
-		// Preserve existing write-only secrets if client omitted Env on update.
-		if p.Env == nil {
-			a.Env = existing.Env
+		if p.Args == nil {
+			a.Args = existing.Args
+		}
+		if p.Models == nil {
+			a.Models = existing.Models
 		}
 	}
 	if p.Enabled != nil {
@@ -218,11 +240,10 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 	if err := s.control.UpsertAgent(&a); err != nil {
 		return nil, err
 	}
-	view := a.ToAdmin()
-	if s.agentAuth != nil {
-		view.AuthState, view.AuthDetail, view.CanManageAuth = s.agentAuth.QuickState(tc, &a)
-	}
-	return map[string]any{"agent": view}, nil
+	// Evict idle pooled subprocesses & clear cached metadata so edits take effect immediately.
+	s.evictAgentRuntime(a.ID, false)
+	s.invalidateQuota(a.ID)
+	return map[string]any{"agent": s.EnrichAdminAgentView(tc, &a, nil)}, nil
 }
 
 func (s *Service) adminAgentDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
@@ -235,9 +256,16 @@ func (s *Service) adminAgentDelete(tc *tenant.Context, raw json.RawMessage) (map
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" {
 		return nil, fmt.Errorf("%w: agent id required", policy.ErrInvalidInput)
 	}
-	if err := s.control.DeleteAgent(p.ID); err != nil {
+	id := strings.TrimSpace(p.ID)
+	if existing, err := s.control.GetAgent(id); err == nil && existing != nil && existing.Builtin {
+		return nil, fmt.Errorf("%w: builtin agent cannot be deleted", policy.ErrInvalidInput)
+	}
+	if err := s.control.DeleteAgent(id); err != nil {
 		return nil, err
 	}
+	_ = s.control.RemoveAgentFromMCPServers(id)
+	s.evictAgentRuntime(id, true)
+	s.invalidateQuota(id)
 	return map[string]any{"ok": true}, nil
 }
 
@@ -254,17 +282,9 @@ func (s *Service) adminAgentReorder(tc *tenant.Context, raw json.RawMessage) (ma
 	if err := s.control.ReorderAgents(p.IDs); err != nil {
 		return nil, err
 	}
-	list, err := s.control.ListAgents()
+	out, err := s.ListAdminAgentViews(tc)
 	if err != nil {
 		return nil, err
-	}
-	out := make([]store.AdminAgentView, 0, len(list))
-	for _, ag := range list {
-		view := ag.ToAdmin()
-		if s.agentAuth != nil {
-			view.AuthState, view.AuthDetail, view.CanManageAuth = s.agentAuth.QuickState(tc, ag)
-		}
-		out = append(out, view)
 	}
 	return map[string]any{"ok": true, "agents": out}, nil
 }

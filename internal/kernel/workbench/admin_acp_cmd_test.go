@@ -1,0 +1,186 @@
+package workbench_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"im-xiaoming/internal/adapter/acp"
+	"im-xiaoming/internal/config"
+	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/journal"
+	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/kernel/workbench"
+	"im-xiaoming/internal/kernel/workspace"
+	"im-xiaoming/internal/store"
+)
+
+func TestAdminACPManagement_EnvPatchCloneRestartMCPAndEviction(t *testing.T) {
+	dir := t.TempDir()
+	ctrl, err := store.NewControlStore(dir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+
+	j := journal.NewEngine(dir)
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+	gate := policy.NewGate(p)
+	sb := sandbox.NewEngine(sandbox.ModeDisabled, true)
+	ws := workspace.NewManager(gate, sb)
+
+	acpAdapter := acp.NewAdapter(gate, sb)
+	acpAdapter.SetControlStore(ctrl)
+	defer acpAdapter.CloseAll()
+
+	rt := actor.NewRuntime(j, p, ws, gate, ctrl, acpAdapter)
+	defer rt.Close()
+
+	cfg := config.Default()
+	cfg.DataDir = dir
+	svc := workbench.NewService(cfg, ctrl, j, p, ws, gate, rt, nil)
+	svc.SetSystemController(acpAdapter, nil, sb)
+	authSvc := acp.NewAgentAuth(acpAdapter, "", dir, nil)
+	authSvc.SetControlStore(ctrl)
+	defer authSvc.Close()
+	svc.SetAgentAuthInspector(authSvc)
+
+	adminTC := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin, WorkspaceRoot: dir}
+	userTC := &tenant.Context{UserID: 2, Username: "member", Role: tenant.RoleUser, WorkspaceRoot: dir}
+
+	// 1. Upsert rejects invalid agent ID on creation.
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.agent.upsert", json.RawMessage(`{"id":"bad id/..","command":"/bin/true"}`))
+	require.ErrorIs(t, err, policy.ErrInvalidInput)
+
+	// 2. Create agent with full args, envSet, specialty, systemPrompt.
+	res, err := svc.Dispatch(context.Background(), adminTC, "admin.agent.upsert", json.RawMessage(`{
+		"id":"codex-main",
+		"name":"Codex Main",
+		"backend":"codex",
+		"command":"/bin/true",
+		"args":["-y","@agentclientprotocol/codex-acp@latest"],
+		"envSet":{"OPENAI_API_KEY":"sk-keep-me","CUSTOM_FLAG":"1"},
+		"specialty":"核心研发",
+		"defaultModel":"gpt-5",
+		"defaultEffort":"high",
+		"systemPrompt":"Be concise."
+	}`))
+	require.NoError(t, err)
+	view, ok := res["agent"].(store.AdminAgentView)
+	require.True(t, ok)
+	require.True(t, view.CommandFound)
+	require.Equal(t, []string{"-y", "@agentclientprotocol/codex-acp@latest"}, view.Args)
+	require.Equal(t, []string{"CUSTOM_FLAG", "OPENAI_API_KEY"}, view.EnvKeys)
+
+	// 3. Incremental envSet + envUnset preserves untouched write-only secrets and args.
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.agent.upsert", json.RawMessage(`{
+		"id":"codex-main",
+		"name":"Codex Main v2",
+		"backend":"codex",
+		"command":"/bin/true",
+		"envSet":{"EXTRA_KEY":"hello"},
+		"envUnset":["CUSTOM_FLAG"]
+	}`))
+	require.NoError(t, err)
+	saved, err := ctrl.GetAgent("codex-main")
+	require.NoError(t, err)
+	require.Equal(t, "sk-keep-me", saved.Env["OPENAI_API_KEY"])
+	require.Equal(t, "hello", saved.Env["EXTRA_KEY"])
+	_, stillHasFlag := saved.Env["CUSTOM_FLAG"]
+	require.False(t, stillHasFlag)
+	require.Equal(t, []string{"-y", "@agentclientprotocol/codex-acp@latest"}, saved.Args)
+
+	// 4. Clone in isolated mode creates dedicated agent-homes directory and strips source secrets.
+	cloneRes, err := svc.Dispatch(context.Background(), adminTC, "admin.agent.clone", json.RawMessage(`{
+		"sourceId":"codex-main",
+		"newId":"codex-alt",
+		"name":"Codex Alt Account",
+		"mode":"isolated"
+	}`))
+	require.NoError(t, err)
+	clonedView := cloneRes["agent"].(store.AdminAgentView)
+	require.True(t, clonedView.AdminOnly)
+	require.True(t, clonedView.HasIsolatedHome)
+
+	clonedRec, err := ctrl.GetAgent("codex-alt")
+	require.NoError(t, err)
+	require.Empty(t, clonedRec.Env["OPENAI_API_KEY"], "isolated clone must not copy source API key")
+	expectedHome := filepath.Join(dir, "agent-homes", "codex-alt")
+	require.Equal(t, expectedHome, clonedRec.Env["CODEX_HOME"])
+	st, statErr := os.Stat(expectedHome)
+	require.NoError(t, statErr)
+	require.True(t, st.IsDir())
+
+	// 5. Clone in persona mode copies env and customizes specialty/systemPrompt.
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.agent.clone", json.RawMessage(`{
+		"sourceId":"codex-main",
+		"newId":"codex-reviewer",
+		"name":"Code Reviewer",
+		"mode":"persona",
+		"specialty":"严格代码审阅",
+		"systemPrompt":"Review every PR carefully.",
+		"adminOnly":false
+	}`))
+	require.NoError(t, err)
+	reviewerRec, err := ctrl.GetAgent("codex-reviewer")
+	require.NoError(t, err)
+	require.Equal(t, "sk-keep-me", reviewerRec.Env["OPENAI_API_KEY"])
+	require.Equal(t, "严格代码审阅", reviewerRec.Specialty)
+	require.Equal(t, "Review every PR carefully.", reviewerRec.SystemPrompt)
+	require.False(t, reviewerRec.AdminOnly)
+
+	// 6. Non-admin forbidden from clone/restart/test/discover/mcp.
+	for _, cmd := range []string{"admin.agent.clone", "admin.agent.restart", "admin.agent.test", "admin.agent.discover", "admin.mcp.upsert", "admin.mcp.delete"} {
+		_, err = svc.Dispatch(context.Background(), userTC, cmd, json.RawMessage(`{}`))
+		require.ErrorIs(t, err, tenant.ErrForbidden, cmd)
+	}
+
+	// 7. MCP CRUD validates reserved names, URLs, and cleans up deleted agent references.
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.mcp.upsert", json.RawMessage(`{
+		"id":"privacy-exec","transport":"stdio","command":"/bin/true"
+	}`))
+	require.ErrorIs(t, err, policy.ErrInvalidInput)
+
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.mcp.upsert", json.RawMessage(`{
+		"id":"docs-http","name":"Docs MCP","transport":"http","url":"https://docs.example.com/mcp",
+		"headerSet":{"Authorization":"Bearer tok123"},
+		"applyToAll":false,"agentIds":["codex-reviewer","codex-main"]
+	}`))
+	require.NoError(t, err)
+	mcpRec, err := ctrl.GetMCPServer("docs-http")
+	require.NoError(t, err)
+	require.Equal(t, "Bearer tok123", mcpRec.Headers["Authorization"])
+	require.Equal(t, []string{"codex-reviewer", "codex-main"}, mcpRec.AgentIDs)
+
+	// Deleting codex-reviewer removes it from MCP agentIds automatically.
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.agent.delete", json.RawMessage(`{"id":"codex-reviewer"}`))
+	require.NoError(t, err)
+	mcpRecAfter, err := ctrl.GetMCPServer("docs-http")
+	require.NoError(t, err)
+	require.Equal(t, []string{"codex-main"}, mcpRecAfter.AgentIDs)
+
+	// 8. Test command works for missing binary draft & discover returns catalog.
+	testRes, err := svc.Dispatch(context.Background(), adminTC, "admin.agent.test", json.RawMessage(`{
+		"command":"/definitely/not/existing/acp-bin","backend":"custom-acp"
+	}`))
+	require.NoError(t, err)
+	tr := testRes["result"].(*acp.AgentTestResult)
+	require.False(t, tr.OK)
+	require.False(t, tr.CommandFound)
+
+	discRes, err := svc.Dispatch(context.Background(), adminTC, "admin.agent.discover", json.RawMessage(`{}`))
+	require.NoError(t, err)
+	require.NotEmpty(t, discRes["templates"])
+
+	// 9. Restart command succeeds on existing agent.
+	restartRes, err := svc.Dispatch(context.Background(), adminTC, "admin.agent.restart", json.RawMessage(`{"id":"codex-main","force":true}`))
+	require.NoError(t, err)
+	require.Equal(t, true, restartRes["ok"])
+}

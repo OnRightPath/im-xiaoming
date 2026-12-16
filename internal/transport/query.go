@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"im-xiaoming/internal/adapter/acp"
 	"im-xiaoming/internal/adapter/docx"
 	"im-xiaoming/internal/adapter/preview"
 	"im-xiaoming/internal/adapter/quota"
@@ -832,22 +833,65 @@ func (s *Server) HandleQueryHostMetrics(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) HandleQueryHostDirs(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
-	if !tc.IsAdmin() {
-		writeErr(w, http.StatusForbidden, "admin required")
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if strings.ContainsRune(reqPath, 0) {
+		writeErr(w, http.StatusBadRequest, "invalid path")
 		return
 	}
-	base := strings.TrimSpace(r.URL.Query().Get("path"))
-	if base == "" {
+
+	var base, root, parent string
+	if tc.IsAdmin() {
 		home, _ := os.UserHomeDir()
-		if cand := strings.TrimSpace(s.cfg.AdminProjectsDir); cand != "" {
-			if st, err := os.Stat(cand); err == nil && st.IsDir() {
-				base = cand
+		if reqPath == "~" && home != "" {
+			reqPath = home
+		} else if strings.HasPrefix(reqPath, "~/") && home != "" {
+			reqPath = filepath.Join(home, strings.TrimPrefix(reqPath, "~/"))
+		}
+		if reqPath == "" {
+			if cand := strings.TrimSpace(s.cfg.AdminProjectsDir); cand != "" {
+				if st, err := os.Stat(cand); err == nil && st.IsDir() {
+					reqPath = cand
+				}
+			}
+			if reqPath == "" {
+				reqPath = home
 			}
 		}
-		if base == "" {
-			base = home
+		if reqPath == "" {
+			writeErr(w, http.StatusBadRequest, "no browsable directory available")
+			return
+		}
+		cleanBase, err := filepath.Abs(filepath.Clean(reqPath))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		base = cleanBase
+		if p := filepath.Dir(base); p != base {
+			parent = p
+		}
+	} else {
+		safeRoot, err := tenant.ResolveInside(tc.WorkspaceRoot, ".")
+		if err != nil {
+			writeErr(w, http.StatusForbidden, "workspace root unavailable")
+			return
+		}
+		target := reqPath
+		if target == "" {
+			target = "."
+		}
+		safeBase, err := tenant.ResolveInside(safeRoot, target)
+		if err != nil {
+			writeErr(w, http.StatusForbidden, "path outside workspace root")
+			return
+		}
+		root = safeRoot
+		base = safeBase
+		if base != safeRoot {
+			parent = filepath.Dir(base)
 		}
 	}
+
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -860,17 +904,38 @@ func (s *Server) HandleQueryHostDirs(w http.ResponseWriter, r *http.Request, tc 
 	}
 	var dirs []dirItem
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == "_archives" {
+		if strings.HasPrefix(e.Name(), ".") || e.Name() == "_archives" {
 			continue
 		}
 		full := filepath.Join(base, e.Name())
+		isDir := e.IsDir()
+		if !isDir && e.Type()&os.ModeSymlink != 0 {
+			if st, statErr := os.Stat(full); statErr == nil && st.IsDir() {
+				isDir = true
+			}
+		}
+		if !isDir {
+			continue
+		}
+		if !tc.IsAdmin() {
+			resolved, resErr := tenant.ResolveInside(root, full)
+			if resErr != nil {
+				continue
+			}
+			full = resolved
+		}
 		_, gitErr := os.Stat(filepath.Join(full, ".git"))
 		dirs = append(dirs, dirItem{Name: e.Name(), Path: full, IsGit: gitErr == nil})
 	}
 	if dirs == nil {
 		dirs = []dirItem{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"base": base, "parent": filepath.Dir(base), "dirs": dirs})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"base":   base,
+		"parent": parent,
+		"root":   root,
+		"dirs":   dirs,
+	})
 }
 
 func (s *Server) HandleQueryAdminOverview(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -879,14 +944,9 @@ func (s *Server) HandleQueryAdminOverview(w http.ResponseWriter, r *http.Request
 		return
 	}
 	users, _ := s.control.ListUsers()
-	rawAgents, _ := s.control.ListAgents()
-	adminAgents := make([]any, 0, len(rawAgents))
-	for _, a := range rawAgents {
-		v := a.ToAdmin()
-		if s.agentAuth != nil {
-			v.AuthState, v.AuthDetail, v.CanManageAuth = s.agentAuth.QuickState(tc, a)
-		}
-		adminAgents = append(adminAgents, v)
+	adminAgents, _ := s.workbench.ListAdminAgentViews(tc)
+	if adminAgents == nil {
+		adminAgents = []store.AdminAgentView{}
 	}
 	pricing, _ := s.control.ListPricing()
 	var pricingSync any
@@ -894,12 +954,14 @@ func (s *Server) HandleQueryAdminOverview(w http.ResponseWriter, r *http.Request
 		pricingSync = s.pricing.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"users":       users,
-		"agents":      adminAgents,
-		"pricing":     pricing,
-		"pricingSync": pricingSync,
-		"sandbox":     s.sandbox.Status(),
-		"privacy":     s.privacy.StatusForUser(r.Context(), tc.UserID),
-		"system":      s.workbench.SystemSnapshot(r.Context()),
+		"users":           users,
+		"agents":          adminAgents,
+		"mcpServers":      s.workbench.ListAdminMCPViews(),
+		"providerCatalog": acp.ProviderCatalog(),
+		"pricing":         pricing,
+		"pricingSync":     pricingSync,
+		"sandbox":         s.sandbox.Status(),
+		"privacy":         s.privacy.StatusForUser(r.Context(), tc.UserID),
+		"system":          s.workbench.SystemSnapshot(r.Context()),
 	})
 }

@@ -129,6 +129,7 @@ func Build(cfg config.Config) (*Container, error) {
 	gate := policy.NewGate(proj)
 	ws := workspace.NewManager(gate, sb)
 	acpAdapter := acp.NewAdapter(gate, sb, cfg.ACPIdleTTL)
+	acpAdapter.SetControlStore(ctrl)
 	addCleanup(func() { acpAdapter.CloseAll() })
 	acpAdapter.SetNonAdminAuthPolicy(cfg.NonAdminAuthPolicy)
 	privacyMountRoot := filepath.Join(cfg.DataDir, "runtime", "privacyfs")
@@ -196,6 +197,9 @@ func Build(cfg config.Config) (*Container, error) {
 	// Production seeds ONLY real verified host ACP agents; studio-agent is only seeded in tests.
 	acp.SeedAgents(ctrl, cfg.StudioAgentBin, cfg.ManagedCodexAccountsDir)
 	acp.SeedRelayProfilesFromAgents(ctrl)
+	if cfg.StudioAgentBin == "" {
+		acp.SeedDefaultMCPServers(ctrl)
+	}
 
 	// In production mode, seed built-in model pricing and auto-refresh from llmapiprices.xyz every 6h.
 	if cfg.StudioAgentBin == "" {
@@ -268,6 +272,7 @@ func Build(cfg config.Config) (*Container, error) {
 	agentAuth := acp.NewAgentAuth(acpAdapter, cfg.ManagedCodexAccountsDir, cfg.DataDir, quotaReader.Invalidate)
 	agentAuth.SetControlStore(ctrl)
 	wb.SetAgentAuthInspector(agentAuth)
+	wb.SetQuotaInvalidator(quotaReader.Invalidate)
 	srv := transport.NewServer(cfg, auth, ctrl, j, proj, ws, gate, sb, privacyGuard, rt, wb, pricingSync, quotaReader)
 	srv.SetAgentAuth(agentAuth)
 	reaperStop := make(chan struct{})

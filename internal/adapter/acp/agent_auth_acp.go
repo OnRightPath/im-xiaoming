@@ -219,21 +219,10 @@ func loginMethods(ag *store.AgentRecord, advertised []sdk.AuthMethod) []acpLogin
 			seen[m.ID] = true
 		}
 	}
-	// Known fallbacks use only the registered CLI and literal login arguments.
-	switch {
-	case ag.Backend == "kimi" && filepath.Base(ag.Command) == "kimi":
-		add(acpLoginMethod{AuthMethod: AuthMethod{"cli:kimi", "Kimi Code 登录"}, kind: "terminal", bin: ag.Command, args: []string{"login"}})
-	case ag.Backend == "opencode" && filepath.Base(ag.Command) == "opencode":
-		add(acpLoginMethod{AuthMethod: AuthMethod{"cli:opencode", "OpenCode 供应商登录"}, kind: "terminal", bin: ag.Command, args: []string{"auth", "login"}})
-	case ag.Backend == "claude":
-		bin := ag.Command
-		if filepath.Base(bin) != "claude" {
-			home, _ := os.UserHomeDir()
-			bin = findBin([]string{"claude"}, []string{filepath.Join(home, ".local", "bin")})
-		}
-		if bin != "" {
-			add(acpLoginMethod{AuthMethod: AuthMethod{"cli:claude", "Claude 订阅"}, kind: "terminal", bin: bin, args: []string{"auth", "login", "--claudeai"}})
-			add(acpLoginMethod{AuthMethod: AuthMethod{"cli:console", "Anthropic Console"}, kind: "terminal", bin: bin, args: []string{"auth", "login", "--console"}})
+	// Known fallbacks use only the registered CLI and literal login arguments via ProviderDescriptor.
+	if desc := LookupProvider(ag); desc != nil && desc.CLILoginMethods != nil {
+		for _, m := range desc.CLILoginMethods(ag) {
+			add(m)
 		}
 	}
 	for _, m := range advertised {
@@ -493,12 +482,12 @@ func (s *AgentAuth) loginTerminal(ctx context.Context, tc *tenant.Context, ag *s
 }
 
 func loginLinkAllowed(backend, link string) bool {
-	switch backend {
-	case "claude":
-		return validAuthURL(link, "claude.ai") || validAuthURL(link, "console.anthropic.com") || validAuthURL(link, "platform.claude.com")
-	case "kimi":
-		return validAuthURL(link, "www.kimi.com") || validAuthURL(link, "www.kimi.ai") || validAuthURL(link, "kimi.com") || validAuthURL(link, "kimi.ai")
-	default:
-		return false
+	if desc := LookupProviderByID(backend); desc != nil {
+		for _, domain := range desc.AllowedLoginDomains {
+			if validAuthURL(link, domain) {
+				return true
+			}
+		}
 	}
+	return false
 }

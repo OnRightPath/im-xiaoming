@@ -5,6 +5,7 @@ import {
   Activity,
   Bot,
   DollarSign,
+  Plug,
   Plus,
   SlidersHorizontal,
   Sparkles,
@@ -12,12 +13,14 @@ import {
   X,
 } from 'lucide-vue-next'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
-import type { Agent, User } from '@/kernel/types'
+import type { Agent, DiscoveredAgent, MCPServer, ProviderTemplate, User } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 import { useModalDialog } from '@/utils/useModalDialog'
-import GlassSwitch from './settings/GlassSwitch.vue'
 import SettingsAccountPane from './settings/SettingsAccountPane.vue'
+import type { AgentClonePayload } from './settings/SettingsAgentCloneDrawer.vue'
+import type { AgentSavePayload } from './settings/SettingsAgentDrawer.vue'
+import type { McpSavePayload } from './settings/SettingsMcpDrawer.vue'
 import type { PricingRule, PricingSyncStatus } from './settings/SettingsPricingPane.vue'
 import type { SkillItem } from './settings/SettingsSkillsPane.vue'
 import type SettingsSystemPaneType from './settings/SettingsSystemPane.vue'
@@ -25,6 +28,10 @@ import type { SystemSnapshot } from './settings/SettingsSystemPane.vue'
 import './settings/settings.css'
 
 const SettingsAgentsPane = defineAsyncComponent(() => import('./settings/SettingsAgentsPane.vue'))
+const SettingsAgentDrawer = defineAsyncComponent(() => import('./settings/SettingsAgentDrawer.vue'))
+const SettingsAgentCloneDrawer = defineAsyncComponent(() => import('./settings/SettingsAgentCloneDrawer.vue'))
+const SettingsMcpPane = defineAsyncComponent(() => import('./settings/SettingsMcpPane.vue'))
+const SettingsMcpDrawer = defineAsyncComponent(() => import('./settings/SettingsMcpDrawer.vue'))
 const SettingsKernelPane = defineAsyncComponent(() => import('./settings/SettingsKernelPane.vue'))
 const SettingsPricingPane = defineAsyncComponent(() => import('./settings/SettingsPricingPane.vue'))
 const SettingsSkillsPane = defineAsyncComponent(() => import('./settings/SettingsSkillsPane.vue'))
@@ -40,10 +47,12 @@ let loadVersion = 0
 const sameSession = () => studio.sessionEpoch === epoch
 
 type Tab = 'account' | 'agents' | 'skills' | 'system' | 'pricing' | 'journal'
+type AgentsSubTab = 'list' | 'mcp'
 type SystemSubTab = 'settings' | 'family'
-type DrawerMode = null | 'agent' | 'skill' | 'user' | 'pricing'
+type DrawerMode = null | 'agent' | 'clone' | 'mcp' | 'skill' | 'user' | 'pricing'
 
 const tab = ref<Tab>(props.loginAgentId ? 'agents' : 'account')
+const agentsSubTab = ref<AgentsSubTab>('list')
 const systemSubTab = ref<SystemSubTab>('settings')
 const drawerMode = ref<DrawerMode>(null)
 const drawerEditing = ref(false)
@@ -57,6 +66,8 @@ const userInitials = computed(() =>
 const adminData = ref<{
   users: User[]
   agents: Agent[]
+  mcpServers: MCPServer[]
+  providerCatalog: ProviderTemplate[]
   pricing: PricingRule[]
   pricingSync: PricingSyncStatus | null
   sandbox: Record<string, any>
@@ -64,6 +75,8 @@ const adminData = ref<{
 }>({
   users: [],
   agents: [],
+  mcpServers: [],
+  providerCatalog: [],
   pricing: [],
   pricingSync: null,
   sandbox: {},
@@ -74,6 +87,7 @@ const syncingPricing = ref(false)
 const savingSystemKey = ref('')
 const reclaimingSystem = ref(false)
 const busyAgentId = ref('')
+const busyMcpId = ref('')
 const reorderingAgents = ref(false)
 const busyUserId = ref<number | null>(null)
 const systemPaneRef = ref<InstanceType<typeof SettingsSystemPaneType> | null>(null)
@@ -93,21 +107,9 @@ function showToast(text: string, tone: 'ok' | 'err' = 'ok') {
 }
 
 // Drawer drafts
-const agentDraft = ref({
-  id: '',
-  name: '',
-  backend: 'acp',
-  command: '',
-  defaultModel: '',
-  defaultEffort: '',
-  specialty: '',
-  adminOnly: false,
-  enabled: true,
-  args: undefined as string[] | undefined,
-  icon: '',
-  models: undefined as string[] | undefined,
-  systemPrompt: '',
-})
+const editingAgent = ref<Agent | null>(null)
+const cloningAgent = ref<Agent | null>(null)
+const editingMcp = ref<MCPServer | null>(null)
 
 const skillDraft = ref({
   name: '',
@@ -147,6 +149,13 @@ const headerMeta = computed(() => {
         actionLabel: '',
       }
     case 'agents':
+      if (isAdmin.value && agentsSubTab.value === 'mcp') {
+        return {
+          title: tr("ACP 代理"),
+          sub: tr("MCP 工具 · 共 {0} 项自定义服务", [adminData.value.mcpServers.length]),
+          actionLabel: tr("新增 MCP"),
+        }
+      }
       return {
         title: tr("ACP 代理"),
         sub: tr("已启用 {0} / {1} 个代理", [activeAgentsCount.value, visibleAgents.value.length]),
@@ -206,6 +215,8 @@ async function loadData() {
     adminData.value = {
       users: ov.users || [],
       agents: ov.agents || [],
+      mcpServers: ov.mcpServers || [],
+      providerCatalog: ov.providerCatalog || [],
       pricing: ov.pricing || [],
       pricingSync: ov.pricingSync || null,
       sandbox: ov.sandbox || {},
@@ -221,7 +232,11 @@ function switchTab(next: Tab) {
 
 function triggerHeaderAction() {
   if (tab.value === 'agents' && isAdmin.value) {
-    openAgentDrawer(null)
+    if (agentsSubTab.value === 'mcp') {
+      openMcpDrawer(null)
+    } else {
+      openAgentDrawer(null)
+    }
   } else if (tab.value === 'skills') {
     openSkillDrawer(null)
   } else if (tab.value === 'system' && systemSubTab.value === 'family' && isAdmin.value) {
@@ -234,66 +249,29 @@ function triggerHeaderAction() {
 function closeDrawer() {
   drawerMode.value = null
   drawerEditing.value = false
+  editingAgent.value = null
+  cloningAgent.value = null
+  editingMcp.value = null
 }
 
 // ── Agents CRUD ──
 function openAgentDrawer(existing: Agent | null) {
   drawerEditing.value = Boolean(existing)
-  if (existing) {
-    agentDraft.value = {
-      id: existing.id,
-      name: existing.name || existing.id,
-      backend: existing.backend || 'acp',
-      command: existing.command || '',
-      defaultModel: existing.defaultModel || '',
-      defaultEffort: existing.defaultEffort || '',
-      specialty: existing.specialty || '',
-      adminOnly: Boolean(existing.adminOnly),
-      enabled: existing.enabled !== false,
-      args: existing.args,
-      icon: existing.icon || '',
-      models: existing.models,
-      systemPrompt: existing.systemPrompt || '',
-    }
-  } else {
-    agentDraft.value = {
-      id: '',
-      name: '',
-      backend: 'acp',
-      command: '',
-      defaultModel: '',
-      defaultEffort: '',
-      specialty: '',
-      adminOnly: false,
-      enabled: true,
-      args: undefined,
-      icon: '',
-      models: undefined,
-      systemPrompt: '',
-    }
-  }
+  editingAgent.value = existing
   drawerMode.value = 'agent'
 }
 
-async function saveAgent() {
-  if (!agentDraft.value.id.trim() || !agentDraft.value.command.trim() || savingDrawer.value) return
+function openCloneDrawer(source: Agent) {
+  cloningAgent.value = source
+  drawerEditing.value = false
+  drawerMode.value = 'clone'
+}
+
+async function saveAgent(payload: AgentSavePayload) {
+  if (!payload.id.trim() || !payload.command.trim() || savingDrawer.value) return
   savingDrawer.value = true
   try {
-    await dispatchCommand('admin.agent.upsert', {
-      id: agentDraft.value.id.trim(),
-      name: agentDraft.value.name.trim(),
-      backend: agentDraft.value.backend.trim() || 'acp',
-      command: agentDraft.value.command.trim(),
-      defaultModel: agentDraft.value.defaultModel.trim(),
-      defaultEffort: agentDraft.value.defaultEffort.trim(),
-      specialty: agentDraft.value.specialty.trim(),
-      adminOnly: agentDraft.value.adminOnly,
-      enabled: agentDraft.value.enabled,
-      args: agentDraft.value.args,
-      icon: agentDraft.value.icon,
-      models: agentDraft.value.models,
-      systemPrompt: agentDraft.value.systemPrompt,
-    })
+    await dispatchCommand('admin.agent.upsert', { ...payload })
     closeDrawer()
     showToast(tr("已保存 ACP 代理"))
     await loadData()
@@ -302,6 +280,129 @@ async function saveAgent() {
     showToast(err?.message || tr("保存代理失败"), 'err')
   } finally {
     savingDrawer.value = false
+  }
+}
+
+async function cloneAgent(payload: AgentClonePayload) {
+  if (!payload.newId.trim() || savingDrawer.value) return
+  savingDrawer.value = true
+  try {
+    await dispatchCommand('admin.agent.clone', { ...payload })
+    closeDrawer()
+    showToast(tr("已克隆代理 {0}", [payload.name || payload.newId]))
+    await loadData()
+    if (sameSession()) await studio.boot()
+  } catch (err: any) {
+    showToast(err?.message || tr("克隆代理失败"), 'err')
+  } finally {
+    savingDrawer.value = false
+  }
+}
+
+async function registerDiscoveredAgent(item: DiscoveredAgent) {
+  if (busyAgentId.value) return
+  busyAgentId.value = item.id
+  try {
+    await dispatchCommand('admin.agent.upsert', {
+      id: item.id,
+      name: item.name,
+      backend: item.backend,
+      command: item.command,
+      args: item.args,
+      envSet: item.env,
+      icon: item.icon,
+      specialty: item.specialty,
+      defaultEffort: item.defaultEffort,
+      enabled: true,
+    })
+    showToast(tr("已注册代理 {0}", [item.name]))
+    await loadData()
+    if (sameSession()) await studio.boot()
+  } catch (err: any) {
+    showToast(err?.message || tr("注册代理失败"), 'err')
+  } finally {
+    busyAgentId.value = ''
+  }
+}
+
+async function restartAgent(agent: Agent) {
+  if (busyAgentId.value) return
+  busyAgentId.value = agent.id
+  try {
+    const res = await dispatchCommand<{ evictedConnections?: number }>('admin.agent.restart', {
+      id: agent.id,
+      force: false,
+    })
+    const count = Number(res?.evictedConnections || 0)
+    showToast(tr("已回收 {0} 的 {1} 个连接并清空缓存", [agent.name, count]))
+    await loadData()
+  } catch (err: any) {
+    showToast(err?.message || tr("重启代理失败"), 'err')
+  } finally {
+    busyAgentId.value = ''
+  }
+}
+
+// ── MCP CRUD ──
+function openMcpDrawer(existing: MCPServer | null) {
+  drawerEditing.value = Boolean(existing)
+  editingMcp.value = existing
+  drawerMode.value = 'mcp'
+}
+
+async function saveMcp(payload: McpSavePayload) {
+  if (!payload.id.trim() || savingDrawer.value) return
+  savingDrawer.value = true
+  try {
+    const res = await dispatchCommand<{ mcpServers?: MCPServer[] }>('admin.mcp.upsert', { ...payload })
+    if (Array.isArray(res?.mcpServers)) {
+      adminData.value = { ...adminData.value, mcpServers: res.mcpServers }
+    }
+    closeDrawer()
+    showToast(tr("已保存 MCP 服务"))
+  } catch (err: any) {
+    showToast(err?.message || tr("保存 MCP 服务失败"), 'err')
+  } finally {
+    savingDrawer.value = false
+  }
+}
+
+async function toggleMcpEnabled(mcp: MCPServer) {
+  if (busyMcpId.value) return
+  busyMcpId.value = mcp.id
+  try {
+    const nextEnabled = mcp.enabled === false
+    const res = await dispatchCommand<{ mcpServers?: MCPServer[] }>('admin.mcp.upsert', {
+      id: mcp.id,
+      name: mcp.name,
+      transport: mcp.transport,
+      command: mcp.command,
+      args: mcp.args,
+      url: mcp.url,
+      applyToAll: mcp.applyToAll,
+      agentIds: mcp.agentIds,
+      enabled: nextEnabled,
+    })
+    if (Array.isArray(res?.mcpServers)) {
+      adminData.value = { ...adminData.value, mcpServers: res.mcpServers }
+    }
+    showToast(nextEnabled ? tr("已启用 MCP {0}", [mcp.name]) : tr("已停用 MCP {0}", [mcp.name]))
+  } catch (err: any) {
+    showToast(err?.message || tr("更新 MCP 状态失败"), 'err')
+  } finally {
+    busyMcpId.value = ''
+  }
+}
+
+async function deleteMcp(id: string) {
+  try {
+    const res = await dispatchCommand<{ mcpServers?: MCPServer[] }>('admin.mcp.delete', { id })
+    if (Array.isArray(res?.mcpServers)) {
+      adminData.value = { ...adminData.value, mcpServers: res.mcpServers }
+    }
+    showToast(tr("已删除 MCP {0}", [id]))
+  } catch (err: any) {
+    showToast(err?.message || tr("删除 MCP 失败"), 'err')
   }
 }
 
@@ -491,6 +592,19 @@ async function updateUserQuota(u: User, quotaLimitDay: number) {
     await loadData()
   } catch (err: any) {
     showToast(err?.message || tr("更新额度失败"), 'err')
+  } finally {
+    busyUserId.value = null
+  }
+}
+
+async function updateUserPermissions(u: User, allowedAgents: string[], allowedModels: string[]) {
+  busyUserId.value = u.id
+  try {
+    await dispatchCommand('admin.user.update', { id: u.id, allowedAgents, allowedModels })
+    showToast(tr("已更新 @{0} 的代理权限", [u.username]))
+    await loadData()
+  } catch (err: any) {
+    showToast(err?.message || tr("更新成员权限失败"), 'err')
   } finally {
     busyUserId.value = null
   }
@@ -790,20 +904,61 @@ onBeforeUnmount(() => {
             @close="emit('close')"
           />
 
-          <SettingsAgentsPane
-            v-else-if="tab === 'agents'"
-            :agents="visibleAgents"
-            :is-admin="isAdmin"
-            :busy-id="busyAgentId"
-            :reordering="reorderingAgents"
-            :login-agent-id="props.loginAgentId"
-            :auth-needed-ids="studio.agentAuthNeeded"
-            @auth-changed="onAgentAuthChanged($event)"
-            @edit="openAgentDrawer($event)"
-            @toggle-enabled="toggleAgentEnabled($event)"
-            @delete="deleteAgent($event)"
-            @reorder="reorderAgents($event)"
-          />
+          <div v-else-if="tab === 'agents'" class="set-stack">
+            <div v-if="isAdmin" class="set-seg-row" role="tablist" :aria-label="tr('ACP 代理视图')">
+              <button
+                type="button"
+                role="tab"
+                class="set-seg-chip agents-sub-chip"
+                :aria-selected="agentsSubTab === 'list'"
+                :class="{ active: agentsSubTab === 'list' }"
+                @click="agentsSubTab = 'list'"
+              >
+                <Bot :size="13.5" />
+                <span>{{ tr("代理列表") }}</span>
+                <span class="agents-sub-count mono">{{ visibleAgents.length }}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="set-seg-chip agents-sub-chip"
+                :aria-selected="agentsSubTab === 'mcp'"
+                :class="{ active: agentsSubTab === 'mcp' }"
+                @click="agentsSubTab = 'mcp'"
+              >
+                <Plug :size="13.5" />
+                <span>{{ tr("MCP 工具") }}</span>
+                <span class="agents-sub-count mono">{{ adminData.mcpServers.length }}</span>
+              </button>
+            </div>
+
+            <SettingsAgentsPane
+              v-if="!isAdmin || agentsSubTab === 'list'"
+              :agents="visibleAgents"
+              :is-admin="isAdmin"
+              :busy-id="busyAgentId"
+              :reordering="reorderingAgents"
+              :login-agent-id="props.loginAgentId"
+              :auth-needed-ids="studio.agentAuthNeeded"
+              @auth-changed="onAgentAuthChanged($event)"
+              @edit="openAgentDrawer($event)"
+              @clone="openCloneDrawer($event)"
+              @restart="restartAgent($event)"
+              @register-discovered="registerDiscoveredAgent($event)"
+              @toggle-enabled="toggleAgentEnabled($event)"
+              @delete="deleteAgent($event)"
+              @reorder="reorderAgents($event)"
+            />
+
+            <SettingsMcpPane
+              v-else
+              :servers="adminData.mcpServers"
+              :busy-id="busyMcpId"
+              @edit="openMcpDrawer($event)"
+              @toggle-enabled="toggleMcpEnabled($event)"
+              @delete="deleteMcp($event)"
+            />
+          </div>
 
           <SettingsSkillsPane
             v-else-if="tab === 'skills'"
@@ -818,6 +973,7 @@ onBeforeUnmount(() => {
             v-model:sub-tab="systemSubTab"
             :system="adminData.system"
             :users="adminData.users"
+            :agents="adminData.agents"
             :current-username="auth.user?.username"
             :busy-user-id="busyUserId"
             :saving-key="savingSystemKey"
@@ -827,6 +983,7 @@ onBeforeUnmount(() => {
             @toggle-disabled="toggleUserDisabled($event)"
             @reset-password="resetUserPassword"
             @update-quota="updateUserQuota"
+            @update-permissions="updateUserPermissions"
           />
 
           <SettingsPricingPane
@@ -852,7 +1009,30 @@ onBeforeUnmount(() => {
             class="set-drawer-veil"
             @mousedown.self="closeDrawer"
           >
-            <div class="set-drawer" :class="{ wide: drawerMode === 'skill' }">
+            <SettingsAgentDrawer
+              v-if="drawerMode === 'agent'"
+              :agent="editingAgent"
+              :templates="adminData.providerCatalog"
+              :saving="savingDrawer"
+              @close="closeDrawer"
+              @save="saveAgent"
+            />
+            <SettingsAgentCloneDrawer
+              v-else-if="drawerMode === 'clone' && cloningAgent"
+              :source="cloningAgent"
+              :saving="savingDrawer"
+              @close="closeDrawer"
+              @clone="cloneAgent"
+            />
+            <SettingsMcpDrawer
+              v-else-if="drawerMode === 'mcp'"
+              :mcp="editingMcp"
+              :agents="adminData.agents"
+              :saving="savingDrawer"
+              @close="closeDrawer"
+              @save="saveMcp"
+            />
+            <div v-else class="set-drawer" :class="{ wide: drawerMode === 'skill' }">
               <div class="set-drawer-head">
                 <h3 class="set-drawer-title">{{ drawerTitle }}</h3>
                 <button type="button" class="icon-btn set-close-btn" @click="closeDrawer">
@@ -860,63 +1040,8 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
-              <!-- Drawer: Agent -->
-              <div v-if="drawerMode === 'agent'" class="set-drawer-body">
-                <div class="set-field-grid2">
-                  <label class="set-field-group">
-                    <span class="set-field-label">{{ tr("代理 ID") }}</span>
-                    <input
-                      v-model="agentDraft.id"
-                      class="field mono"
-                      :disabled="drawerEditing"
-                      :placeholder="tr('如 claude')"
-                    />
-                  </label>
-                  <label class="set-field-group">
-                    <span class="set-field-label">{{ tr("显示名称") }}</span>
-                    <input v-model="agentDraft.name" class="field" :placeholder="tr('如 Claude Code')" />
-                  </label>
-                </div>
-
-                <label class="set-field-group">
-                  <span class="set-field-label">{{ tr("ACP 可执行命令路径") }}</span>
-                  <input
-                    v-model="agentDraft.command"
-                    class="field mono"
-                    :placeholder="tr('如 /usr/local/bin/claude-acp')"
-                  />
-                </label>
-
-                <div class="set-field-grid2">
-                  <label class="set-field-group">
-                    <span class="set-field-label">{{ tr("协议后端") }}</span>
-                    <input v-model="agentDraft.backend" class="field mono" placeholder="acp" />
-                  </label>
-                  <label class="set-field-group">
-                    <span class="set-field-label">{{ tr("默认模型") }}</span>
-                    <input v-model="agentDraft.defaultModel" class="field mono" :placeholder="tr('可选')" />
-                  </label>
-                </div>
-
-                <div class="set-switch-row">
-                  <div class="set-switch-meta">
-                    <span class="set-switch-title">{{ tr("仅管理员可见") }}</span>
-                    <span class="set-switch-sub">{{ tr("开启后普通成员无法选择该代理") }}</span>
-                  </div>
-                  <GlassSwitch v-model="agentDraft.adminOnly" :label="tr('仅管理员可见')" />
-                </div>
-
-                <div class="set-switch-row">
-                  <div class="set-switch-meta">
-                    <span class="set-switch-title">{{ tr("启用该代理") }}</span>
-                    <span class="set-switch-sub">{{ tr("关闭后将从新建对话列表隐藏") }}</span>
-                  </div>
-                  <GlassSwitch v-model="agentDraft.enabled" :label="tr('启用该代理')" />
-                </div>
-              </div>
-
               <!-- Drawer: Skill -->
-              <div v-else-if="drawerMode === 'skill'" class="set-drawer-body">
+              <div v-if="drawerMode === 'skill'" class="set-drawer-body">
                 <label class="set-field-group">
                   <span class="set-field-label">{{ tr("技能目录名") }}</span>
                   <input
@@ -1028,16 +1153,7 @@ onBeforeUnmount(() => {
               <div class="set-drawer-foot">
                 <button type="button" class="btn btn-ghost" @click="closeDrawer">{{ tr("取消") }}</button>
                 <button
-                  v-if="drawerMode === 'agent'"
-                  type="button"
-                  class="btn btn-primary"
-                  :disabled="savingDrawer || !agentDraft.id.trim() || !agentDraft.command.trim()"
-                  @click="saveAgent"
-                >
-                  {{ savingDrawer ? tr("保存中") : tr("保存代理") }}
-                </button>
-                <button
-                  v-else-if="drawerMode === 'skill'"
+                  v-if="drawerMode === 'skill'"
                   type="button"
                   class="btn btn-primary"
                   :disabled="savingDrawer || !skillDraft.name.trim()"
@@ -1091,5 +1207,16 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   font-size: 12.5px;
   resize: vertical;
+}
+
+.agents-sub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agents-sub-count {
+  font-size: 11px;
+  opacity: 0.72;
 }
 </style>

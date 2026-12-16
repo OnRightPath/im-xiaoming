@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"im-xiaoming/internal/adapter/acp"
 	"im-xiaoming/internal/adapter/pricing"
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
@@ -40,6 +41,19 @@ type AgentAuthInspector interface {
 	QuickState(tc *tenant.Context, ag *store.AgentRecord) (state string, detail string, canManage bool)
 }
 
+// AgentHomeInspector optionally exposes isolated home metadata for agent auth services.
+type AgentHomeInspector interface {
+	AgentHomesDir() string
+	HasIsolatedHome(ag *store.AgentRecord) bool
+}
+
+// AgentRuntimeController optionally provides per-agent pool inspection, eviction, and live probing.
+type AgentRuntimeController interface {
+	EvictAgent(agentID string, includeInFlight bool) int
+	AgentPoolStats() map[string]acp.AgentRuntimeStats
+	TestAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd string) *acp.AgentTestResult
+}
+
 var safeIdentRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // Service is the domain Application Command Service between HTTP transport and the Kernel.
@@ -53,11 +67,13 @@ type Service struct {
 	policy        *policy.Gate
 	actor         *actor.Runtime
 	pricing       *pricing.Syncer
-	privacy       *privacy.Guard
-	sysRuntime    SystemRuntime
-	agentAuth     AgentAuthInspector
-	containerCtrl *privacy.ContainerController
-	sandbox       *sandbox.Engine
+	privacy         *privacy.Guard
+	sysRuntime      SystemRuntime
+	agentRuntime    AgentRuntimeController
+	agentAuth       AgentAuthInspector
+	quotaInvalidate func(string)
+	containerCtrl   *privacy.ContainerController
+	sandbox         *sandbox.Engine
 
 	autoArchiveDays atomic.Int32
 	archiveMu       sync.Mutex
@@ -100,12 +116,19 @@ func (s *Service) SetPrivacyGuard(g *privacy.Guard) {
 
 func (s *Service) SetSystemController(rt SystemRuntime, containerCtrl *privacy.ContainerController, sb *sandbox.Engine) {
 	s.sysRuntime = rt
+	if ac, ok := rt.(AgentRuntimeController); ok {
+		s.agentRuntime = ac
+	}
 	s.containerCtrl = containerCtrl
 	s.sandbox = sb
 }
 
 func (s *Service) SetAgentAuthInspector(inspector AgentAuthInspector) {
 	s.agentAuth = inspector
+}
+
+func (s *Service) SetQuotaInvalidator(fn func(string)) {
+	s.quotaInvalidate = fn
 }
 
 // ResolveWorkspaceDir resolves workspaceID strictly: empty ID resolves to the tenant's
@@ -225,6 +248,18 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.adminAgentDelete(tc, raw)
 	case "admin.agent.reorder":
 		return s.adminAgentReorder(tc, raw)
+	case "admin.agent.clone":
+		return s.adminAgentClone(tc, raw)
+	case "admin.agent.restart":
+		return s.adminAgentRestart(tc, raw)
+	case "admin.agent.test":
+		return s.adminAgentTest(ctx, tc, raw)
+	case "admin.agent.discover":
+		return s.adminAgentDiscover(tc)
+	case "admin.mcp.upsert":
+		return s.adminMCPUpsert(tc, raw)
+	case "admin.mcp.delete":
+		return s.adminMCPDelete(tc, raw)
 	case "admin.relay.upsert":
 		return s.adminRelayUpsert(tc, raw)
 	case "admin.relay.delete":

@@ -6,17 +6,19 @@ const props = withDefaults(
   defineProps<{
     backend?: string
     name?: string
+    icon?: string
     size?: number
   }>(),
   {
     backend: '',
     name: '',
+    icon: '',
     size: 16,
   },
 )
 
 const uid = `_${Math.random().toString(36).slice(2, 8)}`
-const spec = computed(() => resolveAgentIcon(props.backend, props.name))
+const spec = computed(() => resolveAgentIcon(props.backend, props.name, props.icon))
 
 // Prevent SVG gradient/clipPath ID collisions across inline mono AgentIcon instances.
 const safeInner = computed(() => {

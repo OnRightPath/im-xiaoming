@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { ref } from 'vue'
-import { KeyRound, SlidersHorizontal, Users } from 'lucide-vue-next'
-import type { User } from '@/kernel/types'
+import { computed, ref } from 'vue'
+import { Bot, KeyRound, SlidersHorizontal, Users } from 'lucide-vue-next'
+import type { Agent, User } from '@/kernel/types'
 import { handleEnterKey } from '@/utils/imeGuard'
 import GlassSwitch from './GlassSwitch.vue'
 
-defineProps<{
+const props = defineProps<{
   users: User[]
+  agents?: Agent[]
   currentUsername?: string
   busyUserId?: number | null
 }>()
@@ -16,13 +17,21 @@ const emit = defineEmits<{
   toggleDisabled: [user: User]
   resetPassword: [user: User, password: string]
   updateQuota: [user: User, quotaLimitDay: number]
+  updatePermissions: [user: User, allowedAgents: string[], allowedModels: string[]]
 }>()
 
-const activeEditor = ref<{ userId: number; mode: 'password' | 'quota' } | null>(null)
+const activeEditor = ref<{ userId: number; mode: 'password' | 'quota' | 'perms' } | null>(null)
 const passwordDraft = ref('')
 const quotaDraft = ref<number>(5)
+const allowAllAgentsDraft = ref(true)
+const selectedAgentsDraft = ref<string[]>([])
+const allowedModelsDraft = ref('*')
 
-function toggleEditor(u: User, mode: 'password' | 'quota') {
+const assignableAgents = computed(() =>
+  (props.agents || []).filter((a) => !a.adminOnly),
+)
+
+function toggleEditor(u: User, mode: 'password' | 'quota' | 'perms') {
   if (activeEditor.value?.userId === u.id && activeEditor.value?.mode === mode) {
     activeEditor.value = null
     return
@@ -30,9 +39,41 @@ function toggleEditor(u: User, mode: 'password' | 'quota') {
   activeEditor.value = { userId: u.id, mode }
   if (mode === 'password') {
     passwordDraft.value = ''
-  } else {
+  } else if (mode === 'quota') {
     quotaDraft.value = u.quotaLimitDay || 0
+  } else {
+    const curAgents = Array.isArray(u.allowedAgents) && u.allowedAgents.length ? u.allowedAgents : ['*']
+    allowAllAgentsDraft.value = curAgents.includes('*')
+    selectedAgentsDraft.value = allowAllAgentsDraft.value ? [] : [...curAgents]
+    const curModels = Array.isArray(u.allowedModels) && u.allowedModels.length ? u.allowedModels : ['*']
+    allowedModelsDraft.value = curModels.join(', ')
   }
+}
+
+function toggleAllowedAgent(id: string) {
+  if (selectedAgentsDraft.value.includes(id)) {
+    selectedAgentsDraft.value = selectedAgentsDraft.value.filter((x) => x !== id)
+  } else {
+    selectedAgentsDraft.value = [...selectedAgentsDraft.value, id]
+  }
+}
+
+function submitPermissions(u: User) {
+  const agents = allowAllAgentsDraft.value ? ['*'] : [...selectedAgentsDraft.value]
+  if (!allowAllAgentsDraft.value && agents.length === 0) return
+  const models = allowedModelsDraft.value
+    .split(/[,，\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  emit('updatePermissions', u, agents, models.length ? models : ['*'])
+  closeEditor()
+}
+
+function permSummary(u: User): string {
+  if (u.role === 'admin') return tr('全部代理')
+  const ag = u.allowedAgents || ['*']
+  if (ag.includes('*')) return tr('全部代理')
+  return tr('限定 {0} 个代理', [ag.length])
 }
 
 function closeEditor() {
@@ -83,12 +124,23 @@ defineExpose({
                 </span>
                 <span v-if="u.disabled" class="set-tag danger">{{ tr("已禁用") }}</span>
               </div>
-              <div class="set-row-sub mono"> {{ tr("每日额度") }} {{ u.quotaLimitDay > 0 ? `$${u.quotaLimitDay}` : tr("不限额") }} · {{ u.workspaceRoot }}
+              <div class="set-row-sub mono"> {{ tr("每日额度") }} {{ u.quotaLimitDay > 0 ? `$${u.quotaLimitDay}` : tr("不限额") }} · {{ permSummary(u) }} · {{ u.workspaceRoot }}
               </div>
             </div>
           </div>
 
           <div class="set-row-ops">
+            <button
+              v-if="u.role !== 'admin'"
+              type="button"
+              class="icon-btn"
+              :class="{ active: activeEditor?.userId === u.id && activeEditor?.mode === 'perms' }"
+              :title="tr('分配可用代理与模型权限')"
+              :aria-label="tr('编辑 {0} 代理权限', [u.username])"
+              @click="toggleEditor(u, 'perms')"
+            >
+              <Bot :size="13.5" />
+            </button>
             <button
               type="button"
               class="icon-btn"
@@ -164,6 +216,64 @@ defineExpose({
           > {{ tr("保存额度") }} </button>
           <button type="button" class="btn btn-ghost btn-sm" @click="closeEditor">{{ tr("取消") }}</button>
         </div>
+
+        <!-- Inline Agent & Model Permissions Strip -->
+        <div
+          v-if="activeEditor?.userId === u.id && activeEditor?.mode === 'perms'"
+          class="user-inline-bar user-perms-bar"
+        >
+          <div class="perms-row">
+            <span class="quota-inline-lbl">{{ tr('可用代理') }}</span>
+            <div class="set-seg-row">
+              <button
+                type="button"
+                class="set-seg-chip"
+                :class="{ active: allowAllAgentsDraft }"
+                @click="allowAllAgentsDraft = true"
+              >
+                {{ tr('全部可用代理 (*)') }}
+              </button>
+              <button
+                type="button"
+                class="set-seg-chip"
+                :class="{ active: !allowAllAgentsDraft }"
+                @click="allowAllAgentsDraft = false"
+              >
+                {{ tr('指定代理') }}
+              </button>
+            </div>
+          </div>
+          <div v-if="!allowAllAgentsDraft" class="perms-agents-chips">
+            <button
+              v-for="ag in assignableAgents"
+              :key="ag.id"
+              type="button"
+              class="set-seg-chip"
+              :class="{ active: selectedAgentsDraft.includes(ag.id) }"
+              @click="toggleAllowedAgent(ag.id)"
+            >
+              {{ ag.name }} ({{ ag.id }})
+            </button>
+          </div>
+          <div class="perms-row">
+            <span class="quota-inline-lbl">{{ tr('允许模型') }}</span>
+            <input
+              v-model="allowedModelsDraft"
+              class="field mono perms-models-input"
+              :placeholder="tr('* 表示不限，或逗号分隔如 claude-*, gpt-5*')"
+              @keydown.esc.stop.prevent="closeEditor"
+            />
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="busyUserId === u.id || (!allowAllAgentsDraft && selectedAgentsDraft.length === 0)"
+              @click="submitPermissions(u)"
+            >
+              {{ tr('保存权限') }}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" @click="closeEditor">{{ tr('取消') }}</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -219,6 +329,30 @@ defineExpose({
 
 .quota-inline-input {
   max-width: 150px;
+}
+
+.user-perms-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.perms-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.perms-agents-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.perms-models-input {
+  flex: 1;
+  min-width: 180px;
 }
 
 @media (max-width: 640px) {

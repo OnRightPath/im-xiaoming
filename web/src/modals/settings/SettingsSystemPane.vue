@@ -2,7 +2,7 @@
 import { t as tr } from '@/i18n'
 import { computed, ref, watch } from 'vue'
 import { Archive, Cpu, Lock, RefreshCw, Shield, SlidersHorizontal, Users } from 'lucide-vue-next'
-import type { User } from '@/kernel/types'
+import type { Agent, User } from '@/kernel/types'
 import GlassSwitch from './GlassSwitch.vue'
 import SettingsUsersPane from './SettingsUsersPane.vue'
 
@@ -36,6 +36,7 @@ const props = defineProps<{
   subTab: 'settings' | 'family'
   system: SystemSnapshot | null
   users: User[]
+  agents?: Agent[]
   currentUsername?: string
   busyUserId?: number | null
   savingKey?: string
@@ -49,6 +50,7 @@ const emit = defineEmits<{
   toggleDisabled: [user: User]
   resetPassword: [user: User, password: string]
   updateQuota: [user: User, quotaLimitDay: number]
+  updatePermissions: [user: User, allowedAgents: string[], allowedModels: string[]]
 }>()
 
 const usersPaneRef = ref<InstanceType<typeof SettingsUsersPane> | null>(null)
@@ -358,11 +360,13 @@ defineExpose({
       v-else
       ref="usersPaneRef"
       :users="users"
+      :agents="agents"
       :current-username="currentUsername"
       :busy-user-id="busyUserId"
       @toggle-disabled="emit('toggleDisabled', $event)"
       @reset-password="(u, pw) => emit('resetPassword', u, pw)"
       @update-quota="(u, q) => emit('updateQuota', u, q)"
+      @update-permissions="(u, ags, mds) => emit('updatePermissions', u, ags, mds)"
     />
   </div>
 </template>

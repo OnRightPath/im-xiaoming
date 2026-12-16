@@ -7,6 +7,7 @@ export interface User {
   workspaceRoot: string
   skillsRoot: string
   allowedAgents: string[]
+  allowedModels?: string[]
   quotaLimit2h: number
   quotaLimitDay: number
   privacyEnabled?: boolean
@@ -32,6 +33,75 @@ export interface Agent {
   authState?: string
   authDetail?: string
   canManageAuth?: boolean
+  commandFound?: boolean
+  activeConns?: number
+  inFlightConns?: number
+  lastError?: string
+  hasIsolatedHome?: boolean
+}
+
+export interface ProviderTemplate {
+  id: string
+  name: string
+  icon: string
+  specialty: string
+  defaultCommand: string
+  defaultArgs: string[]
+  defaultEffort: string
+  supportsRelay?: boolean
+  supportsQuota?: boolean
+  supportsIsolatedHome?: boolean
+  hint?: string
+}
+
+export interface DiscoveredAgent {
+  id: string
+  name: string
+  backend: string
+  command: string
+  args: string[]
+  env?: Record<string, string>
+  icon: string
+  specialty: string
+  defaultEffort: string
+  alreadyRegistered: boolean
+  existingAgentId?: string
+}
+
+export interface AgentTestResult {
+  ok: boolean
+  commandFound: boolean
+  resolvedCommand?: string
+  reachable: boolean
+  authRequired?: boolean
+  latencyMs: number
+  protocolVersion?: number
+  agentName?: string
+  agentVersion?: string
+  supportsLoadSession?: boolean
+  supportsMcpHttp?: boolean
+  supportsMcpSse?: boolean
+  authMethods?: { id: string; name: string }[]
+  modes?: OptionChoice[]
+  models?: OptionChoice[]
+  efforts?: OptionChoice[]
+  commands?: SlashCommand[]
+  stderr?: string
+  error?: string
+}
+
+export interface MCPServer {
+  id: string
+  name: string
+  transport: 'stdio' | 'http' | 'sse' | string
+  command?: string
+  args?: string[]
+  url?: string
+  headerKeys?: string[]
+  envKeys?: string[]
+  enabled: boolean
+  applyToAll: boolean
+  agentIds?: string[]
 }
 
 export interface WorkspaceView {

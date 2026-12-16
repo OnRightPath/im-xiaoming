@@ -168,21 +168,58 @@ func (f *authFlow) input(ctx context.Context) (AuthResponse, error) {
 }
 
 type AgentAuth struct {
-	adapter     *Adapter
-	control     *store.ControlStore
-	managedRoot string
-	secretsDir  string
-	onChange    func(string)
-	mu          sync.Mutex
-	flows       map[string]*authFlow
-	closed      bool
-	wg          sync.WaitGroup
+	adapter       *Adapter
+	control       *store.ControlStore
+	managedRoot   string
+	agentHomesDir string
+	secretsDir    string
+	onChange      func(string)
+	mu            sync.Mutex
+	flows         map[string]*authFlow
+	closed        bool
+	wg            sync.WaitGroup
 }
 
 func NewAgentAuth(adapter *Adapter, managedRoot, dataDir string, onChange func(string)) *AgentAuth {
-	s := &AgentAuth{adapter: adapter, managedRoot: managedRoot, secretsDir: filepath.Join(dataDir, "agent-auth"), onChange: onChange, flows: make(map[string]*authFlow)}
+	homesDir := ""
+	if strings.TrimSpace(dataDir) != "" {
+		homesDir = filepath.Join(dataDir, "agent-homes")
+	}
+	s := &AgentAuth{
+		adapter:       adapter,
+		managedRoot:   managedRoot,
+		agentHomesDir: homesDir,
+		secretsDir:    filepath.Join(dataDir, "agent-auth"),
+		onChange:      onChange,
+		flows:         make(map[string]*authFlow),
+	}
 	adapter.agentAuth = s
 	return s
+}
+
+// AgentHomesDir returns the server-managed directory for isolated cloned agent homes.
+func (s *AgentAuth) AgentHomesDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.agentHomesDir
+}
+
+// HasIsolatedHome reports whether an agent points to an isolated per-instance credential directory.
+func (s *AgentAuth) HasIsolatedHome(ag *store.AgentRecord) bool {
+	if ag == nil {
+		return false
+	}
+	if p := strings.TrimSpace(ag.Env["CODEX_HOME"]); p != "" && isManagedAccountPath(p) {
+		return true
+	}
+	if p := strings.TrimSpace(ag.Env["IM_XIAOMING_ISOLATED_HOME"]); p != "" {
+		return true
+	}
+	if p := strings.TrimSpace(ag.Env["HOME"]); p != "" && isManagedAccountPath(p) {
+		return true
+	}
+	return false
 }
 
 func (s *AgentAuth) SetControlStore(ctrl *store.ControlStore) {
@@ -219,7 +256,7 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 		return "unknown", "", false
 	}
 	canManage := s.writable(tc)
-	if !ag.Enabled {
+	if !ag.Enabled && !tc.IsAdmin() {
 		return "unknown", "", canManage
 	}
 
@@ -230,6 +267,19 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 		homeDir = hostHome
 		xdgConfig = filepath.Join(hostHome, ".config")
 		xdgData = filepath.Join(hostHome, ".local", "share")
+		if tc.IsAdmin() {
+			if isolated := strings.TrimSpace(ag.Env["HOME"]); isolated != "" && isManagedAccountPath(isolated) {
+				homeDir = isolated
+				xdgConfig = filepath.Join(isolated, ".config")
+				xdgData = filepath.Join(isolated, ".local", "share")
+			}
+			if xc := strings.TrimSpace(ag.Env["XDG_CONFIG_HOME"]); xc != "" && isManagedAccountPath(xc) {
+				xdgConfig = xc
+			}
+			if xd := strings.TrimSpace(ag.Env["XDG_DATA_HOME"]); xd != "" && isManagedAccountPath(xd) {
+				xdgData = xd
+			}
+		}
 	} else if tc.RuntimeRoot != "" {
 		if safe, err := tenant.ResolveInside(tc.RuntimeRoot, "home"); err == nil {
 			homeDir = safe
@@ -242,21 +292,17 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 		}
 	}
 
-	backend := strings.ToLower(strings.TrimSpace(ag.Backend))
-	cmdBase := strings.ToLower(filepath.Base(strings.TrimSpace(ag.Command)))
-	nameLow := strings.ToLower(strings.TrimSpace(ag.Name))
-
 	hasEnvKey := hasAuthEnv(ag.Env)
 	hasExtraSecrets := len(s.extraSecrets(tc, ag)) > 0
 	hasLiveMeta := s.adapter != nil && s.adapter.HasLiveMeta(tc, ag.ID)
 
-	switch {
-	case backend == "codex" || strings.Contains(cmdBase, "codex"):
+	desc := LookupProvider(ag)
+	if desc != nil && desc.ID == "codex" {
 		codexHome := ""
 		if tc.IsAdmin() {
 			codexHome = codexAuthHome(tc, ag)
 		} else if policy == AuthPolicySharedRO {
-			if p := strings.TrimSpace(ag.Env["CODEX_HOME"]); p != "" && !strings.Contains(p, "agent-accounts") {
+			if p := strings.TrimSpace(ag.Env["CODEX_HOME"]); p != "" && !isManagedAccountPath(p) {
 				codexHome = p
 			} else if hostHome != "" {
 				codexHome = filepath.Join(hostHome, ".codex")
@@ -277,105 +323,54 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 			return "connected", "", canManage
 		}
 		return "signedOut", "", canManage
+	}
 
-	case backend == "antigravity" || cmdBase == "agy":
-		if anyNonEmptyFile(
-			filepath.Join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
-			filepath.Join(homeDir, ".gemini", "antigravity-acp", "acp_token.json"),
-			filepath.Join(homeDir, ".gemini", "oauth_creds.json"),
-			filepath.Join(homeDir, ".config", "antigravity", "auth.json"),
-			filepath.Join(xdgConfig, "antigravity", "auth.json"),
-		) {
-			return "connected", "", canManage
+	if desc != nil && desc.ID != "custom-acp" {
+		foundLocal := false
+		for _, rel := range desc.QuickAuthHomeFiles {
+			if anyNonEmptyFile(filepath.Join(homeDir, rel)) {
+				foundLocal = true
+				break
+			}
 		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
+		if !foundLocal {
+			for _, rel := range desc.QuickAuthXDGConfig {
+				if anyNonEmptyFile(filepath.Join(xdgConfig, rel)) {
+					foundLocal = true
+					break
+				}
+			}
 		}
-		if hasLiveMeta {
-			return "connected", "", canManage
+		if !foundLocal {
+			for _, rel := range desc.QuickAuthXDGData {
+				if anyNonEmptyFile(filepath.Join(xdgData, rel)) {
+					foundLocal = true
+					break
+				}
+			}
 		}
-		return "signedOut", "", canManage
-
-	case backend == "kimi" || cmdBase == "kimi":
-		if anyNonEmptyFile(
-			filepath.Join(homeDir, ".kimi-code", "credentials.json"),
-			filepath.Join(homeDir, ".kimi-code", "auth.json"),
-		) || dirHasNonEmptyFile(filepath.Join(homeDir, ".kimi-code", "credentials")) ||
-			dirHasNonEmptyFile(filepath.Join(homeDir, ".kimi-code", "oauth")) {
-			return "connected", "", canManage
+		if !foundLocal {
+			for _, rel := range desc.QuickAuthHomeDirs {
+				if dirHasNonEmptyFile(filepath.Join(homeDir, rel)) {
+					foundLocal = true
+					break
+				}
+			}
 		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
+		if !foundLocal {
+			for _, rel := range desc.QuickAuthSecretYAML {
+				if fileMatchesSecretYAML(filepath.Join(homeDir, rel)) {
+					foundLocal = true
+					break
+				}
+			}
 		}
-		if hasLiveMeta {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-
-	case backend == "minimax" || cmdBase == "mcode" || strings.Contains(nameLow, "minimax"):
-		if anyNonEmptyFile(
-			filepath.Join(homeDir, ".minimax", "credentials.json"),
-			filepath.Join(homeDir, ".minimax", "auth.json"),
-			filepath.Join(homeDir, ".minimax", "config.json"),
-		) || fileMatchesSecretYAML(filepath.Join(homeDir, ".minimax", "config.yaml")) {
-			return "configured", "", canManage
-		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
-		}
-		if hasLiveMeta {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-
-	case backend == "pi" || cmdBase == "pi" || hasArgContaining(ag.Args, "pi-acp"):
-		if anyNonEmptyFile(
-			filepath.Join(homeDir, ".pi", "agent", "auth.json"),
-			filepath.Join(homeDir, ".pi", "agent", "antigravity-accounts.json"),
-		) {
-			return "connected", "", canManage
-		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
-		}
-		if hasLiveMeta {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-
-	case backend == "claude" || strings.Contains(cmdBase, "claude"):
-		if anyNonEmptyFile(filepath.Join(homeDir, ".claude", ".credentials.json")) {
-			return "connected", "", canManage
-		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
-		}
-		if hasLiveMeta {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-
-	case backend == "opencode" || cmdBase == "opencode":
-		if anyNonEmptyFile(
-			filepath.Join(xdgData, "opencode", "auth.json"),
-			filepath.Join(homeDir, ".local", "share", "opencode", "auth.json"),
-		) {
-			return "connected", "", canManage
-		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
-		}
-		if hasLiveMeta {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-
-	case backend == "commandcode" || cmdBase == "cmdc":
-		if anyNonEmptyFile(
-			filepath.Join(homeDir, ".commandcode", "auth.json"),
-			filepath.Join(homeDir, ".commandcode", "credentials.json"),
-		) {
-			return "connected", "", canManage
+		if foundLocal {
+			st := desc.QuickAuthState
+			if st == "" {
+				st = "connected"
+			}
+			return st, "", canManage
 		}
 		if hasExtraSecrets || hasEnvKey {
 			return "configured", "", canManage
@@ -534,15 +529,37 @@ func (s *AgentAuth) binding(tc *tenant.Context, ag *store.AgentRecord) string {
 		}
 		return "codex:" + canonicalAuthPath(codexAuthHome(tc, ag))
 	}
-	// Instances using one provider's default home may share its native account.
+	// Instances using one provider's default home may share its native account;
+	// custom ACP or isolated-home clones get per-instance bindings.
 	identity := ag.Backend
-	if identity == "acp" || identity == "custom-acp" {
+	if identity == "acp" || identity == "custom-acp" || s.HasIsolatedHome(ag) {
 		identity += ":" + ag.ID
 	}
 	if tc.IsAdmin() || s.adapter.NonAdminAuthPolicy() == AuthPolicySharedRO {
 		return "host:" + identity
 	}
 	return fmt.Sprintf("user:%d:%s", tc.UserID, identity)
+}
+
+func matchesManagedAccountDir(rootDir, agentID, candidateDir string) bool {
+	if rootDir == "" || agentID == "" || candidateDir == "" {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		return false
+	}
+	expected := filepath.Join(root, agentID)
+	target := filepath.Join(rootDir, agentID)
+	info, err := os.Lstat(target)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	cleanDir := filepath.Clean(candidateDir)
+	if cleanDir != filepath.Clean(target) && cleanDir != expected {
+		return false
+	}
+	return canonicalAuthPath(candidateDir) == expected
 }
 
 func (s *AgentAuth) validateCodexHome(tc *tenant.Context, ag *store.AgentRecord) (string, error) {
@@ -569,17 +586,12 @@ func (s *AgentAuth) validateCodexHome(tc *tenant.Context, ag *store.AgentRecord)
 		}
 	}
 	if ag.AdminOnly {
-		if s.managedRoot == "" || !tc.IsAdmin() || filepath.Base(ag.ID) != ag.ID || ag.ID == "." || ag.ID == ".." {
+		if !tc.IsAdmin() || filepath.Base(ag.ID) != ag.ID || ag.ID == "." || ag.ID == ".." {
 			return "", ErrAuthUnsupported
 		}
-		root, err := filepath.EvalSymlinks(s.managedRoot)
-		if err != nil {
-			return "", ErrAuthUnsupported
-		}
-		expected := filepath.Join(root, ag.ID)
-		target := filepath.Join(s.managedRoot, ag.ID)
-		info, err := os.Lstat(target)
-		if err != nil || !info.IsDir() || (filepath.Clean(dir) != filepath.Clean(target) && filepath.Clean(dir) != expected) || canonicalAuthPath(dir) != expected {
+		okManaged := matchesManagedAccountDir(s.managedRoot, ag.ID, dir)
+		okCloned := matchesManagedAccountDir(s.agentHomesDir, ag.ID, dir)
+		if !okManaged && !okCloned {
 			return "", ErrAuthUnsupported
 		}
 	}

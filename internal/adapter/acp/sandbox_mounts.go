@@ -44,6 +44,10 @@ func nonAdminCodexHome(tc *tenant.Context) string {
 	return filepath.Join(tc.RuntimeRoot, "home", ".codex")
 }
 
+func isManagedAccountPath(p string) bool {
+	return strings.Contains(p, "agent-accounts") || strings.Contains(p, "agent-homes")
+}
+
 // stageHostFileToTenant atomically copies a single regular host file into dst
 // (strictly inside tc.RuntimeRoot) when dst does not exist or src has a newer
 // modification time. Atomic temp+rename prevents following tenant-planted symlinks.
@@ -51,7 +55,7 @@ func stageHostFileToTenant(tc *tenant.Context, src, dst string) {
 	if tc == nil || tc.RuntimeRoot == "" || src == "" || dst == "" {
 		return
 	}
-	if strings.Contains(src, "agent-accounts") {
+	if isManagedAccountPath(src) {
 		return
 	}
 	srcInfo, err := os.Stat(src)
@@ -142,10 +146,6 @@ func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, extraEnv
 	tenantXDGConfig := filepath.Join(tc.RuntimeRoot, "xdg-config")
 	tenantXDGData := filepath.Join(tc.RuntimeRoot, "xdg-data")
 
-	backend := strings.ToLower(strings.TrimSpace(ag.Backend))
-	cmdBase := strings.ToLower(filepath.Base(strings.TrimSpace(ag.Command)))
-	nameLow := strings.ToLower(strings.TrimSpace(ag.Name))
-
 	var mounts []sandbox.MountSpec
 	addRODir := func(p string) {
 		if p != "" {
@@ -153,7 +153,7 @@ func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, extraEnv
 		}
 	}
 	addROMapped := func(src, dst string) {
-		if src == "" || dst == "" || strings.Contains(src, "agent-accounts") {
+		if src == "" || dst == "" || isManagedAccountPath(src) {
 			return
 		}
 		if tc.RuntimeRoot != "" {
@@ -190,10 +190,19 @@ func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, extraEnv
 	addRODir(filepath.Join(hostHome, ".local", "bin"))
 	addRODir(filepath.Join(hostHome, ".local", "lib", "node_modules"))
 
-	switch {
-	case backend == "codex" || strings.Contains(cmdBase, "codex"):
-		addRODir(filepath.Join(hostHome, ".local", "share", "im-xiaoming"))
-		addRODir(filepath.Join(hostHome, ".local", "share", "im-xiaoming-server", "data", "runtime", "codex-acp-preload"))
+	desc := LookupProvider(ag)
+	if desc == nil {
+		return mounts
+	}
+
+	for _, rel := range desc.SandboxRODirs {
+		addRODir(filepath.Join(hostHome, rel))
+	}
+	for _, rel := range desc.SandboxROMapped {
+		addROMapped(filepath.Join(hostHome, rel), filepath.Join(tenantHome, rel))
+	}
+
+	if desc.ID == "codex" {
 		tenantCodex := nonAdminCodexHome(tc)
 		safeTenantCodex := ""
 		if tenantCodex != "" && tc.RuntimeRoot != "" {
@@ -207,123 +216,32 @@ func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, extraEnv
 			if hostCodex == "" {
 				hostCodex = filepath.Join(hostHome, ".codex")
 			}
-			if !strings.Contains(hostCodex, "agent-accounts") {
+			if !isManagedAccountPath(hostCodex) {
 				for _, f := range []string{"auth.json", "config.toml"} {
 					stageAuth(filepath.Join(hostCodex, f), filepath.Join(safeTenantCodex, f))
 				}
 			}
 		}
+		return mounts
+	}
 
-	case backend == "antigravity" || cmdBase == "agy":
-		// Read-only CLI runtime assets (binaries/builtins only — never hooks/mcp/skills/history).
-		addROMapped(
-			filepath.Join(hostHome, ".gemini", "antigravity", "bin"),
-			filepath.Join(tenantHome, ".gemini", "antigravity", "bin"),
-		)
-		addROMapped(
-			filepath.Join(hostHome, ".gemini", "antigravity-cli", "bin"),
-			filepath.Join(tenantHome, ".gemini", "antigravity-cli", "bin"),
-		)
-		addROMapped(
-			filepath.Join(hostHome, ".gemini", "antigravity-cli", "builtin"),
-			filepath.Join(tenantHome, ".gemini", "antigravity-cli", "builtin"),
-		)
-		if policy == AuthPolicySharedRO {
-			hostGemini := filepath.Join(hostHome, ".gemini")
-			tenantGemini := filepath.Join(tenantHome, ".gemini")
-			// Stage ONLY minimal OAuth & identity files (never conversations/, brain/, config/hooks.json, mcp_config.json, skills/).
-			for _, rel := range []string{
-				filepath.Join("antigravity-cli", "antigravity-oauth-token"),
-				filepath.Join("antigravity-cli", "installation_id"),
-				filepath.Join("antigravity-acp", "acp_token.json"),
-				"oauth_creds.json",
-				"google_accounts.json",
-			} {
-				stageAuth(filepath.Join(hostGemini, rel), filepath.Join(tenantGemini, rel))
-			}
-
-			hostAgCfg := filepath.Join(hostHome, ".config", "antigravity")
-			for _, f := range []string{"context.env", "credential-user-scope", "auth.json"} {
-				stageAuth(filepath.Join(hostAgCfg, f), filepath.Join(tenantXDGConfig, "antigravity", f))
-				stageAuth(filepath.Join(hostAgCfg, f), filepath.Join(tenantHome, ".config", "antigravity", f))
-			}
+	if policy == AuthPolicySharedRO {
+		for _, rel := range desc.SharedHomeFiles {
+			stageAuth(filepath.Join(hostHome, rel), filepath.Join(tenantHome, rel))
 		}
-
-	case backend == "kimi" || cmdBase == "kimi":
-		addRODir(filepath.Join(hostHome, ".kimi-code", "bin"))
-		if policy == AuthPolicySharedRO {
-			hostKimi := filepath.Join(hostHome, ".kimi-code")
-			tenantKimi := filepath.Join(tenantHome, ".kimi-code")
-			for _, f := range []string{"config.toml", "device_id", "region", "credentials.json", "auth.json"} {
-				stageAuth(filepath.Join(hostKimi, f), filepath.Join(tenantKimi, f))
-			}
-			stageAuthDir(filepath.Join(hostKimi, "credentials"), filepath.Join(tenantKimi, "credentials"))
-			stageAuthDir(filepath.Join(hostKimi, "oauth"), filepath.Join(tenantKimi, "oauth"))
+		for _, rel := range desc.SharedHomeDirs {
+			stageAuthDir(filepath.Join(hostHome, rel), filepath.Join(tenantHome, rel))
 		}
-
-	case backend == "pi" || cmdBase == "pi":
-		addRODir(filepath.Join(hostHome, ".local", "share", "im-xiaoming"))
-		addRODir(filepath.Join(hostHome, ".npm", "_npx"))
-		addROMapped(
-			filepath.Join(hostHome, ".pi", "agent", "npm"),
-			filepath.Join(tenantHome, ".pi", "agent", "npm"),
-		)
-		if policy == AuthPolicySharedRO {
-			hostPiAgent := filepath.Join(hostHome, ".pi", "agent")
-			tenantPiAgent := filepath.Join(tenantHome, ".pi", "agent")
-			for _, f := range []string{"auth.json", "antigravity-accounts.json", "models.json", "settings.json", "trust.json"} {
-				stageAuth(filepath.Join(hostPiAgent, f), filepath.Join(tenantPiAgent, f))
-			}
+		for _, rel := range desc.SharedXDGConfigFiles {
+			stageAuth(filepath.Join(hostHome, ".config", rel), filepath.Join(tenantXDGConfig, rel))
 		}
-
-	case backend == "minimax" || cmdBase == "mcode" || strings.Contains(nameLow, "minimax"):
-		addROMapped(
-			filepath.Join(hostHome, ".minimax", "bin"),
-			filepath.Join(tenantHome, ".minimax", "bin"),
-		)
-		addROMapped(
-			filepath.Join(hostHome, ".minimax", ".builtin-skills"),
-			filepath.Join(tenantHome, ".minimax", ".builtin-skills"),
-		)
-		addROMapped(
-			filepath.Join(hostHome, ".minimax", "agents", ".builtin"),
-			filepath.Join(tenantHome, ".minimax", "agents", ".builtin"),
-		)
-		if policy == AuthPolicySharedRO {
-			hostMM := filepath.Join(hostHome, ".minimax")
-			tenantMM := filepath.Join(tenantHome, ".minimax")
-			for _, f := range []string{"config.yaml", ".config-state.json", "credentials.json", "auth.json", "config.json"} {
-				stageAuth(filepath.Join(hostMM, f), filepath.Join(tenantMM, f))
-			}
+		for _, rel := range desc.SharedXDGConfigBoth {
+			src := filepath.Join(hostHome, ".config", rel)
+			stageAuth(src, filepath.Join(tenantXDGConfig, rel))
+			stageAuth(src, filepath.Join(tenantHome, ".config", rel))
 		}
-
-	case backend == "claude" || strings.Contains(cmdBase, "claude"):
-		if policy == AuthPolicySharedRO {
-			stageAuth(
-				filepath.Join(hostHome, ".claude", ".credentials.json"),
-				filepath.Join(tenantHome, ".claude", ".credentials.json"),
-			)
-		}
-
-	case backend == "opencode" || cmdBase == "opencode":
-		if policy == AuthPolicySharedRO {
-			stageAuth(
-				filepath.Join(hostHome, ".config", "opencode", "opencode.json"),
-				filepath.Join(tenantXDGConfig, "opencode", "opencode.json"),
-			)
-			stageAuth(
-				filepath.Join(hostHome, ".local", "share", "opencode", "auth.json"),
-				filepath.Join(tenantXDGData, "opencode", "auth.json"),
-			)
-		}
-
-	case backend == "commandcode" || cmdBase == "cmdc":
-		if policy == AuthPolicySharedRO {
-			hostCC := filepath.Join(hostHome, ".commandcode")
-			tenantCC := filepath.Join(tenantHome, ".commandcode")
-			for _, f := range []string{"auth.json", "credentials.json"} {
-				stageAuth(filepath.Join(hostCC, f), filepath.Join(tenantCC, f))
-			}
+		for _, rel := range desc.SharedXDGDataFiles {
+			stageAuth(filepath.Join(hostHome, ".local", "share", rel), filepath.Join(tenantXDGData, rel))
 		}
 	}
 

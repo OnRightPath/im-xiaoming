@@ -43,6 +43,9 @@ function parseRawSvg(raw: string, cachedImg = false): AgentIconSpec {
 const CUSTOM_ACP_INNER =
   '<path d="M3.6 4.8h16.8a1.2 1.2 0 011.2 1.2v12a1.2 1.2 0 01-1.2 1.2H3.6a1.2 1.2 0 01-1.2-1.2V6a1.2 1.2 0 011.2-1.2zm0 1.8a.3.3 0 00-.3.3v9.4a.3.3 0 00.3.3h16.8a.3.3 0 00.3-.3V6.9a.3.3 0 00-.3-.3H3.6z" fill="currentColor"/><path d="M6.34 8.86a.9.9 0 011.27.06l2.2 2.42a.9.9 0 010 1.2l-2.2 2.42a.9.9 0 11-1.33-1.2l1.79-1.97-1.79-1.97a.9.9 0 01.06-1.27z" fill="currentColor"/><rect x="11.6" y="13.3" width="5" height="1.8" rx=".9" fill="currentColor"/>'
 
+const MINIMAX_INNER =
+  '<rect x="3" y="4" width="18" height="16" rx="4.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.8 15.6V8.4l3.3 4.2 1.9-2.4 1.9 2.4 3.3-4.2v7.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>'
+
 const ICON_MAP: Record<string, AgentIconSpec> = {
   antigravity: parseRawSvg(antigravityRaw, true),
   claude: parseRawSvg(claudeRaw, true),
@@ -56,6 +59,7 @@ const ICON_MAP: Record<string, AgentIconSpec> = {
   codebuddy: parseRawSvg(codebuddyRaw, true),
 
   kimi: { ...parseRawSvg(kimiRaw), mono: true, tint: 'var(--kimi-tint, #2563eb)' },
+  minimax: { inner: MINIMAX_INNER, viewBox: '0 0 24 24', mono: true, tint: '#e84d6a' },
   opencode: { ...parseRawSvg(opencodeRaw), mono: true },
   pi: { ...parseRawSvg(piRaw), mono: true },
   cursor: { ...parseRawSvg(cursorRaw), mono: true },
@@ -64,7 +68,29 @@ const ICON_MAP: Record<string, AgentIconSpec> = {
   acp: { inner: CUSTOM_ACP_INNER, viewBox: '0 0 24 24', mono: true },
 }
 
-export function resolveAgentIcon(backendOrId?: string, name?: string): AgentIconSpec {
+export const AGENT_ICON_CHOICES = [
+  'antigravity',
+  'codex',
+  'claude',
+  'kimi',
+  'minimax',
+  'opencode',
+  'pi',
+  'copilot',
+  'deepseek',
+  'cursor',
+  'grok',
+  'qoder',
+  'codebuddy',
+  'openclaw',
+  'acp',
+] as const
+
+export function resolveAgentIcon(backendOrId?: string, name?: string, explicitIcon?: string): AgentIconSpec {
+  const iconKey = (explicitIcon || '').toLowerCase().trim()
+  if (iconKey && ICON_MAP[iconKey]) {
+    return ICON_MAP[iconKey]
+  }
   const candidates = [backendOrId, name]
     .filter(Boolean)
     .map((s) => String(s).toLowerCase().trim())
@@ -75,6 +101,7 @@ export function resolveAgentIcon(backendOrId?: string, name?: string): AgentIcon
     if (raw.includes('claude')) return ICON_MAP.claude
     if (raw.includes('codex') || raw.includes('openai')) return ICON_MAP.codex
     if (raw.includes('kimi') || raw.includes('moonshot')) return ICON_MAP.kimi
+    if (raw.includes('minimax') || raw.includes('mcode')) return ICON_MAP.minimax
     if (raw === 'pi' || raw.startsWith('pi ') || raw.startsWith('pi-') || raw.includes('pi-acp')) return ICON_MAP.pi
     if (raw.includes('opencode')) return ICON_MAP.opencode
     if (raw.includes('copilot')) return ICON_MAP.copilot

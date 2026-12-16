@@ -31,7 +31,7 @@ func (s *Server) SetAgentAuth(service *acp.AgentAuth) {
 func (s *Server) handleAgentAuth(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	w.Header().Set("Cache-Control", "no-store")
 	ag, err := s.control.GetAgent(r.PathValue("id"))
-	if err != nil || !ag.Enabled || !tc.AllowsAgent(ag.ID) || (ag.AdminOnly && !tc.IsAdmin()) {
+	if err != nil || (!ag.Enabled && !tc.IsAdmin()) || !tc.AllowsAgent(ag.ID) || (ag.AdminOnly && !tc.IsAdmin()) {
 		writeErr(w, http.StatusNotFound, "代理不存在或不可访问")
 		return
 	}

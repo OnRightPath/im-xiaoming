@@ -59,4 +59,9 @@ func TestTransportAgentAuthRequiresOwnerAndExactAgent(t *testing.T) {
 	require.Equal(t, "no-store", status.Header().Get("Cache-Control"))
 	require.NotContains(t, status.Body.String(), "/usr/bin/false")
 	require.Equal(t, 404, send("POST", "/api/agent-auth/team-1/flows/fake/respond", "admin-token", "", `{"interactionId":"bad"}`).Code)
+
+	// Disabled agent remains hidden (404) for members, while admins can pre-authenticate before enabling.
+	require.NoError(t, c.Control.UpsertAgent(&store.AgentRecord{ID: "staging-agent", Name: "Staging", Backend: "codex", Enabled: false, AdminOnly: false, Command: "/usr/bin/false"}))
+	require.Equal(t, 404, send("GET", "/api/agent-auth/staging-agent", "member-token", "", "").Code)
+	require.Equal(t, 200, send("GET", "/api/agent-auth/staging-agent", "admin-token", "", "").Code)
 }

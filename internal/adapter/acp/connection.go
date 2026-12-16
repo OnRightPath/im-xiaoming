@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -43,25 +45,33 @@ func (t *turnTrack) snapshot() *actor.RunResult {
 }
 
 type connClient struct {
-	closeOnce        sync.Once
-	authBinding      string
-	adapter          *Adapter
-	tc               *tenant.Context
-	agent            *store.AgentRecord
-	threadID         string
-	cwd              string
-	cmd              *exec.Cmd
-	stdin            io.WriteCloser
-	stdout           io.Closer
-	pipeCloseOnce    sync.Once
-	rpc              *sdk.ClientSideConnection
-	privacyActive    bool
-	privacyMount     *privacyfs.Mount
-	privacyExecToken string
-	supportsLoad     bool
-	alive            atomic.Bool
-	lastUsed         atomic.Int64
-	inFlight         atomic.Int32
+	closeOnce             sync.Once
+	authBinding           string
+	configHash            string
+	adapter               *Adapter
+	tc                    *tenant.Context
+	agent                 *store.AgentRecord
+	threadID              string
+	cwd                   string
+	cmd                   *exec.Cmd
+	stdin                 io.WriteCloser
+	stdout                io.Closer
+	stderrBuf             *tailBuffer
+	pipeCloseOnce         sync.Once
+	rpc                   *sdk.ClientSideConnection
+	privacyActive         bool
+	privacyMount          *privacyfs.Mount
+	privacyExecToken      string
+	supportsLoad          bool
+	mcpCapHTTP            bool
+	mcpCapSSE             bool
+	protocolVersion       int
+	agentInfoName         string
+	agentInfoVersion      string
+	advertisedAuthMethods []sdk.AuthMethod
+	alive                 atomic.Bool
+	lastUsed              atomic.Int64
+	inFlight              atomic.Int32
 
 	procMu    sync.Mutex
 	reaped    bool
@@ -331,7 +341,68 @@ func extractConfigOptions(opts []sdk.SessionConfigOption) []actor.ConfigOption {
 }
 
 func (c *connClient) sessionMCPServers() []sdk.McpServer {
-	servers := defaultMCPServers()
+	var servers []sdk.McpServer
+	if c != nil && c.adapter != nil && c.adapter.controlStore() != nil {
+		agentID := ""
+		if c.agent != nil {
+			agentID = c.agent.ID
+		}
+		if list, err := c.adapter.controlStore().ListMCPServersForAgent(agentID); err == nil {
+			servers = make([]sdk.McpServer, 0, len(list)+1)
+			for _, m := range list {
+				if m == nil || !m.Enabled {
+					continue
+				}
+				switch strings.ToLower(strings.TrimSpace(m.Transport)) {
+				case "http":
+					if !c.mcpCapHTTP || strings.TrimSpace(m.URL) == "" {
+						continue
+					}
+					servers = append(servers, sdk.McpServer{
+						Http: &sdk.McpServerHttpInline{
+							Type:    "http",
+							Name:    m.ID,
+							Url:     m.URL,
+							Headers: mapToACPHeaders(m.Headers),
+						},
+					})
+				case "sse":
+					if !c.mcpCapSSE || strings.TrimSpace(m.URL) == "" {
+						continue
+					}
+					servers = append(servers, sdk.McpServer{
+						Sse: &sdk.McpServerSseInline{
+							Type:    "sse",
+							Name:    m.ID,
+							Url:     m.URL,
+							Headers: mapToACPHeaders(m.Headers),
+						},
+					})
+				default:
+					if strings.TrimSpace(m.Command) == "" {
+						continue
+					}
+					args := m.Args
+					if args == nil {
+						args = []string{}
+					}
+					servers = append(servers, sdk.McpServer{
+						Stdio: &sdk.McpServerStdio{
+							Name:    m.ID,
+							Command: m.Command,
+							Args:    args,
+							Env:     mapToACPEnv(m.Env),
+						},
+					})
+				}
+			}
+		}
+	} else {
+		servers = defaultMCPServers()
+	}
+	if servers == nil {
+		servers = []sdk.McpServer{}
+	}
 	if c != nil && c.privacyExecToken != "" && c.adapter != nil && c.adapter.privacyExec != nil {
 		if sock := c.adapter.privacyExec.SocketPath(); sock != "" {
 			if selfBin, err := os.Executable(); err == nil && selfBin != "" {
@@ -350,6 +421,38 @@ func (c *connClient) sessionMCPServers() []sdk.McpServer {
 		}
 	}
 	return servers
+}
+
+func mapToACPEnv(m map[string]string) []sdk.EnvVariable {
+	if len(m) == 0 {
+		return []sdk.EnvVariable{}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]sdk.EnvVariable, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, sdk.EnvVariable{Name: k, Value: m[k]})
+	}
+	return out
+}
+
+func mapToACPHeaders(m map[string]string) []sdk.HttpHeader {
+	if len(m) == 0 {
+		return []sdk.HttpHeader{}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]sdk.HttpHeader, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, sdk.HttpHeader{Name: k, Value: m[k]})
+	}
+	return out
 }
 
 func defaultMCPServers() []sdk.McpServer {
