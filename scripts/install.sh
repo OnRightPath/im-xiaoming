@@ -76,7 +76,8 @@ atomic_install() {
     exit 1
   fi
   if [[ -f "$dst" ]]; then
-    cp -p "$dst" "${dst}.prev"
+    cp -p "$dst" "$tmp"
+    mv -f "$tmp" "${dst}.prev"
   fi
   install -m 0755 "$src" "$tmp"
   mv -f "$tmp" "$dst"
@@ -128,6 +129,22 @@ restart_service_if_needed() {
 }
 
 mkdir -p "$INSTALL_DIR"
+# A switch worker inherits the locked descriptor through install and rollback.
+lock="$INSTALL_DIR/.im-xiaoming.release.lock"
+if [[ ! /proc/$$/fd/9 -ef "$lock" ]]; then
+  exec 9>>"$lock"
+fi
+flock 9
+if [[ "$INSTALL_DIR" -ef "$HOME/.local/bin" && "$ROLLBACK" == 0 && -f "$INSTALL_DIR/im-xiaoming" ]]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+  pid=$(systemctl --user show "$SERVICE_NAME" -p MainPID --value)
+  if [[ ! "$pid" =~ ^[0-9]+$ ]] || {
+    [[ "$pid" != 0 ]] && ! cmp -s "/proc/$pid/exe" "$INSTALL_DIR/im-xiaoming"
+  }; then
+    echo "Unverified or pending installation. Preserving both backups." >&2
+    exit 1
+  fi
+fi
 
 if [[ "$ROLLBACK" -eq 1 ]]; then
   atomic_rollback "$INSTALL_DIR/im-xiaoming"
