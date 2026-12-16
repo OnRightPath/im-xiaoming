@@ -23,23 +23,27 @@ import (
 )
 
 type turnTrack struct {
-	mu              sync.Mutex
-	req             actor.RunRequest
-	inTok           int64
-	outTok          int64
-	contextUsed     int64
-	contextSize     int64
-	costUSD         float64
-	costBaseUSD     float64
-	textUnmasker    *privacy.StreamUnmasker
-	thoughtUnmasker *privacy.StreamUnmasker
+	mu               sync.Mutex
+	req              actor.RunRequest
+	contextUsed      int64
+	contextSize      int64
+	costUSD          float64
+	costBaseUSD      float64
+	costBaseMissing  bool
+	costReported     bool
+	tokenBaseInput   int64
+	tokenBaseOutput  int64
+	tokenBaseCached  int64
+	tokenBaseMissing bool
+	textUnmasker     *privacy.StreamUnmasker
+	thoughtUnmasker  *privacy.StreamUnmasker
 }
 
 func (t *turnTrack) snapshot() *actor.RunResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return &actor.RunResult{
-		InputTokens: t.inTok, OutputTokens: t.outTok, CostUSD: t.costUSD,
+		CostUSD: t.costUSD, CostReported: t.costReported,
 		ContextUsed: t.contextUsed, ContextSize: t.contextSize,
 	}
 }
@@ -79,14 +83,20 @@ type connClient struct {
 	killTimer *time.Timer
 	waitDone  chan struct{}
 
-	stateMu        sync.RWMutex
-	acpSessionID   string
-	appliedMode    string
-	appliedModel   string
-	appliedEffort  string
-	sessionCostUSD float64
-	turn           *turnTrack
-	meta           *actor.AgentMeta
+	stateMu              sync.RWMutex
+	acpSessionID         string
+	appliedMode          string
+	appliedModel         string
+	appliedEffort        string
+	sessionCostUSD       float64
+	sessionCostMissing   bool
+	sessionInputTokens   int64
+	sessionOutputTokens  int64
+	sessionCachedTokens  int64
+	sessionTokensMissing bool
+	turn                 *turnTrack
+	meta                 *actor.AgentMeta
+	planToolCalls        map[string]string
 
 	termMu                   sync.Mutex
 	termClosed               bool
@@ -192,6 +202,13 @@ func (c *connClient) beginTurn(req actor.RunRequest) *turnTrack {
 	}
 	c.stateMu.Lock()
 	t.costBaseUSD = c.sessionCostUSD
+	t.costBaseMissing = c.sessionCostMissing
+	t.tokenBaseInput = c.sessionInputTokens
+	t.tokenBaseOutput = c.sessionOutputTokens
+	t.tokenBaseCached = c.sessionCachedTokens
+	t.tokenBaseMissing = c.sessionTokensMissing
+	c.sessionCostMissing = true
+	c.sessionTokensMissing = true
 	c.turn = t
 	c.stateMu.Unlock()
 	return t
@@ -236,7 +253,7 @@ func (c *connClient) ensureSession(ctx context.Context, req actor.RunRequest) (s
 			Cwd:        c.cwd,
 			McpServers: mcps,
 		}); err == nil {
-			c.installSession(req.ACPSessionID, resp.Modes, resp.ConfigOptions)
+			c.installSession(req.ACPSessionID, resp.Modes, resp.ConfigOptions, true)
 			return req.ACPSessionID, false, nil
 		}
 	}
@@ -248,13 +265,13 @@ func (c *connClient) ensureSession(ctx context.Context, req actor.RunRequest) (s
 		return "", false, err
 	}
 	sid := string(resp.SessionId)
-	c.installSession(sid, resp.Modes, resp.ConfigOptions)
+	c.installSession(sid, resp.Modes, resp.ConfigOptions, false)
 	return sid, true, nil
 }
 
 // Both load and new return session-specific defaults. Never carry settings
 // from a previous session on the same subprocess into the new one.
-func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState, options []sdk.SessionConfigOption) {
+func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState, options []sdk.SessionConfigOption, resumed bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	c.meta.Modes = nil
@@ -265,6 +282,11 @@ func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState,
 	c.appliedModel = ""
 	c.appliedEffort = ""
 	c.sessionCostUSD = 0
+	c.sessionCostMissing = resumed
+	c.sessionInputTokens = 0
+	c.sessionOutputTokens = 0
+	c.sessionCachedTokens = 0
+	c.sessionTokensMissing = resumed
 	if modeState != nil {
 		c.meta.CurrentMode = string(modeState.CurrentModeId)
 		c.appliedMode = c.meta.CurrentMode

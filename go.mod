@@ -3,7 +3,7 @@ module im-xiaoming
 go 1.25.0
 
 require (
-	github.com/coder/acp-go-sdk v0.13.5
+	github.com/coder/acp-go-sdk v0.14.0
 	github.com/creack/pty v1.1.24
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/google/uuid v1.6.0

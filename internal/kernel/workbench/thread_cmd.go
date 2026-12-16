@@ -718,8 +718,9 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 				"outputTokens": t.OutputTokens,
 				"contextSize":  t.ContextSize,
 				"contextUsed":  t.ContextUsed,
-				"costUsd":      t.CostUSD,
-				"durationMs":   t.DurationMs,
+				"costSource":   t.CostSource, "cachedReadTokens": t.CachedReadTokens,
+				"costUsd":    t.CostUSD,
+				"durationMs": t.DurationMs,
 			},
 			Timestamp: t.CreatedAt,
 		})

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	checkpointSchemaVersion = 5
+	checkpointSchemaVersion = 6
 	checkpointEventInterval = 2000
 	checkpointTurnThreshold = 50
 	checkpointMinInterval   = 60 * time.Second

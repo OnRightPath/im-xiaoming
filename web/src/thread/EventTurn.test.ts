@@ -27,6 +27,16 @@ describe('EventTurn process rail & deliverable separation', () => {
     wrapper.unmount()
   })
 
+  it('labels a turn with unavailable billing instead of showing zero cost', () => {
+    const wrapper = mount(EventTurn, { props: { turn: {
+      id: 'unpriced', threadId: 't', role: 'assistant', actorId: 'a', createdAt: '',
+      status: 'done', content: 'Done', costSource: 'unavailable', costUsd: 0,
+    } } })
+    expect(wrapper.find('.meta-telemetry').text()).toContain('未计价')
+    expect(wrapper.find('.meta-telemetry').text()).not.toContain('$0')
+    wrapper.unmount()
+  })
+
   it('expands the process rail while streaming, collapses automatically on completion, and copies only the final deliverable', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {

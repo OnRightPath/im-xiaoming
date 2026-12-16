@@ -152,9 +152,13 @@ function formatTokens(n: number) {
     <div class="set-card kernel-usage-strip mono">
       <span>{{ tr("累计 Tokens") }} <strong>{{ formatTokens(studio.projected.usage.tokensTotal) }}</strong></span>
       <span class="ku-sep">·</span>
+      <span>{{ tr("未知用量") }} <strong>{{ studio.projected.usage.unknownTokenTurns || 0 }} {{ tr("轮") }}</strong></span>
+      <span class="ku-sep">·</span>
+      <span>{{ tr("未计价") }} <strong>{{ studio.projected.usage.unpricedTurns || 0 }} {{ tr("轮") }}</strong></span>
+      <span class="ku-sep">·</span>
       <span>{{ tr("总轮次") }} <strong>{{ studio.projected.usage.turnsTotal }}</strong></span>
       <span class="ku-sep">·</span>
-      <span>{{ tr("累计消费") }} <strong>${{ studio.projected.usage.costTotalUsd.toFixed(3) }}</strong></span>
+      <span>{{ tr("累计消费") }} <strong>{{ studio.projected.usage.unpricedTurns ? tr("未完整") : `$${studio.projected.usage.costTotalUsd.toFixed(3)}` }}</strong></span>
     </div>
 
     <!-- Event Stream Section -->

@@ -177,7 +177,7 @@ export function createEmptyState(): ProjectedState {
     scratches: [],
     learnTopics: [],
     snapshots: [],
-    usage: { cost2hUsd: 0, costDailyUsd: 0, costTotalUsd: 0, tokensTotal: 0, turnsTotal: 0 },
+    usage: { cost2hUsd: 0, costDailyUsd: 0, costTotalUsd: 0, tokensTotal: 0, unknownTokenTurns: 0, unpricedTurns: 0, unpriced2hTurns: 0, unpriced24hTurns: 0, turnsTotal: 0 },
     recentUsage: [],
     recentEvents: [],
   }
@@ -188,19 +188,25 @@ export function recomputeUsageWindows(state: ProjectedState, nowMs = Date.now())
   const c24h = nowMs - 24 * 60 * 60 * 1000
   let cost2h = 0
   let cost24h = 0
+  let unpriced2h = 0
+  let unpriced24h = 0
   const kept: UsageEntry[] = []
   for (const u of state.recentUsage) {
     const t = Date.parse(u.ts)
     if (Number.isNaN(t) || t < c24h) continue
     kept.push(u)
     cost24h += u.costUsd || 0
+    if (u.costSource === 'unavailable') unpriced24h += 1
     if (t >= c2h) {
       cost2h += u.costUsd || 0
+      if (u.costSource === 'unavailable') unpriced2h += 1
     }
   }
   state.recentUsage = kept
   state.usage.cost2hUsd = cost2h
   state.usage.costDailyUsd = cost24h
+  state.usage.unpriced2hTurns = unpriced2h
+  state.usage.unpriced24hTurns = unpriced24h
 }
 
 export function deletedTurnIds(ev: JournalEvent): Set<string> {
@@ -577,13 +583,19 @@ export function reduceEvent(
           appendTurnText(turn, `Error: ${p.error}`)
           turn.hasContent = true
         }
-        if (typeof p.inputTokens === 'number') turn.inputTokens = p.inputTokens
-        if (typeof p.outputTokens === 'number') turn.outputTokens = p.outputTokens
+        const hasTokenValues = (p.inputTokens || 0) > 0 || (p.outputTokens || 0) > 0
+        const tokensReported = p.tokensReported === true || (p.tokensReported === undefined && hasTokenValues)
+        turn.tokensReported = tokensReported
+        turn.inputTokens = tokensReported ? p.inputTokens || 0 : 0
+        turn.cachedReadTokens = tokensReported ? p.cachedReadTokens || 0 : 0
+        turn.outputTokens = tokensReported ? p.outputTokens || 0 : 0
         if (p.contextSize > 0 || p.contextUsed > 0) {
           turn.contextSize = p.contextSize
           turn.contextUsed = p.contextUsed
         }
-        if (typeof p.costUsd === 'number') turn.costUsd = p.costUsd
+        const costSource = p.costSource === 'reported' || p.costSource === 'estimated' ? p.costSource : 'unavailable'
+        turn.costSource = costSource
+        turn.costUsd = costSource === 'unavailable' ? 0 : p.costUsd || 0
         if (typeof p.durationMs === 'number') turn.durationMs = p.durationMs
       }
       const th = findThread(state, ev.threadId)
@@ -746,17 +758,26 @@ export function reduceEvent(
     }
 
     case 'usage.recorded': {
-      state.usage.costTotalUsd += p.costUsd || 0
-      state.usage.tokensTotal += (p.inputTokens || 0) + (p.outputTokens || 0)
+      const costSource = p.costSource === 'reported' || p.costSource === 'estimated' ? p.costSource : 'unavailable'
+      const costUsd = costSource === 'unavailable' ? 0 : p.costUsd || 0
+      const hasTokenValues = (p.inputTokens || 0) > 0 || (p.outputTokens || 0) > 0
+      const tokensReported = p.tokensReported === true || (p.tokensReported === undefined && hasTokenValues)
+      state.usage.costTotalUsd += costUsd
+      if (tokensReported) state.usage.tokensTotal += (p.inputTokens || 0) + (p.outputTokens || 0)
+      else state.usage.unknownTokenTurns += 1
+      if (costSource === 'unavailable') state.usage.unpricedTurns += 1
       state.usage.turnsTotal += 1
       state.recentUsage.push(
         markRawSafe({
           threadId: p.threadId || ev.threadId || '',
           actorId: p.actorId || ev.actorId || '',
           model: p.model || '',
-          inputTokens: p.inputTokens || 0,
-          outputTokens: p.outputTokens || 0,
-          costUsd: p.costUsd || 0,
+          inputTokens: tokensReported ? p.inputTokens || 0 : 0,
+          cachedReadTokens: tokensReported ? p.cachedReadTokens || 0 : 0,
+          tokensReported,
+          costSource,
+          outputTokens: tokensReported ? p.outputTokens || 0 : 0,
+          costUsd,
           durationMs: p.durationMs || 0,
           ts: ev.ts,
         }),

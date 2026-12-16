@@ -120,20 +120,42 @@ describe('Event-Sourced Client Projector', () => {
       seq: 1,
       id: 'u1',
       kind: 'usage.recorded',
-      payload: { costUsd: 1.5, inputTokens: 100, outputTokens: 50 },
+      payload: { costUsd: 1.5, costSource: 'estimated', tokensReported: true, inputTokens: 100, outputTokens: 50 },
       ts: threeHoursAgo,
     })
     reduceEvent(state, {
       seq: 2,
       id: 'u2',
       kind: 'usage.recorded',
-      payload: { costUsd: 0.5, inputTokens: 100, outputTokens: 50 },
+      payload: { costUsd: 0.5, costSource: 'reported', tokensReported: true, inputTokens: 100, outputTokens: 50 },
       ts: fiveMinAgo,
     })
     recomputeUsageWindows(state, now)
     expect(state.usage.cost2hUsd).toBeCloseTo(0.5)
     expect(state.usage.costDailyUsd).toBeCloseTo(2.0)
     expect(state.usage.costTotalUsd).toBeCloseTo(2.0)
+  })
+
+  it('does not count legacy estimated costs or unknown token totals', () => {
+    const state = createEmptyState()
+    reduceEvent(state, {
+      seq: 1,
+      id: 'legacy-usage',
+      kind: 'usage.recorded',
+      payload: { costUsd: 25, inputTokens: 100, outputTokens: 50 },
+      ts: new Date().toISOString(),
+    })
+    reduceEvent(state, {
+      seq: 2,
+      id: 'unknown-usage',
+      kind: 'usage.recorded',
+      payload: { costUsd: 10, costSource: 'unavailable' },
+      ts: new Date().toISOString(),
+    })
+    expect(state.usage.costTotalUsd).toBe(0)
+    expect(state.usage.tokensTotal).toBe(150)
+    expect(state.usage.unpricedTurns).toBe(2)
+    expect(state.usage.unknownTokenTurns).toBe(1)
   })
 
   it('projects workspace.updated archive and rename transitions deterministically', () => {

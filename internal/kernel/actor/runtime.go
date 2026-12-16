@@ -81,15 +81,18 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	ACPSessionID string
-	StopReason   string
-	InputTokens  int64
-	OutputTokens int64
-	ContextSize  int64
-	ContextUsed  int64
-	CostUSD      float64
-	DurationMs   int64
-	Meta         *AgentMeta
+	ACPSessionID       string
+	StopReason         string
+	InputTokens        int64
+	OutputTokens       int64
+	CachedReadTokens   int64
+	TokenUsageReported bool
+	CostReported       bool
+	ContextSize        int64
+	ContextUsed        int64
+	CostUSD            float64
+	DurationMs         int64
+	Meta               *AgentMeta
 }
 
 type Transport interface {
@@ -992,21 +995,7 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		afterCancel()
 	}
 
-	usageModel := modelName
-	if confirmedModel := effectiveModelFromMeta(res.Meta); confirmedModel != "" {
-		usageModel = confirmedModel
-	}
-
-	cost := res.CostUSD
-	if cost == 0 && r.control != nil && (res.InputTokens > 0 || res.OutputTokens > 0) {
-		cost = r.control.EstimateCostUSD(usageModel, res.InputTokens, res.OutputTokens)
-	}
-
-	usage := projection.UsageEntry{
-		ThreadID: th.ID, ActorID: ag.ID, Model: usageModel,
-		InputTokens: res.InputTokens, OutputTokens: res.OutputTokens,
-		CostUSD: cost, DurationMs: res.DurationMs,
-	}
+	usage := r.turnUsage(th.ID, ag.ID, modelName, res)
 	status := "done"
 	stopReason := strings.TrimSpace(res.StopReason)
 	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") {

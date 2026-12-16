@@ -333,19 +333,53 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		return nil, fmt.Errorf("acp prompt: %w", err)
 	}
 	result := turn.snapshot()
-	if resp.Usage != nil {
-		if resp.Usage.InputTokens > 0 {
-			result.InputTokens = int64(resp.Usage.InputTokens)
-		}
-		if resp.Usage.OutputTokens > 0 {
-			result.OutputTokens = int64(resp.Usage.OutputTokens)
-		}
-	}
+	c.applyPromptUsageForTurn(turn, result, resp.Usage)
 	result.ACPSessionID = acpSID
 	result.StopReason = string(resp.StopReason)
 	result.DurationMs = time.Since(start).Milliseconds()
 	result.Meta = c.snapshotMeta()
 	return result, nil
+}
+
+func (c *connClient) applyPromptUsageForTurn(turn *turnTrack, result *actor.RunResult, usage *sdk.Usage) {
+	if usage == nil {
+		return
+	}
+	var totals actor.RunResult
+	applyPromptUsage(&totals, usage)
+
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.turn != turn {
+		return
+	}
+	if !turn.tokenBaseMissing && totals.InputTokens >= turn.tokenBaseInput && totals.OutputTokens >= turn.tokenBaseOutput {
+		result.InputTokens = totals.InputTokens - turn.tokenBaseInput
+		result.OutputTokens = totals.OutputTokens - turn.tokenBaseOutput
+		result.CachedReadTokens = max(0, totals.CachedReadTokens-turn.tokenBaseCached)
+		result.CachedReadTokens = min(result.InputTokens, result.CachedReadTokens)
+		result.TokenUsageReported = true
+	}
+	c.sessionInputTokens = totals.InputTokens
+	c.sessionOutputTokens = totals.OutputTokens
+	c.sessionCachedTokens = totals.CachedReadTokens
+	c.sessionTokensMissing = false
+}
+
+func applyPromptUsage(result *actor.RunResult, u *sdk.Usage) {
+	if u == nil {
+		return
+	}
+	in, out := max(0, u.InputTokens), max(0, u.OutputTokens)
+	if u.CachedReadTokens != nil && *u.CachedReadTokens > 0 {
+		read := *u.CachedReadTokens
+		if u.TotalTokens >= out && u.TotalTokens-out >= in && u.TotalTokens-out-in == read {
+			in += read
+		}
+		result.CachedReadTokens = int64(min(read, in))
+	}
+	result.InputTokens = int64(in)
+	result.OutputTokens = int64(out)
 }
 
 func isMethodNotFoundErr(err error) bool {

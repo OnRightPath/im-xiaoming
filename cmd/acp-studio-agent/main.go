@@ -42,6 +42,9 @@ func (a *studioAgent) LoadSession(_ context.Context, _ acp.LoadSessionRequest) (
 func (a *studioAgent) CloseSession(_ context.Context, _ acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	return acp.CloseSessionResponse{}, nil
 }
+func (a *studioAgent) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, nil
+}
 func (a *studioAgent) Logout(_ context.Context, _ acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, nil
 }

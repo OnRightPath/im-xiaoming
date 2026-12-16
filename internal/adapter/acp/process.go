@@ -229,6 +229,7 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		ProtocolVersion: sdk.ProtocolVersionNumber,
 		ClientCapabilities: sdk.ClientCapabilities{
 			Fs:       sdk.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true},
+			Plan:     &sdk.PlanCapabilities{},
 			Terminal: true,
 		},
 		ClientInfo: &sdk.Implementation{Name: "im-xiaoming", Version: "1.0.0"},

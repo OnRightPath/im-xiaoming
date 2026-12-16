@@ -407,10 +407,11 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <span v-if="turn.durationMs || turn.costUsd" class="meta-telemetry mono">
+      <span v-if="turn.durationMs || turn.costUsd || turn.costSource" class="meta-telemetry mono">
         <template v-if="turn.durationMs">{{ (turn.durationMs / 1000).toFixed(1) }}s</template>
-        <template v-if="turn.durationMs && turn.costUsd"> · </template>
+        <template v-if="turn.durationMs && (turn.costUsd || turn.costSource)"> · </template>
         <template v-if="turn.costUsd">${{ turn.costUsd.toFixed(4) }}</template>
+        <template v-if="turn.costSource">{{ turn.costUsd ? ' · ' : '' }}{{ tr(turn.costSource === 'estimated' ? '估算' : turn.costSource === 'reported' ? '上报' : '未计价') }}</template>
       </span>
     </div>
   </article>

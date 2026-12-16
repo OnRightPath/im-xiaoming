@@ -67,6 +67,8 @@ func (t turnJournal) complete(status string, usage projection.UsageEntry, contex
 	_, err := t.engine.AppendBatchForUser(t.userID, []journal.BatchEvent{
 		t.event(journal.EventTurnCompleted, map[string]any{
 			"status": status, "askCards": askCards, "inputTokens": usage.InputTokens,
+			"cachedReadTokens": usage.CachedReadTokens, "tokensReported": usage.TokensReported,
+			"costSource":   usage.CostSource,
 			"outputTokens": usage.OutputTokens, "costUsd": usage.CostUSD, "durationMs": usage.DurationMs,
 			"contextSize": contextSize, "contextUsed": contextUsed,
 		}),

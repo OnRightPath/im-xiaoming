@@ -307,26 +307,11 @@ func (r *Runtime) recordSideUsage(tc *tenant.Context, wsID, threadID string, ag 
 	if res == nil || ag == nil {
 		return
 	}
-	usageModel := ag.DefaultModel
-	if confirmedModel := effectiveModelFromMeta(res.Meta); confirmedModel != "" {
-		usageModel = confirmedModel
-	}
-	cost := res.CostUSD
-	if cost == 0 && r.control != nil && (res.InputTokens > 0 || res.OutputTokens > 0) {
-		cost = r.control.EstimateCostUSD(usageModel, res.InputTokens, res.OutputTokens)
-	}
-	if res.InputTokens == 0 && res.OutputTokens == 0 && cost == 0 {
+	usage := r.turnUsage(threadID, ag.ID, ag.DefaultModel, res)
+	if usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.CostSource == projection.CostUnavailable {
 		return
 	}
-	_, _ = r.journal.Append(tc, journal.EventUsageRecorded, wsID, threadID, "", ag.ID, projection.UsageEntry{
-		ThreadID:     threadID,
-		ActorID:      ag.ID,
-		Model:        usageModel,
-		InputTokens:  res.InputTokens,
-		OutputTokens: res.OutputTokens,
-		CostUSD:      cost,
-		DurationMs:   res.DurationMs,
-	})
+	_, _ = r.journal.Append(tc, journal.EventUsageRecorded, wsID, threadID, "", ag.ID, usage)
 }
 
 func (r *Runtime) pickAgent(tc *tenant.Context, agentID string) *store.AgentRecord {

@@ -252,6 +252,9 @@ type TurnView struct {
 	Status            string           `json:"status"` // streaming | done | cancelled | error
 	Model             string           `json:"model,omitempty"`
 	InputTokens       int64            `json:"inputTokens,omitempty"`
+	CachedReadTokens  int64            `json:"cachedReadTokens,omitempty"`
+	TokensReported    bool             `json:"tokensReported,omitempty"`
+	CostSource        string           `json:"costSource,omitempty"`
 	OutputTokens      int64            `json:"outputTokens,omitempty"`
 	ContextSize       int64            `json:"contextSize,omitempty"`
 	ContextUsed       int64            `json:"contextUsed,omitempty"`
@@ -418,23 +421,36 @@ func (l *LearnTopicView) clone() *LearnTopicView {
 	return &cp
 }
 
+const (
+	CostReported    = "reported"
+	CostEstimated   = "estimated"
+	CostUnavailable = "unavailable"
+)
+
 type UsageEntry struct {
-	ThreadID     string    `json:"threadId"`
-	ActorID      string    `json:"actorId"`
-	Model        string    `json:"model"`
-	InputTokens  int64     `json:"inputTokens"`
-	OutputTokens int64     `json:"outputTokens"`
-	CostUSD      float64   `json:"costUsd"`
-	DurationMs   int64     `json:"durationMs"`
-	Timestamp    time.Time `json:"ts"`
+	ThreadID         string    `json:"threadId"`
+	ActorID          string    `json:"actorId"`
+	Model            string    `json:"model"`
+	InputTokens      int64     `json:"inputTokens"`
+	CachedReadTokens int64     `json:"cachedReadTokens,omitempty"`
+	TokensReported   bool      `json:"tokensReported,omitempty"`
+	CostSource       string    `json:"costSource,omitempty"`
+	OutputTokens     int64     `json:"outputTokens"`
+	CostUSD          float64   `json:"costUsd"`
+	DurationMs       int64     `json:"durationMs"`
+	Timestamp        time.Time `json:"ts"`
 }
 
 type UsageSummary struct {
-	Cost2hUSD    float64 `json:"cost2hUsd"`
-	CostDayUSD   float64 `json:"costDailyUsd"`
-	CostTotalUSD float64 `json:"costTotalUsd"`
-	TokensTotal  int64   `json:"tokensTotal"`
-	TurnsTotal   int64   `json:"turnsTotal"`
+	Cost2hUSD         float64 `json:"cost2hUsd"`
+	CostDayUSD        float64 `json:"costDailyUsd"`
+	CostTotalUSD      float64 `json:"costTotalUsd"`
+	TokensTotal       int64   `json:"tokensTotal"`
+	UnknownTokenTurns int64   `json:"unknownTokenTurns"`
+	UnpricedTurns     int64   `json:"unpricedTurns"`
+	Unpriced2hTurns   int64   `json:"unpriced2hTurns"`
+	Unpriced24hTurns  int64   `json:"unpriced24hTurns"`
+	TurnsTotal        int64   `json:"turnsTotal"`
 }
 
 type BootstrapPayload struct {
@@ -451,20 +467,22 @@ type BootstrapPayload struct {
 }
 
 type checkpointDoc struct {
-	LastSeq          uint64                     `json:"lastSeq"`
-	Workspaces       map[string]*WorkspaceView  `json:"workspaces"`
-	Threads          map[string]*ThreadView     `json:"threads"`
-	Turns            map[string][]*TurnView     `json:"turns"`
-	AwaitingStart    map[string]string          `json:"awaitingStart,omitempty"`
-	Artifacts        map[string]*ArtifactView   `json:"artifacts"`
-	Anchors          map[string]*AnchorView     `json:"anchors"`
-	Scratches        map[string]*ScratchView    `json:"scratches,omitempty"`
-	LearnTopics      map[string]*LearnTopicView `json:"learnTopics"`
-	Snapshots        []*SnapshotView            `json:"snapshots"`
-	RecentUsage      []UsageEntry               `json:"recentUsage"`
-	UsageTotalCost   float64                    `json:"usageTotalCost"`
-	UsageTotalTokens int64                      `json:"usageTotalTokens"`
-	UsageTotalTurns  int64                      `json:"usageTotalTurns"`
+	LastSeq            uint64                     `json:"lastSeq"`
+	Workspaces         map[string]*WorkspaceView  `json:"workspaces"`
+	Threads            map[string]*ThreadView     `json:"threads"`
+	Turns              map[string][]*TurnView     `json:"turns"`
+	AwaitingStart      map[string]string          `json:"awaitingStart,omitempty"`
+	Artifacts          map[string]*ArtifactView   `json:"artifacts"`
+	Anchors            map[string]*AnchorView     `json:"anchors"`
+	Scratches          map[string]*ScratchView    `json:"scratches,omitempty"`
+	LearnTopics        map[string]*LearnTopicView `json:"learnTopics"`
+	Snapshots          []*SnapshotView            `json:"snapshots"`
+	RecentUsage        []UsageEntry               `json:"recentUsage"`
+	UsageTotalCost     float64                    `json:"usageTotalCost"`
+	UsageTotalTokens   int64                      `json:"usageTotalTokens"`
+	UsageUnknownTokens int64                      `json:"usageUnknownTokens"`
+	UsageUnpriced      int64                      `json:"usageUnpriced"`
+	UsageTotalTurns    int64                      `json:"usageTotalTurns"`
 }
 
 type orphanTurn struct {
@@ -500,6 +518,8 @@ type TenantState struct {
 	RecentUsage        []UsageEntry // bounded to rolling 24h window
 	UsageTotalCost     float64
 	UsageTotalTokens   int64
+	UsageUnknownTokens int64
+	UsageUnpriced      int64
 	UsageTotalTurns    int64
 }
 
@@ -585,7 +605,9 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 	tmp.RecentUsage = doc.RecentUsage
 	tmp.UsageTotalCost = doc.UsageTotalCost
 	tmp.UsageTotalTokens = doc.UsageTotalTokens
+	tmp.UsageUnknownTokens = doc.UsageUnknownTokens
 	tmp.UsageTotalTurns = doc.UsageTotalTurns
+	tmp.UsageUnpriced = doc.UsageUnpriced
 	for tid, list := range tmp.Turns {
 		for _, t := range list {
 			if t == nil || t.ThreadID != tid || t.ID == "" || tmp.turnByID[t.ID] != nil {
@@ -622,7 +644,9 @@ func (s *TenantState) installFromLocked(src *TenantState) {
 	s.RecentUsage = src.RecentUsage
 	s.UsageTotalCost = src.UsageTotalCost
 	s.UsageTotalTokens = src.UsageTotalTokens
+	s.UsageUnknownTokens = src.UsageUnknownTokens
 	s.UsageTotalTurns = src.UsageTotalTurns
+	s.UsageUnpriced = src.UsageUnpriced
 }
 
 func (s *TenantState) marshalCheckpoint() (uint64, []byte, error) {
@@ -677,20 +701,22 @@ func (s *TenantState) marshalCheckpoint() (uint64, []byte, error) {
 		}
 	}
 	doc := checkpointDoc{
-		LastSeq:          s.LastSeq,
-		Workspaces:       ws,
-		Threads:          threads,
-		Turns:            turns,
-		AwaitingStart:    awaitingStart,
-		Artifacts:        artifacts,
-		Anchors:          anchors,
-		Scratches:        scratches,
-		LearnTopics:      topics,
-		Snapshots:        snapshots,
-		RecentUsage:      recentUsage,
-		UsageTotalCost:   s.UsageTotalCost,
-		UsageTotalTokens: s.UsageTotalTokens,
-		UsageTotalTurns:  s.UsageTotalTurns,
+		LastSeq:            s.LastSeq,
+		Workspaces:         ws,
+		Threads:            threads,
+		Turns:              turns,
+		AwaitingStart:      awaitingStart,
+		Artifacts:          artifacts,
+		Anchors:            anchors,
+		Scratches:          scratches,
+		LearnTopics:        topics,
+		Snapshots:          snapshots,
+		RecentUsage:        recentUsage,
+		UsageTotalCost:     s.UsageTotalCost,
+		UsageTotalTokens:   s.UsageTotalTokens,
+		UsageUnknownTokens: s.UsageUnknownTokens,
+		UsageTotalTurns:    s.UsageTotalTurns,
+		UsageUnpriced:      s.UsageUnpriced,
 	}
 	s.mu.RUnlock()
 
@@ -1063,11 +1089,19 @@ func (s *TenantState) usageSummaryLocked() UsageSummary {
 	c2h := now.Add(-2 * time.Hour)
 	c24h := now.Add(-24 * time.Hour)
 	out := UsageSummary{
-		CostTotalUSD: s.UsageTotalCost,
-		TokensTotal:  s.UsageTotalTokens,
-		TurnsTotal:   s.UsageTotalTurns,
+		CostTotalUSD:      s.UsageTotalCost,
+		TokensTotal:       s.UsageTotalTokens,
+		UnknownTokenTurns: s.UsageUnknownTokens,
+		TurnsTotal:        s.UsageTotalTurns,
+		UnpricedTurns:     s.UsageUnpriced,
 	}
 	for _, u := range s.RecentUsage {
+		if u.CostSource == CostUnavailable {
+			out.Unpriced24hTurns++
+			if !u.Timestamp.Before(c2h) {
+				out.Unpriced2hTurns++
+			}
+		}
 		if !u.Timestamp.Before(c2h) {
 			out.Cost2hUSD += u.CostUSD
 		}

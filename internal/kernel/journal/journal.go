@@ -101,6 +101,7 @@ type openFlight struct {
 // Every tenant has its own SQLite WAL journal file with strictly serialized monotonic seq,
 // single-flight cold-open DDL, and reference-counted handle lifecycle for race-free idle eviction.
 type Engine struct {
+	legacy  legacyContext
 	dataDir string
 
 	mu        sync.RWMutex
@@ -116,6 +117,7 @@ type Engine struct {
 func NewEngine(dataDir string) *Engine {
 	return &Engine{
 		dataDir: dataDir,
+		legacy:  loadLegacyContext(dataDir),
 		logs:    make(map[int64]*tenantLog),
 		opening: make(map[int64]*openFlight),
 		cpLocks: make(map[int64]*sync.Mutex),
@@ -525,6 +527,9 @@ func (e *Engine) ReplayRange(userID int64, afterSeq, upToSeq uint64, limit int) 
 		}
 		ev.Kind = EventKind(kindStr)
 		ev.Payload = json.RawMessage(payloadStr)
+		if err := e.legacy.correct(&ev); err != nil {
+			return nil, err
+		}
 		list = append(list, ev)
 	}
 	return list, rows.Err()
@@ -736,6 +741,7 @@ func (e *Engine) QuarantineCheckpoint(userID int64) error {
 // per-tenant sidecar file strictly outside journal.db and tl.wmu so Append/SendMessage never
 // stall on multi-megabyte checkpoint serialization or SQLite WAL writes.
 func (e *Engine) SaveCheckpoint(userID int64, schemaVersion int, seq uint64, stateJSON []byte) error {
+	schemaVersion = e.legacy.version(schemaVersion)
 	if userID <= 0 {
 		return tenant.ErrUnauthenticated
 	}
@@ -807,6 +813,7 @@ func (e *Engine) SaveCheckpoint(userID int64, schemaVersion int, seq uint64, sta
 // LoadCheckpoint loads the latest projection snapshot matching schemaVersion, preferring the
 // lock-free atomic sidecar file and falling back seamlessly to legacy SQLite checkpoints.
 func (e *Engine) LoadCheckpoint(userID int64, schemaVersion int) (uint64, []byte, bool, error) {
+	schemaVersion = e.legacy.version(schemaVersion)
 	if userID <= 0 {
 		return 0, nil, false, tenant.ErrUnauthenticated
 	}

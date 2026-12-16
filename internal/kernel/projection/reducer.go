@@ -448,6 +448,9 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			Status            string  `json:"status"`
 			AskCards          any     `json:"askCards,omitempty"`
 			InputTokens       int64   `json:"inputTokens"`
+			CostSource        string  `json:"costSource"`
+			CachedReadTokens  int64   `json:"cachedReadTokens"`
+			TokensReported    bool    `json:"tokensReported"`
 			OutputTokens      int64   `json:"outputTokens"`
 			ContextSize       int64   `json:"contextSize"`
 			ContextUsed       int64   `json:"contextUsed"`
@@ -488,10 +491,17 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			}
 			turn.InputTokens = p.InputTokens
 			turn.OutputTokens = p.OutputTokens
+			turn.CostSource = p.CostSource
+			turn.CachedReadTokens = p.CachedReadTokens
+			turn.TokensReported = p.TokensReported || p.InputTokens > 0 || p.OutputTokens > 0
 			if p.ContextSize > 0 || p.ContextUsed > 0 {
 				turn.ContextSize, turn.ContextUsed = p.ContextSize, p.ContextUsed
 			}
 			turn.CostUSD = p.CostUSD
+			if p.CostSource != CostReported && p.CostSource != CostEstimated {
+				turn.CostSource = CostUnavailable
+				turn.CostUSD = 0
+			}
 			turn.DurationMs = p.DurationMs
 		}
 		if th := s.Threads[ev.ThreadID]; th != nil {
@@ -720,8 +730,26 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		var u UsageEntry
 		_ = json.Unmarshal(ev.Payload, &u)
 		u.Timestamp = ev.Timestamp
+		if u.CostSource != CostReported && u.CostSource != CostEstimated {
+			u.CostSource = CostUnavailable
+		}
+		// Older records have no source or token-validity marker. Keep positive
+		// token values unless an explicit legacy correction removed them.
+		if !u.TokensReported && (u.InputTokens > 0 || u.OutputTokens > 0) {
+			u.TokensReported = true
+		}
+		if u.CostSource == CostUnavailable {
+			u.CostUSD = 0
+			s.UsageUnpriced++
+		}
+		if !u.TokensReported {
+			u.InputTokens, u.CachedReadTokens, u.OutputTokens = 0, 0, 0
+			s.UsageUnknownTokens++
+		}
 		s.UsageTotalCost += u.CostUSD
-		s.UsageTotalTokens += u.InputTokens + u.OutputTokens
+		if u.TokensReported {
+			s.UsageTotalTokens += u.InputTokens + u.OutputTokens
+		}
 		s.UsageTotalTurns++
 		s.RecentUsage = append(s.RecentUsage, u)
 		// Prune entries older than 24h so usage memory and window calculations stay bounded.

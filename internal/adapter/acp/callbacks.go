@@ -61,6 +61,7 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
 			title = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, title)
 		}
+		c.emitToolPlan(string(tc.ToolCallId), title, tc.RawInput)
 		c.emit(actor.StreamEvent{Type: "tool_call", Data: map[string]any{
 			"toolCallId": string(tc.ToolCallId), "title": title, "kind": string(tc.Kind),
 			"status": string(tc.Status), "rawInput": tc.RawInput, "rawOutput": tc.RawOutput,
@@ -81,6 +82,9 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 				title = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, title)
 			}
 			m["title"] = title
+			c.emitToolPlan(string(tc.ToolCallId), title, tc.RawInput)
+		} else {
+			c.emitToolPlan(string(tc.ToolCallId), "", tc.RawInput)
 		}
 		if tc.Kind != nil {
 			m["kind"] = string(*tc.Kind)
@@ -91,15 +95,21 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		c.emit(actor.StreamEvent{Type: "tool_update", Data: m})
 	case u.Plan != nil:
 		c.flushStreamUnmaskers()
-		entries := make([]map[string]any, 0, len(u.Plan.Entries))
-		for _, e := range u.Plan.Entries {
-			content := e.Content
-			if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-				content = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, content)
-			}
-			entries = append(entries, map[string]any{"content": content, "priority": string(e.Priority), "status": string(e.Status)})
+		c.emitPlanEntries(u.Plan.Entries)
+	case u.PlanUpdate != nil:
+		c.flushStreamUnmaskers()
+		plan := u.PlanUpdate.Plan
+		switch {
+		case plan.Items != nil:
+			c.emitPlanEntries(plan.Items.Entries)
+		case plan.Markdown != nil:
+			c.emitPlanEntries(markdownPlanEntries(plan.Markdown.Content))
+		default:
+			c.emitPlanEntries(nil)
 		}
-		c.emit(actor.StreamEvent{Type: "plan", Data: entries})
+	case u.PlanRemoved != nil:
+		c.flushStreamUnmaskers()
+		c.emitPlanEntries(nil)
 	case u.AvailableCommandsUpdate != nil:
 		cmds := make([]actor.SlashCommand, 0, len(u.AvailableCommandsUpdate.AvailableCommands))
 		for _, cmd := range u.AvailableCommandsUpdate.AvailableCommands {
@@ -143,11 +153,16 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		if u.UsageUpdate.Cost != nil {
 			curr := strings.TrimSpace(u.UsageUpdate.Cost.Currency)
 			amt := u.UsageUpdate.Cost.Amount
-			if (curr == "" || strings.EqualFold(curr, "USD")) && amt >= 0 && !math.IsNaN(amt) && !math.IsInf(amt, 0) {
-				if amt < curTurn.costBaseUSD {
-					curTurn.costBaseUSD = 0
+			if strings.EqualFold(curr, "USD") && amt >= 0 && !math.IsNaN(amt) && !math.IsInf(amt, 0) {
+				curTurn.costUSD = 0
+				if curTurn.costBaseMissing || amt < curTurn.costBaseUSD {
+					curTurn.costBaseUSD = amt
+					curTurn.costBaseMissing = false
+					curTurn.costReported = false
+				} else {
+					curTurn.costReported = true
+					curTurn.costUSD = amt - curTurn.costBaseUSD
 				}
-				curTurn.costUSD = amt - curTurn.costBaseUSD
 				v := amt
 				newSessionCost = &v
 			}
@@ -155,7 +170,10 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		curTurn.mu.Unlock()
 		if newSessionCost != nil {
 			c.stateMu.Lock()
-			c.sessionCostUSD = *newSessionCost
+			if c.turn == curTurn {
+				c.sessionCostUSD = *newSessionCost
+				c.sessionCostMissing = false
+			}
 			c.stateMu.Unlock()
 		}
 		if changed && curTurn.req.OnEvent != nil {

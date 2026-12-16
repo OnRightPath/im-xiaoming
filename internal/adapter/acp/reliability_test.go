@@ -101,6 +101,19 @@ func TestACPHelperProcess(t *testing.T) {
 		}
 		switch req.Method {
 		case "initialize":
+			var initParams struct {
+				ClientCapabilities struct {
+					Plan json.RawMessage `json:"plan"`
+				} `json:"clientCapabilities"`
+			}
+			_ = json.Unmarshal(req.Params, &initParams)
+			if mode == "plan-updates" && len(initParams.ClientCapabilities.Plan) == 0 {
+				send(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"error": map[string]any{"code": -32602, "message": "plan capability missing"},
+				})
+				continue
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -247,6 +260,26 @@ func TestACPHelperProcess(t *testing.T) {
 			}
 
 			switch mode {
+			case "plan-updates":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": p.SessionID,
+						"update": map[string]any{
+							"sessionUpdate": "plan_update",
+							"plan": map[string]any{
+								"type": "markdown", "planId": "approved-plan",
+								"content": "1. Inspect the workspace\n2. Implement the approved plan",
+							},
+						},
+					},
+				})
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"stopReason": "end_turn"},
+				})
 			case "delayed-stale-on-cancel":
 				if strings.Contains(promptText, "TURN_A") {
 					// Wait long enough for caller ctx cancellation, then emit a late stale chunk.
@@ -328,9 +361,10 @@ func TestACPHelperProcess(t *testing.T) {
 					"result": map[string]any{
 						"stopReason": "end_turn",
 						"usage": map[string]any{
-							"inputTokens":  1000 * turnNum,
-							"outputTokens": 200 * turnNum,
-							"totalTokens":  1200 * turnNum,
+							"inputTokens":      1000 * turnNum,
+							"outputTokens":     200 * turnNum,
+							"totalTokens":      1200 * turnNum,
+							"cachedReadTokens": 600 * turnNum,
 						},
 					},
 				})
@@ -618,10 +652,12 @@ func TestACP_UsageAccountingDeltasAndContextSeparation(t *testing.T) {
 			})
 			require.NoError(t, err)
 			lastSID = res.ACPSessionID
-			turnNum := int64(i + 1)
-			require.EqualValues(t, 1000*turnNum, res.InputTokens)
-			require.EqualValues(t, 200*turnNum, res.OutputTokens)
-			require.EqualValues(t, 5000*turnNum, res.ContextUsed)
+			require.EqualValues(t, 1000, res.InputTokens)
+			require.EqualValues(t, 200, res.OutputTokens)
+			require.EqualValues(t, 600, res.CachedReadTokens)
+			require.True(t, res.TokenUsageReported)
+			require.True(t, res.CostReported)
+			require.EqualValues(t, 5000*(i+1), res.ContextUsed)
 			require.EqualValues(t, 100000, res.ContextSize)
 			totalCost += res.CostUSD
 		}
@@ -1086,7 +1122,7 @@ func TestACPLoadRestoresLiveSettingsAndDropsPreviousDefaults(t *testing.T) {
 	require.Empty(t, c.snapshotMeta().CurrentMode)
 	require.Equal(t, "model-b", model)
 	require.Equal(t, "high", effort)
-	c.installSession("minimal", nil, nil)
+	c.installSession("minimal", nil, nil, false)
 	require.Empty(t, c.snapshotMeta().ConfigOptions)
 }
 

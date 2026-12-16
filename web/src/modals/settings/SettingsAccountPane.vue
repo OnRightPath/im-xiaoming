@@ -73,6 +73,7 @@ const initials = computed(() =>
 )
 
 const dailyCost = computed(() => studio.projected.usage.costDailyUsd || 0)
+const unpricedTurns = computed(() => studio.projected.usage.unpriced24hTurns || 0)
 const dailyLimit = computed(() => user.value?.quotaLimitDay || 0)
 const dailyPct = computed(() => {
   if (dailyLimit.value <= 0) return 0
@@ -151,7 +152,7 @@ async function handleLogout() {
         <div class="acc-quota-meta">
           <span class="acc-quota-lbl">{{ tr("24 小时消费额度") }}</span>
           <span class="acc-quota-val mono" :class="dailyLevel">
-            ${{ dailyCost.toFixed(3) }} / ${{ dailyLimit.toFixed(2) }}
+            {{ unpricedTurns ? tr("未完整") : `$${dailyCost.toFixed(3)} / $${dailyLimit.toFixed(2)}` }}
           </span>
         </div>
         <div class="acc-quota-track">
@@ -163,7 +164,7 @@ async function handleLogout() {
       <div class="acc-stats">
         <div class="acc-stat">
           <span class="acc-stat-k">{{ tr("24h 消费") }}</span>
-          <span class="acc-stat-v mono">${{ dailyCost.toFixed(3) }}</span>
+          <span class="acc-stat-v mono">{{ unpricedTurns ? tr("未完整") : `$${dailyCost.toFixed(3)}` }}</span>
         </div>
         <div class="acc-stat" :title="`${studio.projected.usage.tokensTotal.toLocaleString()} tokens`">
           <span class="acc-stat-k">{{ tr("累计 Tokens") }}</span>

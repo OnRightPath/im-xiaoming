@@ -262,6 +262,9 @@ export interface TurnView {
   status: 'streaming' | 'done' | 'cancelled' | 'interrupted' | 'error' | string
   model?: string
   inputTokens?: number
+  cachedReadTokens?: number
+  tokensReported?: boolean
+  costSource?: 'reported' | 'estimated' | 'unavailable'
   outputTokens?: number
   contextSize?: number
   contextUsed?: number
@@ -355,6 +358,9 @@ export interface UsageEntry {
   actorId: string
   model: string
   inputTokens: number
+  cachedReadTokens?: number
+  tokensReported?: boolean
+  costSource?: 'reported' | 'estimated' | 'unavailable'
   outputTokens: number
   costUsd: number
   durationMs: number
@@ -366,6 +372,10 @@ export interface UsageSummary {
   costDailyUsd: number
   costTotalUsd: number
   tokensTotal: number
+  unknownTokenTurns: number
+  unpricedTurns: number
+  unpriced2hTurns: number
+  unpriced24hTurns: number
   turnsTotal: number
 }
 
