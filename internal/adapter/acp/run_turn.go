@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 
 // ProbeAgent connects to an ACP agent once, captures its real live models, modes,
 // and config options, caches them, and keeps no dangling subprocess.
-func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd string) (*actor.AgentMeta, error) {
+func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd, model string) (*actor.AgentMeta, error) {
 	if ag == nil {
 		return nil, errors.New("agent required")
 	}
@@ -38,7 +39,9 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	cached, ok := a.metaCache[key]
 	a.mu.Unlock()
 	if ok && cached.cwd == dir && cached.binding == binding {
-		return cached.meta, nil
+		if opt := modelConfigOption(cached.meta); model == "" || opt == nil || opt.CurrentValue == model {
+			return cached.meta, nil
+		}
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -55,11 +58,27 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	}
 	defer c.close()
 
-	if _, _, err := c.ensureSession(probeCtx, req); err != nil {
+	sid, _, err := c.ensureSession(probeCtx, req)
+	if err != nil {
 		return nil, err
 	}
 	meta := c.snapshotMeta()
 	meta.AgentID = ag.ID
+
+	// Some agents advertise reasoning levels only for the session's current
+	// model. Select the requested model on this disposable session before
+	// publishing its options. Never send a prompt or change a live thread.
+	if opt := modelConfigOption(meta); opt != nil && model != "" && opt.CurrentValue != model &&
+		slices.ContainsFunc(opt.Options, func(v actor.OptionChoice) bool { return v.Value == model }) {
+		updated, err := c.setConfigOption(probeCtx, sid, opt.ID, model)
+		if probeCtx.Err() != nil {
+			return nil, probeCtx.Err()
+		}
+		// Keep the model picker usable even when a provider rejects a stale selection.
+		if err == nil && len(updated) > 0 {
+			meta.ConfigOptions = updated
+		}
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -68,6 +87,20 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	}
 	a.metaCache[key] = cachedAgentMeta{cwd: dir, binding: binding, meta: meta}
 	return meta, nil
+}
+
+func (c *connClient) setConfigOption(ctx context.Context, sid, id, value string) ([]actor.ConfigOption, error) {
+	resp, err := c.rpc.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
+		ValueId: &sdk.SetSessionConfigOptionValueId{
+			SessionId: sdk.SessionId(sid),
+			ConfigId:  sdk.SessionConfigId(id),
+			Value:     sdk.SessionConfigValueId(value),
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return extractConfigOptions(resp.ConfigOptions), nil
 }
 
 func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
@@ -184,20 +217,13 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 			effectiveModel = findConfigOptionCurrentValue(meta, modelOptID)
 		}
 		if req.Model != effectiveModel {
-			cfgResp, cfgErr := c.rpc.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
-				ValueId: &sdk.SetSessionConfigOptionValueId{
-					SessionId: sdk.SessionId(acpSID),
-					ConfigId:  sdk.SessionConfigId(targetModelConfigID),
-					Value:     sdk.SessionConfigValueId(req.Model),
-				},
-			})
+			updated, cfgErr := c.setConfigOption(ctx, acpSID, targetModelConfigID, req.Model)
 			if cfgErr != nil {
 				if !(!hasModelOption && isMethodNotFoundErr(cfgErr)) {
 					endCfgWatch()
 					return nil, handleConfigRPCErr("model", req.Model, cfgErr)
 				}
-			} else if len(cfgResp.ConfigOptions) > 0 {
-				updated := extractConfigOptions(cfgResp.ConfigOptions)
+			} else if len(updated) > 0 {
 				c.stateMu.Lock()
 				c.meta.ConfigOptions = updated
 				confirmedID := findModelConfigOptionID(c.meta)
@@ -239,19 +265,12 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 				effectiveEffort = findConfigOptionCurrentValue(meta, effortID)
 			}
 			if req.ThinkingEffort != effectiveEffort {
-				effResp, effErr := c.rpc.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
-					ValueId: &sdk.SetSessionConfigOptionValueId{
-						SessionId: sdk.SessionId(acpSID),
-						ConfigId:  sdk.SessionConfigId(effortID),
-						Value:     sdk.SessionConfigValueId(req.ThinkingEffort),
-					},
-				})
+				updated, effErr := c.setConfigOption(ctx, acpSID, effortID, req.ThinkingEffort)
 				if effErr != nil {
 					endCfgWatch()
 					return nil, handleConfigRPCErr("thinking effort", req.ThinkingEffort, effErr)
 				}
-				if len(effResp.ConfigOptions) > 0 {
-					updated := extractConfigOptions(effResp.ConfigOptions)
+				if len(updated) > 0 {
 					c.stateMu.Lock()
 					c.meta.ConfigOptions = updated
 					confirmedEffort := findConfigOptionCurrentValue(c.meta, effortID)
@@ -387,19 +406,26 @@ func isMethodNotFoundErr(err error) bool {
 	return errors.As(err, &reqErr) && reqErr.Code == -32601
 }
 
-func findModelConfigOptionID(m *actor.AgentMeta) string {
+func modelConfigOption(m *actor.AgentMeta) *actor.ConfigOption {
 	if m == nil {
-		return ""
+		return nil
 	}
-	for _, opt := range m.ConfigOptions {
+	var byCategory *actor.ConfigOption
+	for i := range m.ConfigOptions {
+		opt := &m.ConfigOptions[i]
 		if opt.ID == "model" {
-			return opt.ID
+			return opt
+		}
+		if opt.Category == "model" && byCategory == nil {
+			byCategory = opt
 		}
 	}
-	for _, opt := range m.ConfigOptions {
-		if opt.Category == "model" {
-			return opt.ID
-		}
+	return byCategory
+}
+
+func findModelConfigOptionID(m *actor.AgentMeta) string {
+	if opt := modelConfigOption(m); opt != nil {
+		return opt.ID
 	}
 	return ""
 }

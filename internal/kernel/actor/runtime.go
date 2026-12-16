@@ -104,7 +104,7 @@ type Transport interface {
 
 // MetaProber is optionally implemented by Transport to discover live ACP models, modes, and options.
 type MetaProber interface {
-	ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd string) (*AgentMeta, error)
+	ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd, model string) (*AgentMeta, error)
 }
 
 // PrivacySyncer is optionally implemented by Transport to evict idle pooled connections
@@ -195,7 +195,7 @@ func (r *Runtime) Close() {
 	r.wg.Wait()
 }
 
-func (r *Runtime) ProbeAgent(ctx context.Context, tc *tenant.Context, agentID, workspaceID string) (*AgentMeta, error) {
+func (r *Runtime) ProbeAgent(ctx context.Context, tc *tenant.Context, agentID, workspaceID, model string) (*AgentMeta, error) {
 	ag := r.pickAgent(tc, agentID)
 	if ag == nil {
 		return nil, fmt.Errorf("%w: agent not found", policy.ErrNotFound)
@@ -208,7 +208,17 @@ func (r *Runtime) ProbeAgent(ctx context.Context, tc *tenant.Context, agentID, w
 	if !ok {
 		return &AgentMeta{AgentID: ag.ID}, nil
 	}
-	return prober.ProbeAgent(ctx, tc, ag, cwd)
+	if model == "" {
+		pref, err := r.control.GetUserAgentDefault(tc.UserID, ag.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		model, _ = store.ResolveAgentDefaults(ag, pref)
+	}
+	if !tc.AllowsModel(model) {
+		model = ""
+	}
+	return prober.ProbeAgent(ctx, tc, ag, cwd, model)
 }
 
 // RefreshUserPrivacy evicts idle pooled transport connections for userID whose

@@ -674,7 +674,8 @@ func (s *Server) HandleQueryAgentMeta(w http.ResponseWriter, r *http.Request, tc
 		}
 	}
 	wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
-	meta, err := s.actor.ProbeAgent(r.Context(), tc, agentID, wsID)
+	model := strings.TrimSpace(r.URL.Query().Get("model"))
+	meta, err := s.actor.ProbeAgent(r.Context(), tc, agentID, wsID, model)
 	if err != nil {
 		var requestErr *sdk.RequestError
 		if errors.As(err, &requestErr) && requestErr.Code == -32000 {

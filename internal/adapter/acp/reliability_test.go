@@ -132,7 +132,7 @@ func TestACPHelperProcess(t *testing.T) {
 			res := map[string]any{
 				"sessionId": "mock-sess-" + strconv.Itoa(os.Getpid()),
 			}
-			if mode == "config-reject" {
+			if mode == "config-reject" || mode == "model-effort" {
 				res["modes"] = map[string]any{
 					"currentModeId": curMode,
 					"availableModes": []map[string]any{
@@ -141,6 +141,9 @@ func TestACPHelperProcess(t *testing.T) {
 					},
 				}
 				res["configOptions"] = makeConfigOptions()
+				if mode == "model-effort" {
+					res["configOptions"] = makeConfigOptions()[:1]
+				}
 			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
@@ -193,7 +196,7 @@ func TestACPHelperProcess(t *testing.T) {
 				Value    string `json:"value"`
 			}
 			_ = json.Unmarshal(req.Params, &p)
-			if mode == "config-reject" {
+			if mode == "config-reject" || mode == "model-effort" {
 				switch p.ConfigID {
 				case "model":
 					if p.Value == "model-reject" {
@@ -1097,7 +1100,7 @@ func TestACPRejectsModelChangedByReasoningPreset(t *testing.T) {
 		Tenant: tc, Agent: ag, ThreadID: "th", Model: "model-a", ThinkingEffort: "high", Prompt: "never run",
 	})
 	require.ErrorContains(t, err, "model-b")
-	meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot)
+	meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, "")
 	require.NoError(t, err)
 	require.Equal(t, "model-b", findConfigOptionCurrentValue(meta, "model"))
 	a.ResetThread(tc.UserID, "th")
@@ -1132,20 +1135,20 @@ func TestACPProbeCacheRespectsWorkspaceAndAuthChange(t *testing.T) {
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("meta", "config-reject")
 	ctx := context.Background()
-	_, err := a.ProbeAgent(ctx, nil, ag, "")
+	_, err := a.ProbeAgent(ctx, nil, ag, "", "")
 	require.ErrorIs(t, err, tenant.ErrUnauthenticated)
-	first, err := a.ProbeAgent(ctx, tc, ag, "")
+	first, err := a.ProbeAgent(ctx, tc, ag, "", "")
 	require.NoError(t, err)
-	second, err := a.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot)
+	second, err := a.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "")
 	require.NoError(t, err)
 	require.Same(t, first, second)
-	other, err := a.ProbeAgent(ctx, tc, ag, t.TempDir())
+	other, err := a.ProbeAgent(ctx, tc, ag, t.TempDir(), "")
 	require.NoError(t, err)
 	require.NotSame(t, first, other)
 	finish, err := a.beginAuthChange("", ag.ID)
 	require.NoError(t, err)
 	require.False(t, a.HasLiveMeta(tc, ag.ID))
-	_, err = a.ProbeAgent(ctx, tc, ag, "")
+	_, err = a.ProbeAgent(ctx, tc, ag, "", "")
 	require.ErrorIs(t, err, ErrAuthBusy)
 	finish()
 	require.False(t, a.HasLiveMeta(tc, ag.ID))
@@ -1160,4 +1163,25 @@ func TestACPRejectsInvalidWorkspaceBeforeCreatingDirectories(t *testing.T) {
 	_, err := a.spawnConn(context.Background(), actor.RunRequest{Tenant: tc, Agent: helperAgentRecord("cwd", "ok"), CWD: outside}, false)
 	require.ErrorIs(t, err, tenant.ErrPathEscape)
 	require.NoDirExists(t, outside)
+}
+
+func TestProbeDiscoversEffortForSelectedModel(t *testing.T) {
+	a := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	defer a.CloseAll()
+	tc := testAdminTenant(t)
+	ag := helperAgentRecord("relay", "model-effort")
+	probe := func(model string) *actor.AgentMeta {
+		meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, model)
+		require.NoError(t, err)
+		return meta
+	}
+	initial := probe("model-a")
+	require.Empty(t, findEffortConfigOptionID(initial))
+	selected := probe("model-b")
+	require.Equal(t, "model-b", findConfigOptionCurrentValue(selected, "model"))
+	require.Equal(t, "low", findConfigOptionCurrentValue(selected, findEffortConfigOptionID(selected)))
+	require.Len(t, selected.ConfigOptions[1].Options, 3)
+	require.Same(t, selected, probe("model-b"))
+	require.Empty(t, findEffortConfigOptionID(probe("model-a")))
+	require.Empty(t, findEffortConfigOptionID(initial))
 }
