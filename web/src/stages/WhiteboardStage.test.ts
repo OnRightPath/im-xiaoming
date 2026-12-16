@@ -2,13 +2,14 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
-import { dispatchCommand } from '@/kernel/protocol'
+import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import WhiteboardStage from './WhiteboardStage.vue'
 
 vi.mock('@/kernel/protocol', async (load) => ({
   ...await load<typeof import('@/kernel/protocol')>(),
+  apiGet: vi.fn().mockResolvedValue({ seq: 1, turns: [] }),
   dispatchCommand: vi.fn(),
 }))
 
@@ -19,6 +20,7 @@ it('keeps early and failed follow-ups, and preserves typing while sending', asyn
   let created!: (id: string) => void
   vi.spyOn(studio, 'createThread').mockImplementation(() => new Promise(resolve => { created = resolve }))
   const send = vi.mocked(dispatchCommand)
+  send.mockReset()
   send.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('offline'))
   const wrapper = shallowMount(WhiteboardStage)
   const input = wrapper.get('textarea')
@@ -41,5 +43,39 @@ it('keeps early and failed follow-ups, and preserves typing while sending', asyn
   await flushPromises()
   expect(send).toHaveBeenCalledTimes(3)
   expect(input.element.value).toBe('another')
+  wrapper.unmount()
+})
+
+it('stays open when launching its own thread and closes when jumping to another thread', async () => {
+  setActivePinia(createPinia())
+  const stage = useStageStore()
+  const studio = useStudioStore()
+  studio.projected.workspaces = [{ id: 'ws-1', name: 'demo', path: '/tmp/demo', archived: false, createdAt: '' }]
+  studio.projected.threads = [
+    { id: 'th-other', workspaceId: 'ws-1', kind: 'direct', title: '其他会话', agentId: 'codex', updatedAt: '' } as any,
+  ]
+  studio.activeWorkspaceId = 'ws-1'
+  studio.activeThreadId = 'th-other'
+
+  const send = vi.mocked(dispatchCommand)
+  send.mockReset()
+  send
+    .mockResolvedValueOnce({
+      seq: 2,
+      thread: { id: 'th-wb', workspaceId: 'ws-1', kind: 'direct', title: '白板讲解：seed', agentId: 'codex', updatedAt: '' },
+    })
+    .mockResolvedValueOnce({})
+  vi.mocked(apiGet).mockResolvedValue({ seq: 2, turns: [] })
+
+  stage.openWhiteboard({ quote: 'seed' })
+  const wrapper = shallowMount(WhiteboardStage)
+  await flushPromises()
+
+  expect(stage.activeSpoke).toBe('whiteboard')
+  expect(studio.activeThreadId).toBe('th-wb')
+
+  await studio.jumpToThread('th-other')
+  expect(stage.activeSpoke).toBe('none')
+  expect(studio.activeThreadId).toBe('th-other')
   wrapper.unmount()
 })

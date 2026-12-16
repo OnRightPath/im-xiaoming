@@ -81,6 +81,12 @@ export const useStageStore = defineStore('stage', () => {
     }
   }
 
+  function closeWhiteboard() {
+    if (activeSpoke.value === 'whiteboard') {
+      closeSpoke()
+    }
+  }
+
   function closeSpoke() {
     activeSpoke.value = 'none'
     autoSlideApproval.value = false
@@ -142,6 +148,7 @@ export const useStageStore = defineStore('stage', () => {
     openScratch,
     toggleScratch,
     closeScratch,
+    closeWhiteboard,
     closeSpoke,
     toggleCompanion,
     syncBlockingApprovals,

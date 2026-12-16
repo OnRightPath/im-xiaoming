@@ -12,6 +12,7 @@ import {
   Folder,
   FolderPlus,
   GitBranch,
+  HardDrive,
   Layers,
   LogOut,
   Moon,
@@ -28,6 +29,7 @@ import AgentIcon from '@/components/AgentIcon.vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { ThreadView } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
+import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 
@@ -36,6 +38,7 @@ const EXPAND_STEP = 12
 
 const auth = useAuthStore()
 const { t: tr, locale } = useI18n()
+const stage = useStageStore()
 const studio = useStudioStore()
 const railEl = ref<HTMLElement | null>(null)
 const wsSearchInputEl = ref<HTMLInputElement | null>(null)
@@ -316,12 +319,17 @@ async function onClickArchivedDelete(threadId: string, e?: MouseEvent) {
 }
 
 async function deleteThread(threadId: string) {
+  const wasActive = studio.activeThreadId === threadId
   await dispatchCommand('thread.delete', { threadId })
-  if (studio.activeThreadId === threadId) {
+  if (wasActive && (studio.activeThreadId === threadId || !studio.activeThreadId)) {
     const pool = isAllMode.value ? studio.allActiveThreads : studio.workspaceThreads
     const next = pool.find((t) => t.id !== threadId)
-    studio.activeThreadId = next?.id || ''
-    if (next) await studio.jumpToThread(next.id)
+    if (next) {
+      await studio.jumpToThread(next.id)
+    } else {
+      stage.closeSpoke()
+      studio.activeThreadId = ''
+    }
   }
 }
 
@@ -479,7 +487,7 @@ onBeforeUnmount(() => {
         type="button"
         class="ws-trigger"
         :class="{ open: wsMenuOpen }"
-        :title="tr('按目录过滤或管理工作目录')"
+        :title="tr('按项目过滤或管理项目')"
         @click="toggleWsMenu"
       >
         <Layers v-if="isAllMode" :size="13.5" class="ws-lead-ic" />
@@ -543,13 +551,13 @@ onBeforeUnmount(() => {
             v-model="wsSearch"
             autofocus
             class="ws-menu-search-input"
-            :placeholder="tr('过滤工作目录…')"
+            :placeholder="tr('过滤项目…')"
           />
         </div>
 
         <div class="ws-menu-scroll">
           <div class="popover-label ws-menu-sec-head">
-            <span>{{ tr("按目录过滤 (") }}{{ filteredActiveWorkspaces.length }})</span>
+            <span>{{ tr("按项目过滤 (") }}{{ filteredActiveWorkspaces.length }})</span>
           </div>
 
           <div
@@ -577,7 +585,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="mini-btn ws-opt-act"
-              :title="tr('归档目录（隐藏但不删除文件）')"
+              :title="tr('归档项目（隐藏但不删除文件）')"
               @click.stop="studio.setWorkspaceArchived(w.id, true)"
             >
               <Archive :size="13" />
@@ -585,7 +593,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="!filteredActiveWorkspaces.length" class="ws-empty-mini">
-            {{ wsSearch.trim() ? tr("无匹配目录") : tr("暂无目录") }}
+            {{ wsSearch.trim() ? tr("无匹配项目") : tr("暂无项目") }}
           </div>
 
           <template v-if="studio.archivedWorkspaces.length > 0">
@@ -598,7 +606,7 @@ onBeforeUnmount(() => {
               <ChevronDown v-if="archivedSectionOpen" :size="12" />
               <ChevronRight v-else :size="12" />
               <Archive :size="11.5" />
-              <span>{{ tr("已归档目录 (") }}{{ filteredArchivedWorkspaces.length }})</span>
+              <span>{{ tr("已归档项目 (") }}{{ filteredArchivedWorkspaces.length }})</span>
             </button>
 
             <div v-if="archivedSectionOpen" class="ws-arch-list">
@@ -637,11 +645,15 @@ onBeforeUnmount(() => {
         <div class="ws-menu-footer">
           <button type="button" class="popover-item ws-foot-item" @click="openWorkspaceModal('create')">
             <FolderPlus :size="13" />
-            <span>{{ tr("新建目录…") }}</span>
+            <span>{{ tr("新建项目…") }}</span>
+          </button>
+          <button type="button" class="popover-item ws-foot-item" @click="openWorkspaceModal('mount')">
+            <HardDrive :size="13" />
+            <span>{{ tr("挂载已有目录…") }}</span>
           </button>
           <button type="button" class="popover-item ws-foot-item" @click="openWorkspaceModal('manage')">
             <Archive :size="13" />
-            <span>{{ tr("管理与归档目录…") }}</span>
+            <span>{{ tr("项目与归档管理…") }}</span>
           </button>
         </div>
       </div>

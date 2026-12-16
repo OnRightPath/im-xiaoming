@@ -60,4 +60,21 @@ describe('stageStore (Hub-and-Spokes + 1.B Auto-Slide Approval)', () => {
     stage.closeScratch()
     expect(stage.activeSpoke).toBe('whiteboard')
   })
+
+  it('closes only the whiteboard spoke via closeWhiteboard and leaves canvas/scratch open', () => {
+    const stage = useStageStore()
+
+    stage.openWhiteboard({ quote: 'close me' })
+    expect(stage.activeSpoke).toBe('whiteboard')
+    stage.closeWhiteboard()
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openCanvas('files')
+    stage.closeWhiteboard()
+    expect(stage.activeSpoke).toBe('canvas')
+
+    stage.openScratch()
+    stage.closeWhiteboard()
+    expect(stage.activeSpoke).toBe('scratch')
+  })
 })

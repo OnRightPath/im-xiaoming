@@ -190,9 +190,10 @@ describe('SurfaceHost safety & concurrency guards', () => {
   it('opens an absolute workspace link with matching annotation and thread context', async () => {
     apiGetMock.mockImplementation((url: string) => url.includes('/file?')
       ? { kind: 'text', content: 'test' } : { entries: [] })
-    const { studio, wrapper } = mountHost()
+    const { studio, stage, wrapper } = mountHost()
     studio.openFile('/tmp/2/readme.txt')
     await flushPromises()
+    expect(stage.activeSpoke).toBe('canvas')
     expect(studio.activeWorkspace?.id).toBe('ws-2')
     wrapper.getComponent(DocStub).vm.$emit('pick', {
       target: { kind: 'text', file: 'readme.txt', line: 1, quote: 'test' },
@@ -436,6 +437,31 @@ describe('SurfaceHost safety & concurrency guards', () => {
       path: 'demo.ts',
       content: 'const a = 1 // return\nfunction run() {\n}\n',
     })
+    wrapper.unmount()
+  })
+
+  it('closes canvas without fetching the new workspace directory when jumping to another session', async () => {
+    apiGetMock.mockImplementation((path: string) =>
+      path.startsWith('/api/query/thread')
+        ? Promise.resolve({ seq: 2, turns: [] })
+        : Promise.resolve({ entries: [] }),
+    )
+    const { studio, stage, wrapper } = mountHost()
+    studio.projected.threads = [
+      { id: 'th-1', workspaceId: 'ws-1', kind: 'direct', title: 'One', agentId: 'codex', updatedAt: '' } as any,
+      { id: 'th-2', workspaceId: 'ws-2', kind: 'direct', title: 'Two', agentId: 'codex', updatedAt: '' } as any,
+    ]
+    studio.activeThreadId = 'th-1'
+    await flushPromises()
+    apiGetMock.mockClear()
+
+    await studio.jumpToThread('th-2')
+    await flushPromises()
+
+    expect(stage.activeSpoke).toBe('none')
+    expect(studio.activeWorkspaceId).toBe('ws-2')
+    expect(studio.activeThreadId).toBe('th-2')
+    expect(apiGetMock.mock.calls.some(([url]) => String(url).includes('/api/query/files?workspaceId=ws-2'))).toBe(false)
     wrapper.unmount()
   })
 })

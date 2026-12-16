@@ -9,6 +9,7 @@ import AgentIcon from '@/components/AgentIcon.vue'
 import UploadProgressBar from '@/components/UploadProgressBar.vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import { useScratchStore } from '@/stores/scratchStore'
+import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
@@ -24,6 +25,7 @@ const ComposerSlashPalette = defineAsyncComponent(() => import('./ComposerSlashP
 
 const { t: tr, locale } = useI18n()
 const studio = useStudioStore()
+const stage = useStageStore()
 const scratch = useScratchStore()
 const draft = ref('')
 const writingDraft = ref(false)
@@ -367,6 +369,28 @@ watch(
   () => {
     openMenu.value = null
   },
+)
+
+watch(
+  () => studio.activeThreadId,
+  () => {
+    if (writingDraft.value) {
+      modeAnimation?.cancel()
+      writingDraft.value = false
+    }
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => stage.activeSpoke,
+  (spoke) => {
+    if (spoke === 'scratch' && writingDraft.value) {
+      modeAnimation?.cancel()
+      writingDraft.value = false
+    }
+  },
+  { flush: 'sync' },
 )
 
 watch(draft, (val) => {

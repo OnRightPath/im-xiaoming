@@ -497,7 +497,9 @@ watch(
     currentDir.value = ''
     entries.value = []
     dirOpen.value = true
-    void loadDir('').catch(() => {})
+    if (stage.activeSpoke === 'canvas') {
+      void loadDir('').catch(() => {})
+    }
   },
   { flush: 'sync' },
 )
@@ -515,7 +517,7 @@ watch(
         return
       }
       // Keep the directory, annotation queue and editing thread in the same workspace.
-      void studio.selectWorkspace(req.workspaceId)
+      void studio.selectWorkspace(req.workspaceId, { preserveSpoke: 'canvas' })
     }
     void openFileInternal(req.path, false, req.line, req.workspaceId)
   },

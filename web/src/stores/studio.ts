@@ -143,6 +143,7 @@ export const useStudioStore = defineStore('studio', () => {
     activeFilePath: uiRefs.activeFilePath,
     fileOpenRequest: uiRefs.fileOpenRequest,
     openCanvas: ui.openCanvas,
+    closeSpoke: () => stage.closeSpoke(),
     setError: ui.setError,
     clearError: ui.clearError,
   })
@@ -214,7 +215,8 @@ export const useStudioStore = defineStore('studio', () => {
     loadAgentMeta,
     ensureScratchWorkspace: wsMod.ensureScratchWorkspace,
     resync: triggerResync,
-    closeScratchSpoke: () => stage.closeScratch(),
+    closeSpoke: () => stage.closeSpoke(),
+    getActiveSpoke: () => stage.activeSpoke,
     setError: ui.setError,
     clearError: ui.clearError,
   })
@@ -657,6 +659,7 @@ export const useStudioStore = defineStore('studio', () => {
     archivedWorkspaces: wsMod.archivedWorkspaces,
     workspaceById: wsMod.workspaceById,
     threadCountByWorkspace: wsMod.threadCountByWorkspace,
+    archivedThreadCountByWorkspace: wsMod.archivedThreadCountByWorkspace,
     runningCountByWorkspace: wsMod.runningCountByWorkspace,
     unreviewedCountByWorkspace: wsMod.unreviewedCountByWorkspace,
     ensureScratchWorkspace: wsMod.ensureScratchWorkspace,

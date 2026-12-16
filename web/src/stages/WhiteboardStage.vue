@@ -22,6 +22,8 @@ import {
   buildInitialWhiteboardPrompt,
   buildRetellWhiteboardPrompt,
 } from '@/kernel/whiteboardSpec'
+import WhiteboardPath from '@/thread/WhiteboardPath.vue'
+import { provideWhiteboardLesson } from '@/kernel/whiteboardLesson'
 import EventTurn from '@/thread/EventTurn.vue'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -50,6 +52,30 @@ const wbThread = computed(() =>
 const wbTurns = computed(() =>
   wbThreadId.value ? studio.projected.turnsByThread[wbThreadId.value] || [] : [],
 )
+const scrollEl = ref<HTMLElement | null>(null)
+let followNewTurn = false
+const lesson = provideWhiteboardLesson(
+  wbTurns,
+  computed(() => Boolean(busy.value || sending.value || wbThread.value?.running || retellMode.value)),
+  async prompt => {
+    const threadId = wbThreadId.value
+    sending.value = true
+    try {
+      await dispatchCommand('thread.send', { threadId, content: prompt, interrupt: false })
+    } finally {
+      if (threadId === wbThreadId.value) sending.value = false
+    }
+  },
+  () => { followNewTurn = false },
+)
+watch(() => wbTurns.value.at(-1)?.id, () => {
+  const last = wbTurns.value.at(-1)
+  if (last?.role === 'user') followNewTurn = wbTurns.value.length > 1
+  if (!followNewTurn || !scrollEl.value) return
+  scrollEl.value.scrollTop = scrollEl.value.scrollHeight
+  if (last?.role === 'assistant') followNewTurn = false
+}, { flush: 'post' })
+
 const visibleTurns = computed(() => wbTurns.value.slice(1))
 const preRetellTurns = computed(() => visibleTurns.value.slice(0, retellStartIdx.value))
 const retellTurns = computed(() => visibleTurns.value.slice(retellStartIdx.value))
@@ -93,6 +119,7 @@ async function launchSeed() {
       autoApprove: studio.activeThread?.autoApprove ?? agPref.autoApprove ?? false,
       title: tr("白板讲解：{0}", [snippet]),
       persistSelection: false,
+      preserveSpoke: 'whiteboard',
     })
     if (disposed || !createdId || stage.whiteboardSeed?.nonce !== launchNonce) return
     wbThreadId.value = createdId
@@ -131,6 +158,7 @@ async function sendFollowUp(question: string, mode: 'normal' | 'quiz' | 'analogy
       })
     : buildFollowUpWhiteboardPrompt({
         question: question.trim(),
+        currentTopic: lesson.current.value,
         continuity,
         mode,
       })
@@ -295,13 +323,14 @@ watch(
       </div>
     </div>
 
+    <WhiteboardPath v-if="!retellMode" />
     <div class="wb-body-wrap">
       <div class="wb-glass-top" aria-hidden="true">
         <span class="veil-blur" />
         <span class="veil-tint" />
       </div>
 
-      <div class="wb-scroll">
+      <div ref="scrollEl" class="wb-scroll">
         <div class="wb-inner">
           <button
             v-if="stage.whiteboardSeed?.quote"
@@ -520,7 +549,7 @@ watch(
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   contain: layout style paint;
-  padding: 12px 24px calc(108px + var(--safe-bottom));
+  padding: 12px 24px;
 }
 .wb-inner {
   max-width: 880px;
@@ -585,10 +614,8 @@ watch(
 
 /* Floating Composer Island (matches Dialogue ComposerBar verbatim) */
 .wb-composer-shell {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex: none;
   pointer-events: none;
   z-index: 14;
 }
@@ -709,14 +736,23 @@ watch(
   }
 }
 @media (max-width: 768px) {
+  .wb-quiet-pill, .canvas-ops .icon-btn { min-height:44px; min-width:44px }
+  .wb-modes-menu { left:auto; right:0 }
   .wb-scroll {
-    padding: 10px 12px calc(96px + var(--safe-bottom));
+    padding: 10px 12px;
   }
   .wb-composer-inner {
     padding: 4px max(10px, var(--safe-right)) max(10px, var(--safe-bottom)) max(10px, var(--safe-left));
   }
   .wb-input {
+    max-height: min(160px, 25dvh);
     font-size: 16px;
   }
+}
+@media (max-width:380px) {
+  .wb-ic, .wb-quiet-pill svg:first-child { display:none }
+  .wb-quiet-pill { padding-inline:5px }
+  .wb-head-left { gap:2px }
+  .wb-modes-menu { position:fixed; right:12px; top:calc(var(--safe-top) + var(--topbar-height)) }
 }
 </style>

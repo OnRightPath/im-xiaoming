@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { usePointing } from './usePointing'
 
@@ -184,5 +185,19 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     expect(pointing.applyingBatch.value).toBe(false)
     expect(pointing.beforeContent.value).toBeNull()
     expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the canvas open when creating a backing thread for annotations in an empty workspace', async () => {
+    const studio = seedStore()
+    const stage = useStageStore()
+    stage.openCanvas('files')
+    const pointing = usePointing(() => 'notes.md', () => 'content')
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'open', messages: [], updatedAt: '' }]
+    dispatchCommandMock
+      .mockResolvedValueOnce({ thread: { id: 'th-point', workspaceId: 'ws-a', kind: 'direct', title: '精修 · notes.md', agentId: 'codex' }, seq: 2 })
+      .mockResolvedValueOnce({ queued: false, turnId: 'u-1' })
+    await pointing.applyOpenBatch()
+    expect(studio.activeThreadId).toBe('th-point')
+    expect(stage.activeSpoke).toBe('canvas')
   })
 })

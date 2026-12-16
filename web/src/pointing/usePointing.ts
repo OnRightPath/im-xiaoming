@@ -220,6 +220,7 @@ export function usePointing(
           workspaceId: wsId,
           agentId: defaultAgent,
           title: tr("精修 · {0}", [filePath.split('/').pop() || filePath]),
+          preserveSpoke: 'canvas',
         })
         if (epoch !== studio.sessionEpoch) return
         if (!created || studio.activeThreadId !== created || disposed || artifact !== artifactId.value) {

@@ -184,12 +184,15 @@ describe('useStudioStore + useUiStore decomposition', () => {
     expect(stage.activeSpoke).toBe('none')
     expect(scratch.composerDraft).toBe('写了一半的灵感草稿')
 
-    // Canvas spoke is unaffected when switching threads
-    stage.openCanvas('files')
-    await studio.jumpToThread('th-1')
-    expect(stage.activeSpoke).toBe('canvas')
+    // Canvas spoke (files / terminal / diff / monitor) also closes when switching threads
+    for (const lens of ['files', 'terminal', 'diff', 'monitor'] as const) {
+      stage.openCanvas(lens)
+      await studio.jumpToThread('th-1')
+      expect(studio.activeThreadId).toBe('th-1')
+      expect(stage.activeSpoke).toBe('none')
+    }
 
-    // Creating a new thread from scratch also closes scratch and preserves draft
+    // Creating a new thread from scratch or canvas closes the spoke and preserves unsent draft
     stage.openScratch()
     dispatchCommandMock.mockResolvedValueOnce({
       thread: {
@@ -206,10 +209,224 @@ describe('useStudioStore + useUiStore decomposition', () => {
     expect(stage.activeSpoke).toBe('none')
     expect(scratch.composerDraft).toBe('写了一半的灵感草稿')
 
+    stage.openCanvas('files')
+    dispatchCommandMock.mockResolvedValueOnce({
+      thread: {
+        id: 'th-4',
+        workspaceId: 'ws-1',
+        kind: 'direct',
+        title: '新对话2',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:03:00Z',
+      },
+    })
+    const createdFromCanvas = await studio.createThread({ workspaceId: 'ws-1', kind: 'direct' })
+    expect(createdFromCanvas).toBe('th-4')
+    expect(studio.activeThreadId).toBe('th-4')
+    expect(stage.activeSpoke).toBe('none')
+
     // Logging out / switching account clears the unsent scratch draft
     auth.user = null
     await nextTick()
     expect(scratch.composerDraft).toBe('')
+  })
+
+  it('auto-closes all spokes (canvas, scratch, whiteboard) on thread switch, create, workspace switch, fork, or archive unless preserveSpoke is set', async () => {
+    const studio = useStudioStore()
+    const stage = useStageStore()
+
+    studio.projected.workspaces = [
+      { id: 'ws-1', name: 'im-xiaoming', path: '/tmp/ws-1', archived: false, createdAt: '' },
+      { id: 'ws-2', name: 'other', path: '/tmp/ws-2', archived: false, createdAt: '' },
+    ]
+    studio.projected.threads = [
+      {
+        id: 'th-1',
+        workspaceId: 'ws-1',
+        kind: 'direct',
+        title: '对话一',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:00:00Z',
+      } as any,
+      {
+        id: 'th-2',
+        workspaceId: 'ws-1',
+        kind: 'direct',
+        title: '对话二',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:01:00Z',
+      } as any,
+      {
+        id: 'th-w2',
+        workspaceId: 'ws-2',
+        kind: 'direct',
+        title: '其他项目对话',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:02:00Z',
+      } as any,
+    ]
+    studio.activeWorkspaceId = 'ws-1'
+    studio.activeThreadId = 'th-1'
+
+    // Clicking another conversation (same or cross-workspace) exits whiteboard, canvas, and scratch back to dialogue
+    stage.openWhiteboard({ quote: '解释这个机制' })
+    expect(stage.activeSpoke).toBe('whiteboard')
+    await studio.jumpToThread('th-2')
+    expect(studio.activeThreadId).toBe('th-2')
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openCanvas('files')
+    await studio.jumpToThread('th-w2')
+    expect(studio.activeWorkspaceId).toBe('ws-2')
+    expect(studio.activeThreadId).toBe('th-w2')
+    expect(stage.activeSpoke).toBe('none')
+
+    // Clicking the already-active conversation also exits whiteboard or canvas back to dialogue
+    stage.openWhiteboard({ quote: '再看一次' })
+    await studio.jumpToThread('th-w2')
+    expect(studio.activeThreadId).toBe('th-w2')
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openCanvas('files')
+    await studio.jumpToThread('th-w2')
+    expect(studio.activeThreadId).toBe('th-w2')
+    expect(stage.activeSpoke).toBe('none')
+
+    // Whiteboard's own backing thread creation keeps whiteboard open
+    studio.activeWorkspaceId = 'ws-1'
+    studio.activeThreadId = 'th-1'
+    stage.openWhiteboard({ quote: '白板内部创建' })
+    dispatchCommandMock.mockResolvedValueOnce({
+      thread: {
+        id: 'th-wb',
+        workspaceId: 'ws-1',
+        kind: 'direct',
+        title: '白板讲解：白板内部创建',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:03:00Z',
+      },
+    })
+    const wbId = await studio.createThread({
+      workspaceId: 'ws-1',
+      title: '白板讲解：白板内部创建',
+      persistSelection: false,
+      preserveSpoke: 'whiteboard',
+    })
+    expect(wbId).toBe('th-wb')
+    expect(studio.activeThreadId).toBe('th-wb')
+    expect(stage.activeSpoke).toBe('whiteboard')
+
+    // Clicking "new conversation" while in whiteboard exits whiteboard to the new thread
+    dispatchCommandMock.mockResolvedValueOnce({
+      thread: {
+        id: 'th-new',
+        workspaceId: 'ws-1',
+        kind: 'direct',
+        title: '新对话',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:04:00Z',
+      },
+    })
+    const newId = await studio.createThread({ workspaceId: 'ws-1', kind: 'direct' })
+    expect(newId).toBe('th-new')
+    expect(studio.activeThreadId).toBe('th-new')
+    expect(stage.activeSpoke).toBe('none')
+
+    // Switching workspace closes whiteboard, scratch, and canvas unless preserveSpoke is explicitly passed
+    stage.openWhiteboard({ quote: '跨目录测试' })
+    await studio.selectWorkspace('ws-2')
+    expect(studio.activeWorkspaceId).toBe('ws-2')
+    expect(studio.activeThreadId).toBe('th-w2')
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openScratch()
+    await studio.selectWorkspace('ws-1')
+    expect(studio.activeWorkspaceId).toBe('ws-1')
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openCanvas('files')
+    await studio.selectWorkspace('ws-2')
+    expect(studio.activeWorkspaceId).toBe('ws-2')
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openCanvas('files')
+    await studio.selectWorkspace('ws-1', { preserveSpoke: 'canvas' })
+    expect(studio.activeWorkspaceId).toBe('ws-1')
+    expect(stage.activeSpoke).toBe('canvas')
+
+    // Forking a thread closes any open spoke (canvas, scratch, whiteboard)
+    stage.openCanvas('files')
+    dispatchCommandMock.mockResolvedValueOnce({
+      thread: {
+        id: 'th-fork',
+        workspaceId: 'ws-1',
+        kind: 'direct',
+        title: '分支对话',
+        agentId: 'codex',
+        updatedAt: '2026-12-11T00:05:00Z',
+      },
+    })
+    expect(await studio.forkThread('turn-1')).toBe('th-fork')
+    expect(studio.activeThreadId).toBe('th-fork')
+    expect(stage.activeSpoke).toBe('none')
+
+    // Archiving the active thread closes whiteboard, scratch, and canvas
+    stage.openScratch()
+    await studio.setThreadArchived(studio.activeThreadId, true)
+    expect(stage.activeSpoke).toBe('none')
+
+    stage.openCanvas('files')
+    await studio.setThreadArchived(studio.activeThreadId, true)
+    expect(stage.activeSpoke).toBe('none')
+
+    // Clicking back to the original thread while whiteboard creation is in flight prevents focus hijack
+    studio.activeThreadId = 'th-1'
+    stage.openWhiteboard({ quote: '未完成的白板' })
+    let finishWbCreate!: (value: unknown) => void
+    dispatchCommandMock.mockReturnValueOnce(new Promise((resolve) => { finishWbCreate = resolve }))
+    const pendingWb = studio.createThread({
+      workspaceId: 'ws-1',
+      title: '白板讲解：未完成的白板',
+      persistSelection: false,
+      keepWhiteboard: true,
+    })
+    await studio.jumpToThread('th-1')
+    expect(stage.activeSpoke).toBe('none')
+    finishWbCreate({
+      thread: { id: 'th-wb-late', workspaceId: 'ws-1', kind: 'direct', title: '白板讲解：未完成的白板', agentId: 'codex' },
+      seq: 10,
+    })
+    expect(await pendingWb).toBe('')
+    expect(studio.activeThreadId).toBe('th-1')
+    expect(stage.activeSpoke).toBe('none')
+
+    // Starting a user "new conversation" while whiteboard creation is in flight prevents the earlier whiteboard response from hijacking focus
+    studio.activeThreadId = 'th-1'
+    stage.openWhiteboard({ quote: '竞态白板' })
+    let finishWbRace!: (value: unknown) => void
+    let finishUserCreate!: (value: unknown) => void
+    dispatchCommandMock
+      .mockReturnValueOnce(new Promise((resolve) => { finishWbRace = resolve }))
+      .mockReturnValueOnce(new Promise((resolve) => { finishUserCreate = resolve }))
+    const wbRace = studio.createThread({
+      workspaceId: 'ws-1',
+      title: '白板讲解：竞态白板',
+      persistSelection: false,
+      preserveSpoke: 'whiteboard',
+    })
+    const userCreate = studio.createThread({ workspaceId: 'ws-1', kind: 'direct' })
+    finishWbRace({
+      thread: { id: 'th-wb-race', workspaceId: 'ws-1', kind: 'direct', title: '白板讲解：竞态白板', agentId: 'codex' },
+      seq: 11,
+    })
+    expect(await wbRace).toBe('')
+    finishUserCreate({
+      thread: { id: 'th-user-race', workspaceId: 'ws-1', kind: 'direct', title: '新对话', agentId: 'codex' },
+      seq: 12,
+    })
+    expect(await userCreate).toBe('th-user-race')
+    expect(studio.activeThreadId).toBe('th-user-race')
+    expect(stage.activeSpoke).toBe('none')
   })
 
   it('coalesces WS streaming deltas per frame, flushes before turn.completed, and aborts stale thread selects', async () => {

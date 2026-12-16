@@ -6,6 +6,7 @@ import type { Agent, JournalEvent, ThreadView, TurnView, WorkspaceView } from '@
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
 import { applyThreadHistory } from './threadHistory'
 import { createThreadList } from './threadList'
+import type { ActiveSpoke } from './stageStore'
 
 export interface ThreadModuleDeps {
   sessionEpoch: Ref<number>
@@ -24,7 +25,8 @@ export interface ThreadModuleDeps {
   prefUsername: () => string
   loadAgentMeta: (agentId: string, force?: boolean) => Promise<void>
   ensureScratchWorkspace: () => Promise<string>
-  closeScratchSpoke: () => void
+  closeSpoke: () => void
+  getActiveSpoke: () => ActiveSpoke
   setError: (msg: string) => void
   clearError: () => void
   resync: () => Promise<void>
@@ -43,6 +45,12 @@ export interface CreateThreadOptions {
   groupHostId?: string
   groupMembers?: string[]
   persistSelection?: boolean
+  /**
+   * Optional spoke to keep open instead of returning to the Dialogue Hub
+   * (e.g., WhiteboardStage or Canvas pointing creating its own backing thread).
+   */
+  preserveSpoke?: ActiveSpoke | boolean
+  keepWhiteboard?: boolean
 }
 
 function makeClientId(): string {
@@ -71,6 +79,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   const threadLoadError = ref('')
   let selectThreadAbort: AbortController | null = null
   let selectThreadSeq = 0
+  let createIntentSeq = 0
 
   function cancelHistory() {
     selectThreadAbort?.abort()
@@ -288,7 +297,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   async function jumpToThread(threadId: string) {
     const th = threadById.value.get(threadId)
     if (!th) return
-    deps.closeScratchSpoke()
+    deps.closeSpoke()
     if (th.workspaceId && th.workspaceId !== deps.activeWorkspaceId.value) {
       deps.activeWorkspaceId.value = th.workspaceId
       saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: th.workspaceId })
@@ -324,6 +333,17 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   async function createThread(opts: CreateThreadOptions = {}) {
     const originalWorkspace = deps.activeWorkspaceId.value
     const originalThread = activeThreadId.value
+    const originalSelectSeq = selectThreadSeq
+    const preservedSpoke: ActiveSpoke | boolean =
+      opts.preserveSpoke !== undefined
+        ? opts.preserveSpoke
+        : opts.keepWhiteboard
+          ? 'whiteboard'
+          : false
+    if (!preservedSpoke) {
+      createIntentSeq++
+    }
+    const originalCreateIntent = createIntentSeq
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
@@ -372,7 +392,16 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       })
       if (epoch !== deps.sessionEpoch.value) return ''
       if (res.thread?.id) {
-        const selectionChanged = originalWorkspace !== deps.activeWorkspaceId.value || originalThread !== activeThreadId.value
+        const spokeClosedWhileCreating =
+          typeof preservedSpoke === 'string' &&
+          preservedSpoke !== 'none' &&
+          deps.getActiveSpoke() !== preservedSpoke
+        const selectionChanged =
+          originalWorkspace !== deps.activeWorkspaceId.value ||
+          originalThread !== activeThreadId.value ||
+          originalSelectSeq !== selectThreadSeq ||
+          originalCreateIntent !== createIntentSeq ||
+          spokeClosedWhileCreating
         if (fromDraft && !selectionChanged) {
           deps.draftModel.value = ''
           deps.draftThinkingEffort.value = ''
@@ -388,7 +417,9 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         // Keep the committed thread, but never steal a newer navigation or
         // send the awaiting caller's prompt into the newly selected thread.
         if (selectionChanged) return ''
-        deps.closeScratchSpoke()
+        if (!preservedSpoke) {
+          deps.closeSpoke()
+        }
         if (wsId && wsId !== deps.activeWorkspaceId.value) {
           deps.activeWorkspaceId.value = wsId
           saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
@@ -424,7 +455,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     if (!trimmed) return
 
     const epoch = deps.sessionEpoch.value
-    const tid = activeThreadId.value || await createThread()
+    const tid = activeThreadId.value || await createThread({ preserveSpoke: true })
     if (epoch !== deps.sessionEpoch.value) return
     if (!tid) throw new Error(tr("创建对话失败"))
 
@@ -539,6 +570,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       if (epoch !== deps.sessionEpoch.value) return ''
       if (res.thread?.id) {
         upsertThreadLocally(projected, res.thread)
+        deps.closeSpoke()
         await selectThread(res.thread.id, { force: true })
         return res.thread.id
       }
@@ -609,6 +641,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         }
       }
       if (archived && activeThreadId.value === threadId) {
+        deps.closeSpoke()
         const next = workspaceThreads.value.find((t) => t.id !== threadId)
         activeThreadId.value = next?.id || ''
         if (next) {

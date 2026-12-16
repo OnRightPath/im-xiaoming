@@ -40,7 +40,8 @@ describe('FileFullView guards', () => {
     apiGetMock.mockResolvedValueOnce({ path, rawUrl, kind: 'text', content: '<svg></svg>' })
     const wrapper = mount(FileFullView)
     try {
-      await vi.waitFor(() => expect(wrapper.get('iframe').attributes('src')).toBe('/preview-sandbox.html'))
+      await vi.dynamicImportSettled()
+      await vi.waitFor(() => expect(wrapper.get('iframe').attributes('src')).toBe('/preview-sandbox.html'), { timeout: 5000 })
       expect(wrapper.get('iframe').attributes('sandbox')).toBe('allow-scripts')
       expect(wrapper.get('a[download]').attributes('href')).toBe(rawUrl + '&download=1')
     } finally {

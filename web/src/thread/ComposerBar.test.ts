@@ -361,6 +361,30 @@ it('brings long drafts from the full scratch stage into the same chat without qu
   } finally { close() }
 })
 
+it('exits inline draft mode on thread switch or full scratch escalation while keeping unsent draft text', async () => {
+  const { wrapper, chat, editor, click, studio, close } = setupDraft()
+  try {
+    studio.activeThreadId = 't-1'
+    await click('.pick-idea')
+    await editor().setValue('未发送的草稿')
+    expect(wrapper.find('.draft-input').exists()).toBe(true)
+
+    studio.activeThreadId = 't-2'
+    await flushPromises()
+    expect(wrapper.find('.draft-input').exists()).toBe(false)
+    expect(chat.isVisible()).toBe(true)
+    expect(useScratchStore().composerDraft).toBe('未发送的草稿')
+
+    await click('.pick-idea')
+    expect(editor().element.value).toBe('未发送的草稿')
+    await click('.all-drafts')
+    await flushPromises()
+    expect(wrapper.find('.draft-input').exists()).toBe(false)
+    expect(chat.isVisible()).toBe(true)
+    expect(useScratchStore().composerDraft).toBe('未发送的草稿')
+  } finally { close() }
+})
+
 it('keeps composer focus on blank card clicks, toolbar gaps, disabled send and right-side buttons without blocking textarea input', async () => {
   const { wrapper, chat, cmd, close } = setupDraft()
   try {

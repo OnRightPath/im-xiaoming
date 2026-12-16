@@ -4,7 +4,12 @@ import type { ProjectedState } from '@/kernel/projector'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { CanvasLens, ThreadView, WorkspaceView } from '@/kernel/types'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
+import type { ActiveSpoke } from './stageStore'
 import type { FileOpenRequest } from './uiStore'
+
+export interface SelectWorkspaceOptions {
+  preserveSpoke?: ActiveSpoke | boolean
+}
 
 export interface WorkspaceModuleDeps {
   sessionEpoch: Ref<number>
@@ -16,6 +21,7 @@ export interface WorkspaceModuleDeps {
   activeFilePath: Ref<string>
   fileOpenRequest: Ref<FileOpenRequest | null>
   openCanvas: (lens: CanvasLens) => void
+  closeSpoke: () => void
   setError: (msg: string) => void
   clearError: () => void
 }
@@ -64,12 +70,16 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
 
   const workspaceThreadStats = computed(() => {
     const total: Record<string, number> = {}
+    const archived: Record<string, number> = {}
     const running: Record<string, number> = {}
     const unreviewed: Record<string, number> = {}
     for (let i = 0; i < projected.threads.length; i++) {
       const t = projected.threads[i]
-      if (t.archived) continue
       const wid = t.workspaceId || 'ws-default'
+      if (t.archived) {
+        archived[wid] = (archived[wid] || 0) + 1
+        continue
+      }
       total[wid] = (total[wid] || 0) + 1
       if (t.running) {
         running[wid] = (running[wid] || 0) + 1
@@ -77,15 +87,19 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
         unreviewed[wid] = (unreviewed[wid] || 0) + 1
       }
     }
-    return { total, running, unreviewed }
+    return { total, archived, running, unreviewed }
   })
 
   const threadCountByWorkspace = computed(() => workspaceThreadStats.value.total)
+  const archivedThreadCountByWorkspace = computed(() => workspaceThreadStats.value.archived)
   const runningCountByWorkspace = computed(() => workspaceThreadStats.value.running)
   const unreviewedCountByWorkspace = computed(() => workspaceThreadStats.value.unreviewed)
 
-  async function selectWorkspace(wsId: string) {
+  async function selectWorkspace(wsId: string, opts: SelectWorkspaceOptions = {}) {
     if (!wsId) return
+    if (!opts.preserveSpoke) {
+      deps.closeSpoke()
+    }
     activeWorkspaceId.value = wsId
     saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
     const prefs = loadUserPrefs(deps.prefUsername())
@@ -112,81 +126,102 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     }
   }
 
-  async function setWorkspaceArchived(id: string, archived: boolean) {
+  async function setWorkspaceArchived(id: string, archived: boolean): Promise<boolean> {
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
       await dispatchCommand('workspace.update', { id, archived })
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const localWs = projected.workspaces.find((w) => w.id === id)
       if (localWs) localWs.archived = archived
-      if (archived && activeWorkspace.value?.id === id) {
+      if (archived) {
         const next = projected.workspaces.find((w) => w.id !== id && !w.archived)
-        if (next) void selectWorkspace(next.id)
+        if (railFilterWorkspaceId.value === id) {
+          void setRailFilterWorkspace(next ? next.id : '')
+        } else if (activeWorkspace.value?.id === id && next) {
+          void selectWorkspace(next.id)
+        }
       }
+      return true
     } catch (e: unknown) {
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const msg = e instanceof Error ? e.message : ''
       deps.setError(msg || (archived ? tr("归档项目失败") : tr("恢复项目失败")))
+      return false
     }
   }
 
-  async function batchArchiveWorkspaces(ids: string[], archived: boolean) {
-    if (!ids.length) return
+  async function batchArchiveWorkspaces(ids: string[], archived: boolean): Promise<boolean> {
+    if (!ids.length) return false
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
       await dispatchCommand('workspace.archive_batch', { ids, archived })
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const idSet = new Set(ids)
       for (const w of projected.workspaces) {
         if (idSet.has(w.id)) w.archived = archived
       }
-      if (archived && activeWorkspace.value && idSet.has(activeWorkspace.value.id)) {
+      if (archived) {
         const next = projected.workspaces.find((w) => !w.archived && !idSet.has(w.id))
-        if (next) void selectWorkspace(next.id)
+        if (railFilterWorkspaceId.value && idSet.has(railFilterWorkspaceId.value)) {
+          void setRailFilterWorkspace(next ? next.id : '')
+        } else if (activeWorkspace.value && idSet.has(activeWorkspace.value.id) && next) {
+          void selectWorkspace(next.id)
+        }
       }
+      return true
     } catch (e: unknown) {
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const msg = e instanceof Error ? e.message : ''
       deps.setError(msg || (archived ? tr("批量归档失败") : tr("批量恢复失败")))
+      return false
     }
   }
 
-  async function renameWorkspace(id: string, name: string) {
+  async function renameWorkspace(id: string, name: string): Promise<boolean> {
     const trimmed = name.trim()
-    if (!id || !trimmed) return
+    if (!id || !trimmed) return false
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
       await dispatchCommand('workspace.update', { id, name: trimmed })
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const localWs = projected.workspaces.find((w) => w.id === id)
       if (localWs) localWs.name = trimmed
+      return true
     } catch (e: unknown) {
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const msg = e instanceof Error ? e.message : ''
       deps.setError(msg || tr("重命名项目失败"))
+      return false
     }
   }
 
-  async function deleteWorkspace(id: string) {
-    if (projected.workspaces.length <= 1) return
+  async function deleteWorkspace(id: string): Promise<boolean> {
+    if (projected.workspaces.length <= 1) return false
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
       await dispatchCommand('workspace.delete', { id })
-      if (epoch !== deps.sessionEpoch.value) return
-      if (activeWorkspaceId.value === id) {
-        const next =
-          projected.workspaces.find((w) => w.id !== id && !w.archived) ||
-          projected.workspaces.find((w) => w.id !== id)
-        if (next) void selectWorkspace(next.id)
+      if (epoch !== deps.sessionEpoch.value) return false
+      const remaining = projected.workspaces.filter((w) => w.id !== id)
+      projected.workspaces = remaining
+      const next =
+        remaining.find((w) => !w.archived) ||
+        remaining[0] ||
+        null
+      if (railFilterWorkspaceId.value === id) {
+        void setRailFilterWorkspace(next ? next.id : '')
+      } else if (activeWorkspaceId.value === id && next) {
+        void selectWorkspace(next.id)
       }
+      return true
     } catch (e: unknown) {
-      if (epoch !== deps.sessionEpoch.value) return
+      if (epoch !== deps.sessionEpoch.value) return false
       const msg = e instanceof Error ? e.message : ''
       deps.setError(msg || tr("移除项目失败"))
+      return false
     }
   }
 
@@ -291,6 +326,7 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     activeWorkspace,
     workspaceById,
     threadCountByWorkspace,
+    archivedThreadCountByWorkspace,
     runningCountByWorkspace,
     unreviewedCountByWorkspace,
     selectWorkspace,
