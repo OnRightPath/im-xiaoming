@@ -1,36 +1,22 @@
 <script setup lang="ts">
+import ScratchEditor from '@/components/ScratchEditor.vue'
 import { t as tr } from '@/i18n'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import {
-  Archive,
-  ArchiveRestore,
-  ArrowUp,
-  ArrowUpRight,
-  BookmarkPlus,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  PanelLeft,
-  Pencil,
-  Send,
-  Trash2,
-  X,
-} from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowUpRight, BookmarkPlus, Check, ChevronDown, ChevronRight, Ellipsis, PanelLeft, X } from 'lucide-vue-next'
 import { hasMathDelimiters, renderMathText } from '@/kernel/markdown'
 import type { ScratchView } from '@/kernel/types'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
-import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
+import { useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
 
 const studio = useStudioStore()
 const stage = useStageStore()
 const scratch = useScratchStore()
 
 const onlyCurrentWs = ref(false)
-const showPromoted = ref(false)
-const showArchived = ref(false)
+const expanded = ref<Record<string, boolean>>({})
 const draft = computed({
   get: () => scratch.composerDraft,
   set: (val: string) => {
@@ -39,17 +25,85 @@ const draft = computed({
 })
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 const editingId = ref('')
-const editTitle = ref('')
-const editContent = ref('')
+const query = ref('')
+const menu = ref('')
+const keyword = computed(() => query.value.trim().toLocaleLowerCase())
 
-function filterByWs(list: ScratchView[]): ScratchView[] {
-  if (!onlyCurrentWs.value || !studio.activeWorkspace?.id) return list
-  return list.filter((s) => !s.workspaceId || s.workspaceId === studio.activeWorkspace?.id)
+let hold: ReturnType<typeof setTimeout> | undefined
+let held = false
+function stopHold() {
+  clearTimeout(hold)
+}
+function startHold(event: PointerEvent, id: string) {
+  held = false
+  stopHold()
+  if (event.pointerType !== 'touch') return
+  hold = setTimeout(() => {
+    menu.value = id
+    held = true
+  }, 500)
+}
+function openEditor(event: MouseEvent, id: string) {
+  if (held && event.detail) {
+    event.stopPropagation()
+    held = false
+    return
+  }
+  editingId.value = id
+}
+onBeforeUnmount(stopHold)
+
+function sourceName(sc: ScratchView) {
+  if (!sc.sourceRef) return ''
+  if (sc.sourceKind === 'file') return sc.sourceRef.split('/').pop() || ''
+  if (sc.sourceKind === 'thread') return studio.threadById.get(sc.sourceRef)?.title || ''
+  return ''
 }
 
-const openItems = computed(() => filterByWs(scratch.openScratches))
-const promotedItems = computed(() => filterByWs(scratch.promotedScratches))
-const archivedItems = computed(() => filterByWs(scratch.archivedScratches))
+async function follow(sc: ScratchView) {
+  const epoch = studio.sessionEpoch
+  const target = sc.sourceRef
+  if (!target) return
+  const workspace = sc.workspaceId
+  if (workspace && workspace !== studio.activeWorkspaceId) {
+    if (!studio.workspaceById[workspace]) return studio.setError(tr('来源不可用'))
+    await studio.selectWorkspace(workspace)
+    if (epoch !== studio.sessionEpoch || studio.activeWorkspaceId !== workspace) return
+  }
+  if (sc.sourceKind === 'file') studio.openFile(target)
+  else if (sc.sourceKind === 'thread') await studio.selectThread(target)
+}
+
+const sections = computed(() => {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const groups = [
+    { key: 'today', label: tr('今天'), items: [] as ScratchView[], history: false },
+    { key: 'yesterday', label: tr('昨天'), items: [] as ScratchView[], history: false },
+    { key: 'older', label: tr('更早'), items: [] as ScratchView[], history: false },
+    { key: 'used', label: tr('已使用'), items: [] as ScratchView[], history: true },
+    { key: 'archive', label: tr('已归档'), items: [] as ScratchView[], history: true },
+  ]
+  for (const sc of scratch.allScratches) {
+    if (onlyCurrentWs.value && studio.activeWorkspace && sc.workspaceId && sc.workspaceId !== studio.activeWorkspace.id) continue
+    if (keyword.value && ![sc.title, sc.content, sourceName(sc)].some(v => v?.toLocaleLowerCase().includes(keyword.value))) continue
+    const time = Date.parse(sc.createdAt)
+    const index = sc.status === 'archived' ? 4 : sc.status === 'promoted' ? 3
+      : time >= today.getTime() ? 0 : time >= yesterday.getTime() ? 1 : 2
+    groups[index].items.push(sc)
+  }
+  return groups.filter(group => group.items.length)
+})
+const count = computed(() => sections.value.reduce((n, group) => n + (group.history ? 0 : group.items.length), 0))
+
+async function changeStatus(sc: ScratchView) {
+  menu.value = ''
+  try {
+    await scratch.updateScratch(sc.id, { status: sc.status === 'open' ? 'archived' : 'open' })
+  } catch { studio.setError(tr('保存失败')) }
+}
 
 const { scheduleResize, resetHeight } = useAutoResizeTextarea(inputEl, 160)
 
@@ -87,32 +141,15 @@ async function createItem() {
 
 function onInputKeydown(e: KeyboardEvent) {
   if (isImeComposingEvent(e)) return
-  if (e.key === 'Enter' && !e.shiftKey) {
-    if (isCoarsePointer()) return
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault()
     void createItem()
-  }
-}
-
-function startEdit(sc: ScratchView) {
-  editingId.value = sc.id
-  editTitle.value = sc.title || ''
-  editContent.value = sc.content
-}
-
-async function saveEdit(id: string) {
-  const content = editContent.value.trim()
-  const title = editTitle.value.trim()
-  if (!content && !title) return
-  await scratch.updateScratch(id, { title, content })
-  if (id === editingId.value && editContent.value.trim() === content && editTitle.value.trim() === title) {
-    editingId.value = ''
   }
 }
 </script>
 
 <template>
-  <section class="live-canvas scratch-stage">
+  <section class="live-canvas scratch-stage" @click="menu = ''" @keydown.esc="menu = ''">
     <div class="canvas-header">
       <div class="sc-head-left">
         <button v-if="studio.isMobile" type="button" class="icon-btn sc-rail" :aria-label="tr('切换侧边栏')" @click="studio.railOpen = true">
@@ -121,7 +158,7 @@ async function saveEdit(id: string) {
         <span class="sc-heading">
           <BookmarkPlus :size="14" class="sc-heading-ic" />
           <span>{{ tr("灵感草稿") }}</span>
-          <span v-if="openItems.length" class="sc-count mono">{{ openItems.length }}</span>
+          <span v-if="count" class="sc-count mono">{{ count }}</span>
         </span>
 
         <div v-if="studio.activeWorkspace?.id" class="scope-seg" role="tablist" :aria-label="tr('草稿范围')">
@@ -160,142 +197,56 @@ async function saveEdit(id: string) {
 
       <div class="sc-scroll">
         <div class="sc-inner">
-          <div v-if="openItems.length" class="sc-list">
-            <article v-for="sc in openItems" :key="sc.id" class="sc-card">
-              <template v-if="editingId === sc.id">
-                <input v-model="editTitle" class="sc-edit-title" :placeholder="tr('标题（可选）…')" />
-                <textarea v-model="editContent" class="sc-edit-body" rows="3" />
-                <div class="sc-edit-ops">
-                  <button type="button" class="btn btn-primary btn-sm" @click="saveEdit(sc.id)">
-                    <Check :size="12" />
-                    <span>{{ tr("保存") }}</span>
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" @click="editingId = ''">{{ tr("取消") }}</button>
-                </div>
-              </template>
-
-              <template v-else>
-                <div v-if="sc.title" class="card-title">{{ sc.title }}</div>
-                <div v-if="hasMathDelimiters(sc.content)" class="card-content math-text" v-html="renderMathText(sc.content)" />
-                <div v-else class="card-content">{{ sc.content }}</div>
-                <div class="card-foot">
-                  <button
-                    type="button"
-                    class="card-primary-act"
-                    :title="tr('引用进对话输入框')"
-                    @click="scratch.promoteToDialogue(sc, false)"
-                  >
-                    <ArrowUpRight :size="12.5" />
-                    <span>{{ tr("带回对话") }}</span>
-                  </button>
-
-                  <div class="card-quiet-ops">
-                    <button
-                      type="button"
-                      class="mini-op"
-                      :title="tr('立刻作为新消息发送给 Agent')"
-                      @click="scratch.promoteToDialogue(sc, true)"
-                    >
-                      <Send :size="12" />
-                    </button>
-                    <button type="button" class="mini-op" :title="tr('编辑')" @click="startEdit(sc)">
-                      <Pencil :size="12" />
-                    </button>
-                    <button
-                      type="button"
-                      class="mini-op"
-                      :title="tr('归档')"
-                      @click="scratch.updateScratch(sc.id, { status: 'archived' })"
-                    >
-                      <Archive :size="12" />
-                    </button>
-                    <button type="button" class="mini-op danger" :title="tr('删除')" @click="scratch.deleteScratch(sc.id)">
-                      <Trash2 :size="12" />
-                    </button>
-                  </div>
-                </div>
-              </template>
-            </article>
-          </div>
-
-          <div v-else class="sc-empty-card">
-            <div class="sc-empty-icon">
-              <BookmarkPlus :size="18" />
-            </div>
-            <div class="sc-empty-info">
-              <div class="sc-empty-title">{{ tr("暂无待处理草稿") }}</div>
-              <div class="sc-empty-sub">{{ tr("在下方随手记下灵感或待办，不打断当前对话，随时一键带回执行。") }}</div>
+          <input v-model="query" type="search" class="sc-search" :placeholder="tr('搜索草稿或来源')" :aria-label="tr('搜索草稿或来源')" />
+          <div v-if="!sections.length" class="sc-empty-card">
+            <BookmarkPlus :size="18" />
+            <div>
+              <div class="sc-empty-title">{{ keyword ? tr('没有匹配的草稿') : tr('暂无待处理草稿') }}</div>
+              <div v-if="!keyword" class="sc-empty-sub">{{ tr('在下方随手记下灵感或待办，不打断当前对话，随时一键带回执行。') }}</div>
             </div>
           </div>
-
-          <!-- Quiet Collapsible History Sections (matches LeftRail archived disclosure) -->
-          <div v-if="promotedItems.length" class="sc-fold-sec">
-            <button type="button" class="sc-fold-toggle" @click="showPromoted = !showPromoted">
-              <ChevronDown v-if="showPromoted" :size="12.5" />
-              <ChevronRight v-else :size="12.5" />
-              <span>{{ tr("已转执行 (") }}{{ promotedItems.length }})</span>
+          <section v-for="group in sections" :key="group.key" class="sc-list">
+            <button v-if="group.history && !keyword" type="button" class="sc-fold-toggle"
+              :aria-expanded="!!expanded[group.key]" @click="expanded[group.key] = !expanded[group.key]">
+              <ChevronDown v-if="expanded[group.key]" :size="13" /><ChevronRight v-else :size="13" />
+              {{ group.label }} · {{ group.items.length }}
             </button>
-            <div v-if="showPromoted" class="sc-list muted-list">
-              <article v-for="sc in promotedItems" :key="sc.id" class="sc-card compact-card">
-                <div v-if="sc.title" class="card-title">{{ sc.title }}</div>
-                <div v-if="hasMathDelimiters(sc.content)" class="card-content math-text" v-html="renderMathText(sc.content)" />
-                <div v-else class="card-content">{{ sc.content }}</div>
-                <div class="card-foot">
-                  <button
-                    type="button"
-                    class="card-primary-act"
-                    @click="scratch.promoteToDialogue(sc, false)"
-                  >
-                    <ArrowUpRight :size="12" />
-                    <span>{{ tr("再次带回") }}</span>
+            <h3 v-else>{{ group.label }}</h3>
+            <template v-if="!group.history || expanded[group.key] || keyword">
+              <article v-for="sc in group.items" :key="sc.id" class="sc-card">
+                <ScratchEditor v-if="editingId === sc.id || scratch.edits[sc.id]" :item="sc" @done="editingId === sc.id && (editingId = '')" />
+                <template v-else>
+                  <button type="button" class="sc-text" :title="tr('编辑')"
+                    @pointerdown="startHold($event, sc.id)" @pointerup="stopHold" @pointercancel="stopHold"
+                    @pointerleave="stopHold" @contextmenu.prevent @click="openEditor($event, sc.id)">
+                    <span v-if="sc.title" class="card-title">{{ sc.title }}</span>
+                    <span v-if="hasMathDelimiters(sc.content)" class="card-content math-text" v-html="renderMathText(sc.content)" />
+                    <span v-else class="card-content">{{ sc.content }}</span>
                   </button>
-                  <div class="card-quiet-ops">
-                    <button
-                      type="button"
-                      class="mini-op"
-                      :title="tr('移回待处理')"
-                      @click="scratch.updateScratch(sc.id, { status: 'open' })"
-                    >
-                      <ArchiveRestore :size="12" />
+                  <div class="card-foot">
+                    <button v-if="sourceName(sc)" type="button" class="source" @click="follow(sc)">
+                      {{ tr('摘自 {0}', [sourceName(sc)]) }}
                     </button>
-                    <button type="button" class="mini-op danger" :title="tr('删除')" @click="scratch.deleteScratch(sc.id)">
-                      <Trash2 :size="12" />
+                    <button v-if="sc.status !== 'archived'" type="button" class="card-primary-act"
+                      @click="scratch.promoteToDialogue(sc)">
+                      <ArrowUpRight :size="14" />{{ tr('带回对话') }}
                     </button>
+                    <button v-else type="button" class="card-primary-act" @click="changeStatus(sc)">{{ tr('恢复') }}</button>
+                    <button type="button" class="more" :aria-label="tr('更多操作')" :aria-expanded="menu === sc.id"
+                      @click.stop="menu = menu === sc.id ? '' : sc.id"><Ellipsis :size="18" /></button>
                   </div>
-                </div>
-              </article>
-            </div>
-          </div>
-
-          <div v-if="archivedItems.length" class="sc-fold-sec">
-            <button type="button" class="sc-fold-toggle" @click="showArchived = !showArchived">
-              <ChevronDown v-if="showArchived" :size="12.5" />
-              <ChevronRight v-else :size="12.5" />
-              <span>{{ tr("已归档 (") }}{{ archivedItems.length }})</span>
-            </button>
-            <div v-if="showArchived" class="sc-list muted-list">
-              <article v-for="sc in archivedItems" :key="sc.id" class="sc-card compact-card">
-                <div v-if="sc.title" class="card-title">{{ sc.title }}</div>
-                <div v-if="hasMathDelimiters(sc.content)" class="card-content math-text" v-html="renderMathText(sc.content)" />
-                <div v-else class="card-content">{{ sc.content }}</div>
-                <div class="card-foot">
-                  <button
-                    type="button"
-                    class="card-primary-act"
-                    @click="scratch.updateScratch(sc.id, { status: 'open' })"
-                  >
-                    <ArchiveRestore :size="12" />
-                    <span>{{ tr("恢复") }}</span>
-                  </button>
-                  <div class="card-quiet-ops">
-                    <button type="button" class="mini-op danger" :title="tr('删除')" @click="scratch.deleteScratch(sc.id)">
-                      <Trash2 :size="12" />
+                  <div v-if="menu === sc.id" class="options">
+                    <button v-if="sc.status === 'open'" type="button" :disabled="scratch.sending"
+                      @click="scratch.promoteToDialogue(sc, true)">{{ tr('立即发送') }}</button>
+                    <button v-if="sc.status !== 'archived'" type="button" @click="changeStatus(sc)">
+                      {{ sc.status === 'open' ? tr('归档') : tr('移回待处理') }}
                     </button>
+                    <button type="button" class="danger" @click="scratch.deleteScratch(sc)">{{ tr('删除') }}</button>
                   </div>
-                </div>
+                </template>
               </article>
-            </div>
-          </div>
+            </template>
+          </section>
         </div>
       </div>
 
@@ -316,13 +267,13 @@ async function saveEdit(id: string) {
             />
             <button
               type="button"
-              class="sc-send-btn"
+              class="sc-send-btn" :aria-label="tr('暂存草稿')"
               :class="{ ready: Boolean(draft.trim()) }"
               :disabled="!draft.trim() || saving"
-              :title="tr('存入灵感草稿 (Enter)')"
+              :title="tr('暂存草稿')"
               @click="createItem"
             >
-              <ArrowUp :size="15" :stroke-width="2.2" />
+              <Check :size="15" :stroke-width="2.2" />
             </button>
           </div>
         </div>
@@ -474,10 +425,6 @@ async function saveEdit(id: string) {
   flex-direction: column;
   gap: 10px;
 }
-.muted-list {
-  margin-top: 8px;
-  opacity: 0.86;
-}
 .sc-card {
   display: flex;
   flex-direction: column;
@@ -494,11 +441,6 @@ async function saveEdit(id: string) {
 }
 .sc-card:hover {
   border-color: color-mix(in srgb, var(--accent-color) 28%, var(--glass-rim-border-side));
-}
-.compact-card {
-  padding: 11px 14px 10px;
-  border-radius: 14px;
-  box-shadow: var(--glass-shadow-sm);
 }
 .card-title {
   font-size: 13.5px;
@@ -539,59 +481,24 @@ async function saveEdit(id: string) {
   border-color: color-mix(in srgb, var(--accent-color) 34%, transparent);
   color: var(--accent-color);
 }
-.card-quiet-ops {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity 150ms var(--ease-out);
+.sc-text { display: grid; gap: 6px; text-align: left; overflow-wrap: anywhere; cursor: text; -webkit-touch-callout: none; }
+.sc-search {
+  width: 100%; padding: 10px 14px; font-size: 16px; color: var(--ink-primary);
+  background: var(--glass-frosted-card-bg); border-radius: 14px; border: 1px solid var(--glass-border);
 }
-.sc-card:hover .card-quiet-ops,
-.sc-card:focus-within .card-quiet-ops {
-  opacity: 1;
-}
-.mini-op {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--vibrancy-text-muted, var(--ink-muted));
-  transition: background 130ms var(--ease-out), color 130ms var(--ease-out);
-}
-.mini-op:hover {
-  background: color-mix(in srgb, var(--glass-tint) 42%, transparent);
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-}
-.mini-op.danger:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.sc-edit-title,
-.sc-edit-body {
-  width: 100%;
-  border: 1px solid var(--glass-border-strong);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--glass-tint) 38%, transparent);
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-  outline: none;
-  padding: 7px 10px;
-}
-.sc-edit-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-.sc-edit-body {
-  font-size: 13.5px;
-  line-height: 1.6;
-  resize: vertical;
-}
-.sc-edit-ops {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+h3, .source { font-size: var(--ui-font-sub); font-weight: 500; color: var(--ink-secondary); }
+.source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source:hover { color: var(--accent-color); }
+.card-primary-act { margin-left: auto; flex-shrink: 0; }
+.more, .options button { min-height: 36px; min-width: 36px; border-radius: 12px; color: var(--ink-secondary); }
+.more { display: grid; place-items: center; }
+.options { display: flex; flex-wrap: wrap; justify-content: flex-end; border-top: 1px solid var(--glass-border); }
+.options button { padding-inline: 12px; font-size: var(--ui-font-control); }
+.options .danger { color: var(--danger); }
+.more:hover, .options button:hover { background: var(--bg-hover); }
+@media (hover: none) {
+  .sc-text { user-select: none; -webkit-user-select: none; }
+  .more, .options button, .card-primary-act { min-height: 44px; min-width: 44px; }
 }
 
 .sc-empty-card {
@@ -611,21 +518,6 @@ async function saveEdit(id: string) {
   box-shadow: var(--glass-frosted-card-shadow);
   backdrop-filter: var(--glass-blur-lg);
   -webkit-backdrop-filter: var(--glass-blur-lg);
-}
-.sc-empty-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent-color);
-  background: var(--glass-pill-bg);
-  border-width: 1px;
-  border-style: solid;
-  border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
-  box-shadow: var(--glass-pill-shadow);
 }
 .sc-empty-info {
   display: flex;
@@ -784,15 +676,8 @@ async function saveEdit(id: string) {
   .sc-composer-inner {
     padding: 4px max(10px, var(--safe-right)) max(10px, var(--safe-bottom)) max(10px, var(--safe-left));
   }
-  .sc-input,
-  .sc-edit-title,
-  .sc-edit-body {
+  .sc-input {
     font-size: 16px;
-  }
-}
-@media (hover: none) {
-  .card-quiet-ops {
-    opacity: 0.85;
   }
 }
 </style>

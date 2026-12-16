@@ -142,7 +142,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="scratch.toast" class="scratch-toast">{{ scratch.toast }}</div>
+    <div v-if="scratch.toast" class="scratch-toast" role="status">
+      {{ scratch.toast }}
+      <button v-if="scratch.canUndo" type="button" @click="scratch.undo">{{ tr('撤销') }}</button>
+    </div>
 
     <ChatSelectionBar />
     <SearchPaletteModal v-if="studio.searchOpen" @close="studio.searchOpen = false" />
@@ -287,10 +290,13 @@ onBeforeUnmount(() => {
 .rail-warn {
   color: var(--warn);
 }
+.scratch-toast button { color: var(--accent-color); padding: 6px 10px; font-weight: 600; }
 .scratch-toast {
   position: fixed;
-  right: 18px;
-  bottom: calc(18px + var(--safe-bottom));
+  left: 50%;
+  translate: -50% 0;
+  top: calc(var(--safe-top) + 54px);
+  white-space: nowrap;
   z-index: 96;
   padding: 7px 14px;
   border-radius: var(--radius-pill);

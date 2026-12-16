@@ -4,11 +4,12 @@ import DraftComposer from './DraftComposer.vue'
 import ComposerMentionPalette from './ComposerMentionPalette.vue'
 import { useI18n } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowUp, Check, ChevronDown, Ellipsis, FileText, Loader2, Paperclip, Plus, Square, X } from 'lucide-vue-next'
+import { ArrowUp, BookmarkPlus, Check, ChevronDown, Ellipsis, FileText, Loader2, Paperclip, Plus, Square, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import UploadProgressBar from '@/components/UploadProgressBar.vue'
 import { dispatchCommand } from '@/kernel/protocol'
-import { useScratchStore } from '@/stores/scratchStore'
+import type { ScratchView } from '@/kernel/types'
+import { scratchText, useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
@@ -28,10 +29,10 @@ const studio = useStudioStore()
 const stage = useStageStore()
 const scratch = useScratchStore()
 const draft = ref('')
-const writingDraft = ref(false)
+const drawerOpen = ref(false)
 const stashing = ref(false)
 const cardEl = ref<HTMLElement | null>(null)
-let modeAnimation: Animation | undefined
+const inserted = new Map<string, ScratchView>()
 const sending = ref(false)
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const shellEl = ref<HTMLElement | null>(null)
@@ -41,7 +42,7 @@ const modelMenuStyle = ref<Record<string, string>>({})
 const usageTrigger = ref<HTMLButtonElement | null>(null)
 const mobilePlusTrigger = ref<HTMLButtonElement | null>(null)
 
-const { scheduleResize, resetHeight, applyNow: resizeChat } = useAutoResizeTextarea(textareaEl, 210)
+const { scheduleResize, resetHeight } = useAutoResizeTextarea(textareaEl, 210)
 
 const openMenu = ref<ComposerOpenMenu>(null)
 const queueExpanded = ref(false)
@@ -84,7 +85,7 @@ function onFileDrag(e: DragEvent) {
   const transfer = e.dataTransfer
   if (!transfer || !(transfer.types.includes('Files') || transfer.files.length)) return
   e.preventDefault()
-  const accept = !writingDraft.value && !uploading.value && !!studio.activeWorkspace
+  const accept = !uploading.value && !!studio.activeWorkspace
   if (e.type === 'drop') {
     draggingFiles.value = false
     if (accept) void handleUploadFiles(transfer.files)
@@ -218,7 +219,7 @@ const currentAutoApprove = computed(() =>
 
 // The right-hand controls (including Stop) stay available even during a run.
 const canCompact = computed(() =>
-  !writingDraft.value && !studio.isMobile && !draft.value && !uploadedFiles.value.length && !uploading.value &&
+  !drawerOpen.value && !studio.isMobile && !draft.value && !uploadedFiles.value.length && !uploading.value &&
   !sending.value && !switchingAgent.value && !openMenu.value && !queueItems.value.length &&
   composerImpulse.value === 'idle',
 )
@@ -251,7 +252,7 @@ const filteredSlashCommands = computed(() => {
 
 const showSlash = computed(
   () =>
-    !writingDraft.value && !slashDismissed.value &&
+    !drawerOpen.value && !slashDismissed.value &&
     draft.value.startsWith('/') &&
     !draft.value.includes(' ') &&
     !draft.value.includes('\n') &&
@@ -379,7 +380,7 @@ const filteredMentionAgents = computed(() => {
 
 const showMention = computed(
   () =>
-    !writingDraft.value &&
+    !drawerOpen.value &&
     !showSlash.value &&
     !mentionDismissed.value &&
     mentionMatch.value !== null &&
@@ -392,27 +393,16 @@ watch(
   },
 )
 
-watch(
-  () => studio.activeThreadId,
-  () => {
-    if (writingDraft.value) {
-      modeAnimation?.cancel()
-      writingDraft.value = false
-    }
-  },
-  { flush: 'sync' },
-)
-
-watch(
-  () => stage.activeSpoke,
-  (spoke) => {
-    if (spoke === 'scratch' && writingDraft.value) {
-      modeAnimation?.cancel()
-      writingDraft.value = false
-    }
-  },
-  { flush: 'sync' },
-)
+watch([() => studio.activeThreadId, () => studio.sessionEpoch], () => {
+  drawerOpen.value = false
+  inserted.clear()
+}, { flush: 'sync' })
+watch(() => stage.activeSpoke, () => { drawerOpen.value = false })
+watch(draft, value => {
+  for (const [id, sc] of inserted) {
+    if (!value.includes(scratchText(sc))) inserted.delete(id)
+  }
+}, { flush: 'sync' })
 
 watch(draft, (val) => {
   if (slashDismissed.value) slashDismissed.value = false
@@ -449,7 +439,7 @@ watch(
   () => studio.quoteInsert,
   (q) => {
     if (q) {
-      if (writingDraft.value) void switchEditor(false)
+      drawerOpen.value = false
       draft.value = q + draft.value
       studio.quoteInsert = ''
       void nextTick(() => {
@@ -460,10 +450,10 @@ watch(
   },
 )
 
-watch(() => scratch.dialogueInsert, (text) => {
-  if (!text) return
-  scratch.dialogueInsert = ''
-  void switchEditor(false, text)
+watch(() => scratch.dialogueInsert, (item) => {
+  if (!item) return
+  scratch.dialogueInsert = null
+  insertDraft(item, false)
 })
 
 // Track the anchor only while open. The dialogue can resize independently of the window.
@@ -495,14 +485,8 @@ function toggleMenu(menu: Exclude<ComposerOpenMenu, null>) {
   openMenu.value = openMenu.value === menu ? null : menu
 }
 
-function activeEditorEl(): HTMLTextAreaElement | null {
-  return writingDraft.value
-    ? cardEl.value?.querySelector<HTMLTextAreaElement>('.draft-input') ?? null
-    : textareaEl.value
-}
-
 function restoreChatFocus() {
-  if (!studio.isMobile && !writingDraft.value) {
+  if (!studio.isMobile && !drawerOpen.value) {
     textareaEl.value?.focus({ preventScroll: true })
   }
 }
@@ -518,13 +502,12 @@ function keepComposerFocus(e: MouseEvent) {
     if (!button.disabled) {
       if (document.activeElement !== button) button.focus({ preventScroll: true })
     } else if (!cardEl.value?.contains(document.activeElement)) {
-      activeEditorEl()?.focus({ preventScroll: true })
+      textareaEl.value?.focus({ preventScroll: true })
     }
     return
   }
-  if (e.target.closest('.draft-list')) return
   e.preventDefault()
-  const editor = activeEditorEl()
+  const editor = textareaEl.value
   if (editor && document.activeElement !== editor) {
     editor.focus({ preventScroll: true })
   }
@@ -574,6 +557,10 @@ watch(openMenu, (menu) => {
 
 onMounted(() => {
   unregisterOverlayCloser = registerNativeOverlayCloser(() => {
+    if (drawerOpen.value) {
+      drawerOpen.value = false
+      return true
+    }
     if (openMenu.value) {
       openMenu.value = null
       return true
@@ -591,7 +578,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  modeAnimation?.cancel()
   setDismissListeners(false)
   unregisterOverlayCloser?.()
   unregisterOverlayCloser = null
@@ -604,11 +590,11 @@ onBeforeUnmount(() => {
   if (refreshPulseTimer) clearTimeout(refreshPulseTimer)
 })
 
-const hasDraftText = computed(() => (writingDraft.value ? draft.value : (liveInputText.value || draft.value)).trim().length > 0)
+const hasDraftText = computed(() => (liveInputText.value || draft.value).trim().length > 0)
 const hasPayload = computed(() => hasDraftText.value || uploadedFiles.value.length > 0)
 
 async function submit(interrupt = false) {
-  if (writingDraft.value) return
+  drawerOpen.value = false
   const el = textareaEl.value
   const liveRaw = el ? el.value : liveInputText.value
   const hadUncommittedIme = isImeComposing || Boolean(el && el.value !== draft.value)
@@ -626,6 +612,7 @@ async function submit(interrupt = false) {
     pendingImeLock = null
     isImeComposing = false
   }
+  const used = [...inserted.values()].filter(sc => originalDraft.includes(scratchText(sc)))
   applyTextareaSnapshot(el, '', 0)
   uploadedFiles.value = []
   resetHeight()
@@ -644,9 +631,11 @@ async function submit(interrupt = false) {
 
   try {
     await studio.sendMessage(finalMessage, interrupt)
+    if (epoch === studio.sessionEpoch && used.length) void scratch.markUsed(used)
   } catch {
     if (epoch !== studio.sessionEpoch) return
     pendingImeLock = null
+    for (const sc of used) inserted.set(sc.id, sc)
     draft.value = [originalDraft, draft.value].filter(Boolean).join('\n')
     if (studio.activeWorkspace?.id === workspace) uploadedFiles.value = [...files, ...uploadedFiles.value]
     void nextTick(() => scheduleResize(draft.value))
@@ -773,58 +762,51 @@ function insertMention(agentId: string) {
   textareaEl.value?.focus()
 }
 
-// Retain the chat textarea, its selection and pending attachments while writing a draft.
-async function switchEditor(open: boolean, insert = '') {
-  const card = cardEl.value
-  const animate = card?.animate && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches
-  const from = animate ? card.getBoundingClientRect().height : 0
-  modeAnimation?.cancel()
+function toggleDrawer() {
   openMenu.value = null
-  writingDraft.value = open
-  if (insert) draft.value = [draft.value, insert].filter(Boolean).join('\n\n')
-  await nextTick()
-  if (writingDraft.value !== open || !card?.isConnected) return
-  if (!open) {
-    const field = textareaEl.value
-    field?.focus({ preventScroll: true })
-    if (insert) {
-      field?.setSelectionRange(draft.value.length, draft.value.length)
-      resizeChat(draft.value)
-    }
-  }
-  if (!animate) return
-  const to = card.getBoundingClientRect().height
-  // Keep the controls at the bottom while the upper rim moves. A second action
-  // can interrupt this transition without freezing the height of a growing draft.
-  modeAnimation = card.animate(
-    [{ height: from + 'px', overflow: 'clip' }, { height: to + 'px', overflow: 'clip' }],
-    { duration: 330, easing: to > from ? 'cubic-bezier(.2, 1.3, .36, 1)' : 'cubic-bezier(.24, .9, .3, 1)' },
-  )
-  if (!open) {
-    textareaEl.value?.animate(
-      [{ opacity: 0, transform: 'translateX(-12px)' }, { opacity: 1, transform: 'none' }],
-      { duration: 240, easing: 'ease-out' },
-    )
-  }
+  drawerOpen.value = !drawerOpen.value
+  if (studio.isMobile) textareaEl.value?.blur()
+}
+
+function insertDraft(item: ScratchView, append: boolean) {
+  const el = textareaEl.value
+  const before = draft.value
+  const pos = append ? before.length : el?.selectionStart ?? before.length
+  const text = scratchText(item)
+  const addition = pos === before.length && pos > 0 ? '\n\n' + text : text
+  pendingImeLock = null
+  applyTextareaSnapshot(el, before.slice(0, pos) + addition + before.slice(pos), pos + addition.length)
+  if (item.status === 'open') inserted.set(item.id, { ...item })
+  drawerOpen.value = append
+  if (!append) void nextTick(() => el?.focus({ preventScroll: true }))
 }
 
 async function stashDraftToScratch() {
-  const raw = draft.value
-  if (!raw.trim() || stashing.value) return
+  const raw = textareaEl.value?.value ?? draft.value
+  if (!raw.trim() || stashing.value || isImeComposing) return
+  const epoch = studio.sessionEpoch
+  const thread = studio.activeThreadId
   openMenu.value = null
+  drawerOpen.value = false
   stashing.value = true
+  textareaEl.value?.focus({ preventScroll: true })
   try {
-    await scratch.addScratch({
-      content: raw,
-      sourceKind: 'thread',
-      sourceRef: studio.activeThreadId,
-    })
-    if (draft.value === raw) {
-      draft.value = ''
+    const item = await scratch.addScratch({ content: raw, sourceKind: 'thread', sourceRef: thread })
+    if (!item || epoch !== studio.sessionEpoch || studio.activeThreadId !== thread) return
+    if (draft.value === raw && textareaEl.value?.value === raw) {
+      applyTextareaSnapshot(textareaEl.value, '', 0)
       resetHeight()
+      scratch.flash(tr('已存入草稿区'), async () => {
+        if (!textareaEl.value || studio.activeThreadId !== thread) throw new Error()
+        const saved = scratch.openScratches.find(sc => sc.id === item.id)
+        if (saved && scratchText(saved) !== raw.trim()) throw new Error()
+        applyTextareaSnapshot(textareaEl.value, raw + (draft.value ? '\n\n' + draft.value : ''), raw.length)
+        textareaEl.value.focus({ preventScroll: true })
+        await dispatchCommand('scratch.delete', { id: item.id })
+      })
     }
   } catch {
-    studio.setError(tr('保存失败'))
+    if (epoch === studio.sessionEpoch) studio.setError(tr('保存失败'))
   } finally {
     stashing.value = false
   }
@@ -1086,6 +1068,7 @@ function refreshModelOptions() {
         @click="studio.settingsAgentAuthId = currentAgent.id; studio.settingsOpen = true"> {{ tr("登录") }} {{ currentAgent.name }}
       </button>
       <div ref="composerWrapEl" class="composer-card-wrap">
+        <DraftComposer v-if="drawerOpen" @close="drawerOpen = false" @insert="insertDraft" />
         <ComposerPopovers
           v-if="openMenu !== null"
           :open-menu="openMenu"
@@ -1119,7 +1102,7 @@ function refreshModelOptions() {
           @toggle-auto-approve="toggleAutoApprove"
           @refresh-models="refreshModelOptions"
           @trigger-upload="triggerUploadPicker"
-          @open-draft="switchEditor(true)"
+          @open-draft="toggleDrawer()"
           @trigger-mention="triggerMentionFromMenu"
           @mention-member="openMenu = null; insertMention($event)"
           @close="openMenu = null; (studio.isMobile ? mobilePlusTrigger : usageTrigger)?.focus({ preventScroll: true })"
@@ -1131,7 +1114,6 @@ function refreshModelOptions() {
           :class="{
             'can-compact': canCompact && !draggingFiles,
             'dragging-files': draggingFiles,
-            'writing-draft': writingDraft,
             'impulse-sent': composerImpulse === 'sent',
             'impulse-queued': composerImpulse === 'queued',
           }"
@@ -1151,7 +1133,7 @@ function refreshModelOptions() {
             @cancel="cancelUpload"
           />
 
-          <div v-if="!writingDraft && uploadedFiles.length" class="attach-bar">
+          <div v-if="uploadedFiles.length" class="attach-bar">
             <div v-for="f in uploadedFiles" :key="f.path" class="attach-chip">
               <FileText :size="12" class="attach-ic" />
               <span class="attach-name" :title="f.path">{{ f.name }}</span>
@@ -1162,17 +1144,7 @@ function refreshModelOptions() {
             </div>
           </div>
 
-          <DraftComposer v-if="writingDraft" :has-chat-text="hasDraftText" :stashing="stashing"
-            @preview="modeAnimation?.cancel()"
-            @back="switchEditor(false)" @insert="switchEditor(false, $event)" @stash="stashDraftToScratch">
-            <button v-if="activeThread?.running" type="button" class="stop-btn"
-              :title="tr('停止当前执行')" @click="cancelTurn">
-              <Square :size="11" fill="currentColor" />
-            </button>
-          </DraftComposer>
-
           <textarea
-            v-show="!writingDraft"
             ref="textareaEl"
             v-model="draft"
             rows="1"
@@ -1189,10 +1161,10 @@ function refreshModelOptions() {
             @paste="onPaste"
           />
 
-          <div v-show="!writingDraft" class="composer-foot" :class="{ 'mobile-foot': studio.isMobile }">
+          <div class="composer-foot" :class="{ 'mobile-foot': studio.isMobile }">
             <div
               v-memo="[
-                activeThread?.id, hasDraftText, composerImpulse,
+                activeThread?.id, hasDraftText, composerImpulse, stashing, drawerOpen,
                 locale,
                 studio.isMobile,
                 openMenu,
@@ -1207,8 +1179,12 @@ function refreshModelOptions() {
               ]"
               class="foot-left"
             >
-              <QuickTools v-if="!studio.isMobile" :thread="activeThread" @mention="insertMention"
-                @draft="switchEditor(true)" @open="openMenu = null" />
+              <button v-if="hasDraftText" type="button" class="icon-btn stash-chat" :disabled="stashing"
+                :title="tr('暂存草稿')" :aria-label="tr('暂存草稿')" @click="stashDraftToScratch">
+                <BookmarkPlus :size="15" /><span>{{ tr('暂存') }}</span>
+              </button>
+              <QuickTools v-if="!studio.isMobile" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
+                @draft="toggleDrawer()" @open="openMenu = null" />
               <!-- Mobile: Single '+' tools button + quiet unified AgentIcon+Model trigger -->
               <template v-if="studio.isMobile">
                 <button
@@ -1307,7 +1283,7 @@ function refreshModelOptions() {
                 hasDraftText,
                 composerImpulse,
                 activeThread?.running,
-                writingDraft,
+                drawerOpen,
                 hasPayload,
                 sending,
                 switchingAgent,
@@ -1332,7 +1308,7 @@ function refreshModelOptions() {
               </template>
 
               <button
-                v-if="activeThread?.running && !writingDraft"
+                v-if="activeThread?.running"
                 type="button"
                 class="stop-btn"
                 :title="tr('停止当前执行')"
@@ -1369,6 +1345,11 @@ function refreshModelOptions() {
 </template>
 
 <style scoped>
+.stash-chat {
+  width: auto; min-width: var(--ui-control-h-sm); padding: 0 7px; gap: 4px; flex-shrink: 0;
+  font-size: var(--ui-font-sub); color: var(--accent-color); border-radius: var(--radius-pill);
+}
+@media (max-width: 420px) { .stash-chat svg { display: none; } }
 .composer-agent-login { margin-bottom: 6px; padding: 6px 10px; }
 .composer-shell {
   position: absolute;
@@ -1635,7 +1616,6 @@ function refreshModelOptions() {
     background: var(--glass-refract-sweep) var(--rim-start, 155%) 0 / 34% 100% no-repeat, var(--kyant-rim-default);
     transition: background-position var(--rim-duration, 490ms) cubic-bezier(.24, .64, .36, 1);
   }
-  .composer-card.writing-draft { --rim-start: -55%; }
   .composer-input.has-room {
     transition: min-height var(--composer-motion);
   }

@@ -1,3 +1,4 @@
+import { t } from '@/i18n'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { dispatchCommand } from '@/kernel/protocol'
@@ -20,19 +21,20 @@ export const useScratchStore = defineStore('scratch', () => {
   const stage = useStageStore()
   const toast = ref('')
   const composerDraft = ref('')
-  const composerSourceId = ref('')
-  const dialogueInsert = ref('')
-
-  watch(composerDraft, value => {
-    if (!value) composerSourceId.value = ''
-  }, { flush: 'sync' })
-
+  const dialogueInsert = ref<ScratchView | null>(null)
+  const canUndo = ref(false)
+  let undoAction: (() => Promise<void>) | undefined
+  const sending = ref(false)
+  const edits = ref<Record<string, { title: string; content: string }>>({})
   let toastTimer: ReturnType<typeof setTimeout> | null = null
 
   function clearSession() {
     clearComposerDraft()
-    composerSourceId.value = ''
-    dialogueInsert.value = ''
+    dialogueInsert.value = null
+    edits.value = {}
+    sending.value = false
+    undoAction = undefined
+    canUndo.value = false
     toast.value = ''
     if (toastTimer !== null) clearTimeout(toastTimer)
     toastTimer = null
@@ -46,29 +48,20 @@ export const useScratchStore = defineStore('scratch', () => {
   }
 
   const allScratches = computed<ScratchView[]>(() => studio.projected.scratches || [])
-  const groupedScratches = computed(() => {
-    const open: ScratchView[] = []
-    const promoted: ScratchView[] = []
-    const archived: ScratchView[] = []
-    for (const s of allScratches.value) {
-      if (s.status === 'open') open.push(s)
-      else if (s.status === 'promoted') promoted.push(s)
-      else if (s.status === 'archived') archived.push(s)
-    }
-    return { open, promoted, archived }
-  })
-  const openScratches = computed(() => groupedScratches.value.open)
-  const promotedScratches = computed(() => groupedScratches.value.promoted)
-  const archivedScratches = computed(() => groupedScratches.value.archived)
+  const openScratches = computed(() => allScratches.value.filter(sc => sc.status === 'open'))
   const openCount = computed(() => openScratches.value.length)
 
-  function flash(msg: string) {
+  function flash(msg: string, undo?: () => Promise<void>) {
+    undoAction = undo
+    canUndo.value = !!undo
     toast.value = msg
     if (toastTimer) clearTimeout(toastTimer)
     toastTimer = setTimeout(() => {
       toastTimer = null
-      if (toast.value === msg) toast.value = ''
-    }, 2400)
+      toast.value = ''
+      undoAction = undefined
+      canUndo.value = false
+    }, undo ? 6000 : 2400)
   }
 
   async function addScratch(input: {
@@ -92,7 +85,7 @@ export const useScratchStore = defineStore('scratch', () => {
       tags: input.tags || [],
     })
     if (epoch !== studio.sessionEpoch) return null
-    flash('已存入草稿区')
+    flash(t('已存入草稿区'))
     return res.scratch
   }
 
@@ -103,34 +96,81 @@ export const useScratchStore = defineStore('scratch', () => {
     await dispatchCommand('scratch.update', { id, ...patch })
   }
 
-  async function deleteScratch(id: string) {
-    await dispatchCommand('scratch.delete', { id })
+  async function undo() {
+    const action = undoAction
+    if (!action) return
+    const epoch = studio.sessionEpoch
+    flash(t('正在撤销…'))
+    const pending = toastTimer
+    try {
+      await action()
+      if (epoch === studio.sessionEpoch && toastTimer === pending) flash(t('已撤销操作'))
+    } catch {
+      if (epoch === studio.sessionEpoch) studio.setError(t('撤销失败'))
+    }
+  }
+
+  async function deleteScratch(sc: ScratchView) {
+    const epoch = studio.sessionEpoch
+    const copy = { ...sc }
+    try {
+      await dispatchCommand('scratch.delete', { id: sc.id })
+      if (epoch !== studio.sessionEpoch) return
+      flash(t('已删除草稿'), async () => {
+        await dispatchCommand('scratch.create', copy)
+      })
+    } catch {
+      if (epoch === studio.sessionEpoch) studio.setError(t('删除失败'))
+    }
+  }
+
+  async function markUsed(items: ScratchView[]) {
+    const epoch = studio.sessionEpoch
+    // A failed status write must never cause the composer to retry an accepted message.
+    try {
+      await Promise.all(items.filter(sc => openScratches.value.some(current =>
+        current.id === sc.id && scratchText(current) === scratchText(sc)
+      )).map(sc => updateScratch(sc.id, { status: 'promoted' })))
+    } catch {
+      if (epoch === studio.sessionEpoch) studio.setError(t('消息已发送，草稿状态更新失败'))
+    }
   }
 
   async function promoteToDialogue(sc: ScratchView, sendImmediately = false) {
+    if (!sendImmediately) {
+      stage.closeSpoke()
+      dialogueInsert.value = { ...sc }
+      return
+    }
+    if (sending.value) return
     const epoch = studio.sessionEpoch
-    const threadId = studio.activeThreadId
-    const text = scratchText(sc)
-    await updateScratch(sc.id, { status: 'promoted' })
-    if (epoch !== studio.sessionEpoch || threadId !== studio.activeThreadId) return
-    stage.closeSpoke()
-    if (sendImmediately) {
-      await studio.sendMessage(text, false)
-    } else {
-      // Bring the complete draft across, without the quote length limit.
-      dialogueInsert.value = text
+    const thread = studio.activeThreadId
+    sending.value = true
+    const copy = { ...sc }
+    try {
+      await studio.sendMessage(scratchText(copy), false)
+      if (epoch !== studio.sessionEpoch) return
+      if (stage.activeSpoke === 'scratch' && (!thread || studio.activeThreadId === thread)) stage.closeSpoke()
+      await markUsed([copy])
+    } catch {
+      if (epoch === studio.sessionEpoch) studio.setError(t('发送失败'))
+    } finally {
+      if (epoch === studio.sessionEpoch) sending.value = false
     }
   }
 
   return {
     toast,
     composerDraft,
-    composerSourceId,
+    flash,
+    canUndo,
+    undo,
+    edits,
+    sending,
+    markUsed,
     dialogueInsert,
     allScratches,
     openScratches,
-    promotedScratches,
-    archivedScratches,
     openCount,
     clearComposerDraft,
     addScratch,

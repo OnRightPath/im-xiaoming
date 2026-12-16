@@ -3,12 +3,12 @@ import { t } from '@/i18n'
 import type { ThreadView } from '@/kernel/types'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { AtSign, BookmarkPlus, ChevronDown } from 'lucide-vue-next'
+import { AtSign, Bookmark, ChevronDown } from 'lucide-vue-next'
 import { useStudioStore } from '@/stores/studio'
 import { useScratchStore } from '@/stores/scratchStore'
 import AgentIcon from '@/components/AgentIcon.vue'
 
-const props = defineProps<{ thread?: ThreadView | null }>()
+const props = defineProps<{ thread?: ThreadView | null; drawerOpen?: boolean }>()
 const emit = defineEmits<{ open: []; draft: []; mention: [id: string] }>()
 const studio = useStudioStore()
 const scratch = useScratchStore()
@@ -92,11 +92,12 @@ watch(() => props.thread?.id, close)
     <button
       type="button"
       class="pick-idea quiet-trigger"
+      :aria-expanded="drawerOpen"
       :title="t('草稿')"
       :aria-label="t('草稿')"
       @click="close(); emit('draft')"
     >
-      <BookmarkPlus :size="14" /><span>{{ t('草稿') }}</span>
+      <Bookmark :size="14" /><span>{{ t('草稿') }}</span>
       <span v-if="scratch.openCount" class="small-count">{{ scratch.openCount }}</span>
     </button>
   </div>

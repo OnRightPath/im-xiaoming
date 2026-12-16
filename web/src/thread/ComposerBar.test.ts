@@ -192,6 +192,7 @@ function setupDraft(mobile = false) {
       stubs: {
         QuickTools: false,
         DraftComposer: false,
+        ScratchEditor: false,
         ComposerPopovers: false,
         UsageMenu: false,
         teleport: false,
@@ -199,7 +200,6 @@ function setupDraft(mobile = false) {
     },
   })
   const chat = wrapper.get<HTMLTextAreaElement>('.composer-input')
-  const editor = () => wrapper.get<HTMLTextAreaElement>('.draft-input')
   const click = (selector: string) => wrapper.get(selector).trigger('click', { detail: 1 })
   const openDraft = async () => {
     if (studio.isMobile) {
@@ -213,7 +213,7 @@ function setupDraft(mobile = false) {
   }
   const cmd = vi.mocked(dispatchCommand).mockReset()
   return {
-    wrapper, chat, editor, click, openDraft, cmd, studio,
+    wrapper, chat, click, openDraft, cmd, studio,
     close() {
       wrapper.unmount()
       studio.shutdown()
@@ -221,204 +221,161 @@ function setupDraft(mobile = false) {
   }
 }
 
-it('keeps focus through a press and opens the editor and scrollable preview together', async () => {
-  const { wrapper, chat, editor, click, cmd, close } = setupDraft()
+it.each([true, false])('inserts at the chat caret without consuming a draft, mobile=%s', async mobile => {
+  const { chat, wrapper, openDraft, click, cmd, close } = setupDraft(mobile)
   try {
-    chat.element.focus()
-    const trigger = wrapper.get('.pick-idea')
-    const press = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
-    trigger.get('span').element.dispatchEvent(press)
-    expect(press.defaultPrevented).toBe(true)
-    expect(document.activeElement).toBe(trigger.element)
-    expect(wrapper.find('.draft-input').exists()).toBe(false)
-    await click('.pick-idea')
-    expect(chat.isVisible()).toBe(false)
-    expect(document.activeElement).toBe(editor().element)
-    expect(editor().element.value).toBe('')
-    expect(wrapper.get('.draft-preview').isVisible()).toBe(true)
-    expect(wrapper.find('.draft-toggle').exists()).toBe(false)
-    window.dispatchEvent(new Event('resize'))
-    await flushPromises()
+    await chat.setValue('前后')
+    chat.element.setSelectionRange(1, 1)
+    await openDraft()
+    expect(chat.isVisible()).toBe(true)
     expect(wrapper.findAll('.draft-row')).toHaveLength(2)
-    await editor().trigger('keydown', { key: 'Escape', isComposing: true })
-    expect(wrapper.find('.draft-preview').exists()).toBe(true)
-    await editor().trigger('keydown', { key: 'Escape' })
-    expect(wrapper.find('.draft-preview').exists()).toBe(false)
-    expect(document.activeElement).toBe(editor().element)
-    await editor().trigger('keydown', { key: 'Escape' })
+    await click('.draft-row')
+    expect(chat.element.value).toBe('前暂存内容后')
+    expect(chat.element.selectionStart).toBe(5)
     expect(document.activeElement).toBe(chat.element)
+    expect(wrapper.find('.draft-preview').exists()).toBe(false)
+    expect(cmd).not.toHaveBeenCalled()
+  } finally { close() }
+})
+
+it('keeps the drawer open for multiple appends, marks drafts only after successful retry', async () => {
+  const { chat, wrapper, openDraft, click, cmd, studio, close } = setupDraft()
+  try {
+    studio.activeThreadId = 'thread'
+    await chat.setValue('手写')
+    await openDraft()
+    await click('.draft-append')
+    await wrapper.findAll('.draft-append')[1].trigger('click')
+    const text = '手写\n\n暂存内容\n\n长稿\n\n' + '保留全部内容'.repeat(110)
+    expect(chat.element.value).toBe(text)
+    expect(cmd).not.toHaveBeenCalled()
+    cmd.mockRejectedValueOnce(new Error('offline'))
+    await click('.send-btn')
+    await flushPromises()
+    expect(cmd).toHaveBeenCalledTimes(1)
+    expect(chat.element.value).toBe(text)
+    cmd.mockResolvedValueOnce({ queued: true })
+    await click('.send-btn')
+    await flushPromises()
+    expect(cmd).toHaveBeenCalledWith('scratch.update', { id: 'long', status: 'promoted' })
+    expect(cmd).toHaveBeenCalledWith('scratch.update', { id: 's', status: 'promoted' })
+  } finally { close() }
+})
+
+it('keeps removed or changed originals pending', async () => {
+  const { chat, openDraft, click, cmd, studio, close } = setupDraft()
+  try {
+    studio.activeThreadId = 'thread'
+    await openDraft()
+    await click('.draft-row')
+    await chat.setValue('')
+    await chat.setValue('暂存内容')
+    cmd.mockResolvedValueOnce({ queued: false })
+    await click('.send-btn')
+    await flushPromises()
+    expect(cmd).toHaveBeenCalledTimes(1)
+  } finally { close() }
+})
+
+it('does not restore a sent message on a failed status write', async () => {
+  const { chat, openDraft, click, cmd, studio, close } = setupDraft()
+  try {
+    studio.activeThreadId = 'thread'
+    await openDraft()
+    await click('.draft-row')
+    cmd.mockResolvedValueOnce({ queued: false }).mockRejectedValueOnce(new Error('offline'))
+    await click('.send-btn')
+    await flushPromises()
+    expect(cmd).toHaveBeenCalledTimes(2)
     expect(chat.element.value).toBe('')
-    expect(cmd).not.toHaveBeenCalled()
+    expect(studio.lastError).toContain('草稿状态')
   } finally { close() }
 })
 
-it.each([true, false])('only transfers the chosen full draft on explicit action, mobile=%s', async mobile => {
-  const { wrapper, chat, editor, click, openDraft, cmd, close } = setupDraft(mobile)
+it.each([true, false])('stashes in one click, preserves input on failure and merges undo, mobile=%s', async mobile => {
+  const { chat, wrapper, click, cmd, close } = setupDraft(mobile)
   try {
-    const full = '长稿\n\n' + '保留全部内容'.repeat(110)
-    await chat.setValue('我的对话')
-    await openDraft()
-    await click('.draft-row')
-    expect(wrapper.find('.draft-preview').exists()).toBe(false)
-    await click('.draft-back')
-    expect(chat.element.value).toBe('我的对话')
-    await openDraft()
-    expect(editor().element.value).toBe('暂存内容')
-    expect(wrapper.get('.draft-row').attributes('aria-pressed')).toBe('true')
-    await wrapper.findAll('.draft-row')[1].trigger('click')
-    expect(editor().element.value).toBe(full)
-    expect(wrapper.get('.draft-save').attributes('disabled')).toBeDefined()
-    expect(chat.element.value).toBe('我的对话')
-    expect(cmd).not.toHaveBeenCalled()
-    cmd.mockResolvedValueOnce({})
-    await click('.draft-insert')
-    await flushPromises()
-    expect(chat.element.value).toBe('我的对话\n\n' + full)
-    expect(cmd).toHaveBeenCalledExactlyOnceWith('scratch.update', { id: 'long', status: 'promoted' })
-    expect(document.activeElement).toBe(chat.element)
-    await openDraft()
-    expect(editor().element.value).toBe('')
-  } finally { close() }
-})
-
-it('shows drafts again when the selection is cleared or a new draft is saved', async () => {
-  const { wrapper, chat, editor, click, cmd, close } = setupDraft()
-  try {
-    await chat.setValue('保留原文')
-    await click('.pick-idea')
-    await click('.draft-row')
-    await editor().setValue('修改原稿')
-    expect(wrapper.find('.draft-preview').exists()).toBe(false)
-    await editor().setValue('')
-    expect(wrapper.findAll('.draft-row')).toHaveLength(2)
-    expect(cmd).not.toHaveBeenCalled()
-
-    await click('.draft-row')
-    await editor().setValue('另存新稿')
-    cmd.mockResolvedValueOnce({})
-    await click('.draft-save')
-    await flushPromises()
-    expect(wrapper.findAll('.draft-row')).toHaveLength(2)
-    expect(editor().element.value).toBe('')
-    expect(chat.element.value).toBe('保留原文')
-    expect(cmd).toHaveBeenCalledExactlyOnceWith('scratch.create', expect.objectContaining({ content: '另存新稿' }))
-  } finally { close() }
-})
-
-it('allows writing the first draft directly without selecting anything', async () => {
-  const { wrapper, editor, studio, openDraft, cmd, close } = setupDraft(true)
-  try {
-    studio.projected.scratches = []
-    await openDraft()
-    expect(wrapper.get('.draft-list').text()).toContain('还没有草稿')
-    expect(document.activeElement).toBe(editor().element)
-    await editor().setValue('新灵感')
-    expect(wrapper.get('.draft-save').attributes('disabled')).toBeUndefined()
-    expect(cmd).not.toHaveBeenCalled()
-  } finally { close() }
-})
-
-it('keeps hand-written text and appends the selection without modifying the original', async () => {
-  const { chat, editor, click, cmd, close } = setupDraft()
-  try {
-    await chat.setValue('对话')
-    await click('.pick-idea')
-    await editor().setValue('手写')
-    await editor().trigger('keydown', { key: 'Enter' })
-    await click('.draft-row')
-    expect(editor().element.value).toBe('手写\n\n暂存内容')
-    await click('.draft-insert')
-    await flushPromises()
-    expect(chat.element.value).toBe('对话\n\n手写\n\n暂存内容')
-    expect(cmd).not.toHaveBeenCalled()
-  } finally { close() }
-})
-
-it('preserves drafts on failed transfer or save and keeps edits made during save', async () => {
-  const { chat, editor, click, cmd, studio, wrapper, close } = setupDraft()
-  try {
-    await chat.setValue('对话')
-    await click('.pick-idea')
-    await click('.draft-row')
-    cmd.mockRejectedValueOnce(new Error('offline'))
-    await click('.draft-insert')
-    await flushPromises()
-    expect(editor().element.value).toBe('暂存内容')
-    expect(chat.element.value).toBe('对话')
-    await editor().setValue('修改后的内容')
-    expect(wrapper.get('.draft-save').text()).toContain('另存')
-    cmd.mockRejectedValueOnce(new Error('offline'))
-    await click('.draft-save')
-    await flushPromises()
-    expect(editor().element.value).toBe('修改后的内容')
-    expect(studio.lastError).toBeTruthy()
-    let finish!: () => void
-    cmd.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({}) }))
-    await click('.draft-save')
-    await editor().setValue('又写了一句')
-    finish()
-    await flushPromises()
-    expect(editor().element.value).toBe('又写了一句')
-    expect(cmd).toHaveBeenLastCalledWith('scratch.create', expect.objectContaining({ content: '修改后的内容' }))
-    expect(studio.projected.scratches[0].content).toBe('暂存内容')
-  } finally { close() }
-})
-
-it('only clears stashed chat text after success and never clears the draft being written', async () => {
-  const { chat, editor, click, cmd, close } = setupDraft()
-  try {
-    await chat.setValue('对话')
-    await click('.pick-idea')
-    await editor().setValue('另一条草稿')
+    await chat.setValue('待办')
     cmd.mockRejectedValueOnce(new Error('offline'))
     await click('.stash-chat')
     await flushPromises()
-    expect(chat.element.value).toBe('对话')
-    cmd.mockResolvedValueOnce({})
+    expect(chat.element.value).toBe('待办')
+    cmd.mockResolvedValueOnce({ scratch: { id: 'new' } })
     await click('.stash-chat')
     await flushPromises()
     expect(chat.element.value).toBe('')
-    expect(editor().element.value).toBe('另一条草稿')
+    expect(document.activeElement).toBe(chat.element)
+    expect(wrapper.find('.draft-preview').exists()).toBe(false)
+    await chat.setValue('新内容')
+    await useScratchStore().undo()
+    expect(chat.element.value).toBe('待办\n\n新内容')
+    expect(cmd).toHaveBeenLastCalledWith('scratch.delete', { id: 'new' })
   } finally { close() }
 })
 
-it('brings long drafts from the full scratch stage into the same chat without quote truncation', async () => {
+it('does not clear edits typed during a pending save', async () => {
+  const { chat, click, cmd, close } = setupDraft()
+  try {
+    await chat.setValue('先记下')
+    cmd.mockResolvedValueOnce({ scratch: { id: 'new' } })
+    const save = click('.stash-chat')
+    await chat.setValue('继续写')
+    await save
+    await flushPromises()
+    expect(chat.element.value).toBe('继续写')
+  } finally { close() }
+})
+
+it('edits in place and keeps unsaved changes after failure', async () => {
+  const { wrapper, chat, openDraft, click, cmd, close } = setupDraft()
+  try {
+    await chat.setValue('对话')
+    await openDraft()
+    await click('.draft-edit')
+    const edit = wrapper.get('.scratch-edit textarea')
+    await edit.setValue('修改')
+    cmd.mockRejectedValueOnce(new Error('offline'))
+    await click('.scratch-edit .btn-primary')
+    await flushPromises()
+    expect(useScratchStore().edits.s.content).toBe('修改')
+    await click('.scratch-edit .btn-primary')
+    await flushPromises()
+    expect(cmd).toHaveBeenLastCalledWith('scratch.update', { id: 's', title: '', content: '修改' })
+    expect(chat.element.value).toBe('对话')
+    expect(wrapper.find('.scratch-edit').exists()).toBe(false)
+  } finally { close() }
+})
+
+it('brings full drafts from the scratch page into chat without truncation or promotion', async () => {
   const { chat, click, cmd, studio, close } = setupDraft()
   try {
     await chat.setValue('对话')
     await click('.pick-idea')
     await click('.all-drafts')
-    cmd.mockResolvedValueOnce({})
     const item = studio.projected.scratches[2]
     await useScratchStore().promoteToDialogue(item)
     await flushPromises()
-    expect(chat.isVisible()).toBe(true)
     expect(chat.element.value).toBe('对话\n\n长稿\n\n' + item.content)
-    expect(cmd).toHaveBeenCalledExactlyOnceWith('scratch.update', { id: 'long', status: 'promoted' })
+    expect(cmd).not.toHaveBeenCalled()
   } finally { close() }
 })
 
-it('exits inline draft mode on thread switch or full scratch escalation while keeping unsent draft text', async () => {
-  const { wrapper, chat, editor, click, studio, close } = setupDraft()
+it('dismisses on outside press, Escape or thread switch, excluding IME composition', async () => {
+  const { wrapper, chat, openDraft, studio, close } = setupDraft()
   try {
-    studio.activeThreadId = 't-1'
-    await click('.pick-idea')
-    await editor().setValue('未发送的草稿')
-    expect(wrapper.find('.draft-input').exists()).toBe(true)
-
-    studio.activeThreadId = 't-2'
+    await openDraft()
+    await chat.trigger('keydown', { key: 'Escape', isComposing: true })
+    expect(wrapper.find('.draft-preview').exists()).toBe(true)
+    await chat.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.draft-preview').exists()).toBe(false)
+    await openDraft()
+    document.body.dispatchEvent(new Event('pointerdown'))
     await flushPromises()
-    expect(wrapper.find('.draft-input').exists()).toBe(false)
-    expect(chat.isVisible()).toBe(true)
-    expect(useScratchStore().composerDraft).toBe('未发送的草稿')
-
-    await click('.pick-idea')
-    expect(editor().element.value).toBe('未发送的草稿')
-    await click('.all-drafts')
+    expect(wrapper.find('.draft-preview').exists()).toBe(false)
+    await openDraft()
+    studio.activeThreadId = 't2'
     await flushPromises()
-    expect(wrapper.find('.draft-input').exists()).toBe(false)
-    expect(chat.isVisible()).toBe(true)
-    expect(useScratchStore().composerDraft).toBe('未发送的草稿')
+    expect(wrapper.find('.draft-preview').exists()).toBe(false)
   } finally { close() }
 })
 
@@ -465,44 +422,6 @@ it('keeps composer focus on blank card clicks, toolbar gaps, disabled send and r
     card.dispatchEvent(rightClick)
     expect(rightClick.defaultPrevented).toBe(false)
     expect(wrapper.find('.draft-input').exists()).toBe(false)
-    expect(cmd).not.toHaveBeenCalled()
-  } finally { close() }
-})
-
-it('keeps draft preview open and editor focused on blank clicks while preserving draft list scrolling', async () => {
-  const { wrapper, editor, click, cmd, close } = setupDraft()
-  try {
-    const press = (target: Element, type: 'pointerdown' | 'mousedown') => {
-      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })
-      target.dispatchEvent(ev)
-      return ev
-    }
-    await click('.pick-idea')
-    await editor().setValue('未保存草稿')
-    expect(wrapper.get('.draft-preview').isVisible()).toBe(true)
-
-    const grow = wrapper.get('.draft-actions .grow').element
-    const header = wrapper.get('.draft-preview header').element
-    const list = wrapper.get('.draft-list').element
-    const draftSave = wrapper.get('.draft-save').element
-
-    // Move focus to a toolbar button, then click blank space in draft mode -> refocuses draft input without closing preview.
-    wrapper.get<HTMLButtonElement>('.draft-back').element.focus()
-    expect(press(grow, 'pointerdown').defaultPrevented).toBe(true)
-    expect(press(grow, 'mousedown').defaultPrevented).toBe(true)
-    expect(document.activeElement).toBe(editor().element)
-    expect(press(header, 'mousedown').defaultPrevented).toBe(true)
-    expect(wrapper.get('.draft-preview').isVisible()).toBe(true)
-    expect(editor().element.value).toBe('未保存草稿')
-
-    // Non-button press on the scrollable draft list stays native so scrollbar dragging works.
-    expect(press(list, 'pointerdown').defaultPrevented).toBe(false)
-    expect(press(list, 'mousedown').defaultPrevented).toBe(false)
-    // Pressing the draft textarea itself stays native.
-    expect(press(editor().element, 'mousedown').defaultPrevented).toBe(false)
-    // Pressing an enabled draft button focuses it without blurring outside the card.
-    expect(press(draftSave, 'pointerdown').defaultPrevented).toBe(true)
-    expect(document.activeElement).toBe(draftSave)
     expect(cmd).not.toHaveBeenCalled()
   } finally { close() }
 })
