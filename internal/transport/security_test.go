@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -278,6 +279,52 @@ func TestTransport_AdminUserPasswordReset(t *testing.T) {
 	code, aliceNewToken := login("alice", "new-password-2")
 	require.Equal(t, http.StatusOK, code)
 	require.NotEmpty(t, aliceNewToken)
+
+	t.Run("delete family member", func(t *testing.T) {
+		admin, err := c.Control.GetUserByUsername(cfg.BootstrapAdmin)
+		require.NoError(t, err)
+		code, created := execCmd(adminToken, "admin.user.create", map[string]any{
+			"username": "other-admin", "password": "admin-pass-456", "role": "admin",
+		})
+		require.Equal(t, http.StatusOK, code)
+		otherID := int64(created["user"].(map[string]any)["id"].(float64))
+		remove := func(token string, id int64, want int) {
+			t.Helper()
+			status, res := execCmd(token, "admin.user.delete", map[string]any{"id": id})
+			require.Equal(t, want, status, res)
+		}
+		remove(aliceNewToken, aliceID, http.StatusForbidden)
+		remove(aliceNewToken, otherID, http.StatusForbidden)
+		remove(adminToken, admin.ID, http.StatusForbidden)
+		remove(adminToken, otherID, http.StatusForbidden)
+		remove(adminToken, 0, http.StatusBadRequest)
+
+		file := filepath.Join(userObj["workspaceRoot"].(string), "keep.txt")
+		require.NoError(t, os.WriteFile(file, []byte("keep"), 0o600))
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/stream"
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + aliceNewToken}})
+		require.NoError(t, err)
+		defer conn.Close()
+		remove(adminToken, aliceID, http.StatusOK)
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		_, _, err = conn.ReadMessage()
+		require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure), "%v", err)
+
+		remove(aliceNewToken, otherID, http.StatusUnauthorized)
+		remove(adminToken, aliceID, http.StatusNotFound)
+		code, _ = login("alice", "new-password-2")
+		require.Equal(t, http.StatusUnauthorized, code)
+		_, err = c.Control.GetUserByID(aliceID)
+		require.ErrorIs(t, err, store.ErrNotFound)
+		users, err := c.Control.ListUsers()
+		require.NoError(t, err)
+		require.Len(t, users, 2)
+		require.FileExists(t, file)
+		code, _ = execCmd(adminToken, "admin.user.create", map[string]any{
+			"username": "alice", "password": "different-user",
+		})
+		require.Equal(t, http.StatusBadRequest, code)
+	})
 }
 
 func TestTransport_OriginSchemeUploadAndRawFileHardening(t *testing.T) {

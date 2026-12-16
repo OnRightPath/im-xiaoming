@@ -54,6 +54,26 @@ func (s *Server) newUpgrader() websocket.Upgrader {
 	}
 }
 
+// Register before rechecking auth so a deletion racing the upgrade cannot leave a live session.
+func (s *Server) trackStream(conn *websocket.Conn, r *http.Request, userID int64) bool {
+	s.streams.Store(conn, userID)
+	tc, _, _, err := s.auth.AuthenticateRequest(r)
+	if err != nil || tc.UserID != userID {
+		s.streams.Delete(conn)
+		return false
+	}
+	return true
+}
+
+func (s *Server) closeUserStreams(userID int64) {
+	s.streams.Range(func(key, value any) bool {
+		if value == userID {
+			_ = key.(*websocket.Conn).Close()
+		}
+		return true
+	})
+}
+
 func writeWSJSON(conn *websocket.Conn, v any) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	return conn.WriteJSON(v)
@@ -78,6 +98,10 @@ func (s *Server) HandleEventStream(w http.ResponseWriter, r *http.Request, tc *t
 		return
 	}
 	defer conn.Close()
+	if !s.trackStream(conn, r, tc.UserID) {
+		return
+	}
+	defer s.streams.Delete(conn)
 	conn.SetReadLimit(streamMaxReadBytes)
 
 	sub, snapshotSeq, err := s.journal.Subscribe(tc.UserID, 512)
@@ -363,6 +387,10 @@ func (s *Server) HandlePTYStream(w http.ResponseWriter, r *http.Request, tc *ten
 		return
 	}
 	defer conn.Close()
+	if !s.trackStream(conn, r, tc.UserID) {
+		return
+	}
+	defer s.streams.Delete(conn)
 	conn.SetReadLimit(ptyMaxReadBytes)
 
 	sess, err := pty.Start(s.policy, s.sandbox, tc, cwd, 28, 100)

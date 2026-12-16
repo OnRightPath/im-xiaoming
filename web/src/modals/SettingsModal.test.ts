@@ -297,6 +297,46 @@ describe('SettingsModal dual-island workspace settings', () => {
     wrapper.unmount()
   })
 
+  it('requires confirmation to delete an ordinary member and keeps the row on failure', async () => {
+    const { users } = await apiGetMock('/api/query/admin/overview')
+    useAuthStore().user = users[0]
+    users.push({ ...users[0], id: 2, username: 'admin2' })
+    users.push({ ...users[0], id: 3, username: 'bob', role: 'user', disabled: true })
+    apiGetMock.mockImplementation(async path => path === '/api/query/admin/overview' ? { users } : {})
+    const wrapper = mount(SettingsModal)
+    await flushPromises()
+    await wrapper.findAll('.set-nav-item').find(el => el.text().includes('系统管理'))!.trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('全局隐私引擎'))
+    await wrapper.findAll('button[role="tab"]').find(el => el.text().includes('家庭组'))!.trigger('click')
+
+    expect(wrapper.findAll('.user-item .set-del-btn')).toHaveLength(1)
+    const button = wrapper.get('button[aria-label="删除家庭成员 @bob"]')
+    await button.trigger('click')
+    expect(wrapper.get('.delete-message').text()).toContain('@bob')
+    await wrapper.get('.user-inline-bar .btn-ghost').trigger('click')
+    expect(wrapper.find('.delete-message').exists()).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+
+    dispatchCommandMock.mockRejectedValueOnce(new Error('删除失败'))
+    await button.trigger('click')
+    await wrapper.get('.user-inline-bar .btn-danger').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.set-toast').text()).toBe('删除失败')
+    expect(wrapper.findAll('.user-item')).toHaveLength(3)
+
+    dispatchCommandMock.mockImplementationOnce(async () => {
+      users.pop()
+      return { ok: true, id: 3 }
+    })
+    await button.trigger('click')
+    await wrapper.get('.user-inline-bar .btn-danger').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('admin.user.delete', { id: 3 })
+    expect(wrapper.findAll('.user-item')).toHaveLength(2)
+    expect(wrapper.text()).toContain('家庭组 · 共 2 位成员')
+    wrapper.unmount()
+  })
+
   it('manages global privacy engine and family group inside admin system tab', async () => {
     const auth = useAuthStore()
     const studio = useStudioStore()

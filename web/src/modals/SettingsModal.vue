@@ -559,6 +559,21 @@ async function createUser() {
   }
 }
 
+async function deleteUser(u: User) {
+  if (!isAdmin.value || u.role !== 'user' || u.id === auth.user?.id || busyUserId.value != null) return
+  busyUserId.value = u.id
+  try {
+    await dispatchCommand('admin.user.delete', { id: u.id })
+    adminData.value.users = adminData.value.users.filter(user => user.id !== u.id)
+    showToast(tr("已删除家庭成员 @{0}", [u.username]))
+    await loadData()
+  } catch (err: any) {
+    showToast(err?.message || tr("删除家庭成员失败"), 'err')
+  } finally {
+    busyUserId.value = null
+  }
+}
+
 async function toggleUserDisabled(u: User) {
   busyUserId.value = u.id
   try {
@@ -980,6 +995,7 @@ onBeforeUnmount(() => {
             :reclaiming="reclaimingSystem"
             @update-system="updateSystem"
             @reclaim="reclaimSystem"
+            @delete-user="deleteUser"
             @toggle-disabled="toggleUserDisabled($event)"
             @reset-password="resetUserPassword"
             @update-quota="updateUserQuota"

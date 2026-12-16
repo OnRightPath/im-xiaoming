@@ -74,6 +74,38 @@ func (s *Service) adminUserCreate(tc *tenant.Context, raw json.RawMessage) (map[
 	return map[string]any{"user": u}, nil
 }
 
+func (s *Service) adminUserDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+	if err := s.policy.AuthorizeAdmin(tc); err != nil {
+		return nil, err
+	}
+	var p struct {
+		ID int64 `json:"id"`
+	}
+	if err := decodePayload(raw, &p); err != nil || p.ID <= 0 {
+		return nil, fmt.Errorf("%w: invalid user id", policy.ErrInvalidInput)
+	}
+	if p.ID == tc.UserID {
+		return nil, fmt.Errorf("%w: 不能删除自己的账号", tenant.ErrForbidden)
+	}
+	target, err := s.control.GetUserByID(p.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, policy.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target.Role != tenant.RoleUser {
+		return nil, fmt.Errorf("%w: 只能删除普通成员", tenant.ErrForbidden)
+	}
+	if err := s.control.DeleteMember(p.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, policy.ErrNotFound
+		}
+		return nil, err
+	}
+	return map[string]any{"ok": true, "id": p.ID}, nil
+}
+
 func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	if err := s.policy.AuthorizeAdmin(tc); err != nil {
 		return nil, err

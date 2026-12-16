@@ -253,6 +253,8 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 
 	case "admin.user.create":
 		return s.adminUserCreate(tc, raw)
+	case "admin.user.delete":
+		return s.adminUserDelete(tc, raw)
 	case "admin.user.update":
 		return s.adminUserUpdate(tc, raw)
 	case "admin.agent.upsert":

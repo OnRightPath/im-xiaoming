@@ -47,6 +47,9 @@ func (s *Server) HandleCommand(w http.ResponseWriter, r *http.Request, tc *tenan
 		writeDomainErr(w, err)
 		return
 	}
+	if id, ok := result["id"].(int64); env.Type == "admin.user.delete" && ok {
+		s.closeUserStreams(id)
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 

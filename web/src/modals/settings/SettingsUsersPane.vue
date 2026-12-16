@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
-import { Bot, KeyRound, SlidersHorizontal, Users } from 'lucide-vue-next'
+import { Bot, KeyRound, SlidersHorizontal, Trash2, Users } from 'lucide-vue-next'
 import type { Agent, User } from '@/kernel/types'
 import { handleEnterKey } from '@/utils/imeGuard'
 import GlassSwitch from './GlassSwitch.vue'
@@ -14,13 +14,15 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  deleteUser: [user: User]
   toggleDisabled: [user: User]
   resetPassword: [user: User, password: string]
   updateQuota: [user: User, quotaLimitDay: number]
   updatePermissions: [user: User, allowedAgents: string[], allowedModels: string[]]
 }>()
 
-const activeEditor = ref<{ userId: number; mode: 'password' | 'quota' | 'perms' } | null>(null)
+type EditorMode = 'password' | 'quota' | 'perms' | 'delete'
+const activeEditor = ref<{ userId: number; mode: EditorMode } | null>(null)
 const passwordDraft = ref('')
 const quotaDraft = ref<number>(5)
 const allowAllAgentsDraft = ref(true)
@@ -31,17 +33,16 @@ const assignableAgents = computed(() =>
   (props.agents || []).filter((a) => !a.adminOnly),
 )
 
-function toggleEditor(u: User, mode: 'password' | 'quota' | 'perms') {
+function toggleEditor(u: User, mode: EditorMode) {
   if (activeEditor.value?.userId === u.id && activeEditor.value?.mode === mode) {
-    activeEditor.value = null
+    closeEditor()
     return
   }
   activeEditor.value = { userId: u.id, mode }
-  if (mode === 'password') {
-    passwordDraft.value = ''
-  } else if (mode === 'quota') {
+  passwordDraft.value = ''
+  if (mode === 'quota') {
     quotaDraft.value = u.quotaLimitDay || 0
-  } else {
+  } else if (mode === 'perms') {
     const curAgents = Array.isArray(u.allowedAgents) && u.allowedAgents.length ? u.allowedAgents : ['*']
     allowAllAgentsDraft.value = curAgents.includes('*')
     selectedAgentsDraft.value = allowAllAgentsDraft.value ? [] : [...curAgents]
@@ -74,6 +75,15 @@ function permSummary(u: User): string {
   const ag = u.allowedAgents || ['*']
   if (ag.includes('*')) return tr('全部代理')
   return tr('限定 {0} 个代理', [ag.length])
+}
+
+function canDelete(u: User) {
+  return u.role === 'user' && u.username !== props.currentUsername
+}
+
+function confirmDelete(u: User) {
+  emit('deleteUser', u)
+  closeEditor()
 }
 
 function closeEditor() {
@@ -162,11 +172,40 @@ defineExpose({
             <GlassSwitch
               v-if="u.username !== currentUsername"
               :model-value="!u.disabled"
-              :disabled="busyUserId === u.id"
+              :disabled="busyUserId != null"
               :label="tr('切换 {0} 启用状态', [u.username])"
               @update:model-value="emit('toggleDisabled', u)"
             />
+            <button
+              v-if="canDelete(u)"
+              type="button"
+              class="set-del-btn"
+              :disabled="busyUserId != null"
+              :title="tr('删除家庭成员')"
+              :aria-label="tr('删除家庭成员 @{0}', [u.username])"
+              :aria-expanded="activeEditor?.userId === u.id && activeEditor.mode === 'delete'"
+              @click="toggleEditor(u, 'delete')"
+            >
+              <Trash2 :size="13.5" />
+            </button>
           </div>
+        </div>
+
+        <div
+          v-if="activeEditor?.userId === u.id && activeEditor.mode === 'delete' && canDelete(u)"
+          class="user-inline-bar"
+          @keydown.esc.stop.prevent="closeEditor"
+        >
+          <span class="delete-message">
+            {{ tr("删除 @{0} 将撤销登录并清除定时任务。工作区文件会保留，用户名不能复用。", [u.username]) }}
+          </span>
+          <button type="button" class="btn btn-ghost btn-sm" @click="closeEditor">{{ tr("取消") }}</button>
+          <button
+            type="button"
+            class="btn btn-danger btn-sm"
+            :disabled="busyUserId != null"
+            @click="confirmDelete(u)"
+          >{{ tr("确认删除") }}</button>
         </div>
 
         <!-- Inline Password Reset Strip -->
@@ -186,7 +225,7 @@ defineExpose({
           <button
             type="button"
             class="btn btn-primary btn-sm"
-            :disabled="busyUserId === u.id || passwordDraft.length < 6"
+            :disabled="busyUserId != null || passwordDraft.length < 6"
             @click="submitPassword(u)"
           > {{ tr("确认改密") }} </button>
           <button type="button" class="btn btn-ghost btn-sm" @click="closeEditor">{{ tr("取消") }}</button>
@@ -211,7 +250,7 @@ defineExpose({
           <button
             type="button"
             class="btn btn-primary btn-sm"
-            :disabled="busyUserId === u.id"
+            :disabled="busyUserId != null"
             @click="submitQuota(u)"
           > {{ tr("保存额度") }} </button>
           <button type="button" class="btn btn-ghost btn-sm" @click="closeEditor">{{ tr("取消") }}</button>
@@ -266,7 +305,7 @@ defineExpose({
             <button
               type="button"
               class="btn btn-primary btn-sm"
-              :disabled="busyUserId === u.id || (!allowAllAgentsDraft && selectedAgentsDraft.length === 0)"
+              :disabled="busyUserId != null || (!allowAllAgentsDraft && selectedAgentsDraft.length === 0)"
               @click="submitPermissions(u)"
             >
               {{ tr('保存权限') }}
@@ -305,6 +344,7 @@ defineExpose({
 }
 
 .user-handle {
+  overflow-wrap: anywhere;
   font-size: 11.5px;
   color: var(--vibrancy-text-muted, var(--ink-muted));
 }
@@ -318,6 +358,13 @@ defineExpose({
   border-radius: 12px;
   background: var(--mon-subcard-bg);
   border: 1px solid var(--mon-card-border);
+}
+
+.delete-message {
+  flex: 1 1 180px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .quota-inline-lbl {
@@ -356,6 +403,17 @@ defineExpose({
 }
 
 @media (max-width: 640px) {
+  .user-item .set-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .user-item .set-row-left,
+  .delete-message {
+    flex-basis: 100%;
+  }
+
   .user-inline-bar {
     flex-wrap: wrap;
   }

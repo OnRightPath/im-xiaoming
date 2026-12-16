@@ -47,6 +47,7 @@ const emit = defineEmits<{
   'update:subTab': [next: 'settings' | 'family']
   updateSystem: [patch: Record<string, any>, key: string]
   reclaim: []
+  deleteUser: [user: User]
   toggleDisabled: [user: User]
   resetPassword: [user: User, password: string]
   updateQuota: [user: User, quotaLimitDay: number]
@@ -363,6 +364,7 @@ defineExpose({
       :agents="agents"
       :current-username="currentUsername"
       :busy-user-id="busyUserId"
+      @delete-user="emit('deleteUser', $event)"
       @toggle-disabled="emit('toggleDisabled', $event)"
       @reset-password="(u, pw) => emit('resetPassword', u, pw)"
       @update-quota="(u, q) => emit('updateQuota', u, q)"

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"sync"
 
 	"im-xiaoming/internal/adapter/acp"
 	"im-xiaoming/internal/adapter/preview"
@@ -25,6 +26,7 @@ import (
 )
 
 type Server struct {
+	streams   sync.Map // *websocket.Conn -> user ID
 	cfg       config.Config
 	auth      *AuthService
 	agentAuth *acp.AgentAuth

@@ -102,6 +102,21 @@ CREATE TABLE IF NOT EXISTS user_agent_defaults (
 	PRIMARY KEY (user_id, agent_id)
 );
 
+-- Workspace, skills and runtime directories survive account removal and are keyed by username.
+CREATE TABLE IF NOT EXISTS retired_usernames (
+	username TEXT PRIMARY KEY COLLATE NOCASE
+);
+CREATE TRIGGER IF NOT EXISTS retire_username AFTER DELETE ON users
+BEGIN
+	INSERT OR IGNORE INTO retired_usernames(username) VALUES (OLD.username);
+	DELETE FROM user_agent_defaults WHERE user_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS prevent_username_reuse BEFORE INSERT ON users
+WHEN EXISTS (SELECT 1 FROM retired_usernames WHERE username = NEW.username)
+BEGIN
+	SELECT RAISE(ABORT, '该用户名已保留，请使用其他用户名');
+END;
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -178,16 +193,16 @@ const (
 )
 
 type UserRecord struct {
-	ID            int64     `json:"id"`
-	Username      string    `json:"username"`
-	PasswordHash  string    `json:"-"`
-	DisplayName   string    `json:"displayName"`
-	Role          string    `json:"role"`
-	Disabled      bool      `json:"disabled"`
-	WorkspaceRoot string    `json:"workspaceRoot"`
-	SkillsRoot    string    `json:"skillsRoot"`
-	AllowedAgents []string  `json:"allowedAgents"`
-	AllowedModels []string  `json:"allowedModels"`
+	ID             int64     `json:"id"`
+	Username       string    `json:"username"`
+	PasswordHash   string    `json:"-"`
+	DisplayName    string    `json:"displayName"`
+	Role           string    `json:"role"`
+	Disabled       bool      `json:"disabled"`
+	WorkspaceRoot  string    `json:"workspaceRoot"`
+	SkillsRoot     string    `json:"skillsRoot"`
+	AllowedAgents  []string  `json:"allowedAgents"`
+	AllowedModels  []string  `json:"allowedModels"`
 	QuotaLimit2h   float64   `json:"quotaLimit2h"`
 	QuotaLimitDay  float64   `json:"quotaLimitDay"`
 	PrivacyEnabled bool      `json:"privacyEnabled"`
@@ -699,6 +714,24 @@ func (s *ControlStore) UpdateUser(u *UserRecord) error {
 		string(ag), string(md), u.QuotaLimit2h, u.QuotaLimitDay, b2i(u.PrivacyEnabled), u.ID,
 	)
 	return err
+}
+
+// DeleteMember checks the role at write time. Foreign keys revoke all login tokens.
+func (s *ControlStore) DeleteMember(id int64) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM users WHERE id = ? AND role = 'user'`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *ControlStore) SetUserPrivacyEnabled(id int64, enabled bool) error {
