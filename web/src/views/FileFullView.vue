@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
+import { usePreviewRecovery } from '@/surfaces/usePreviewRecovery'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowLeft,
@@ -38,6 +39,7 @@ const targetLine = ref<number | null>(Number.isFinite(parsedLine) && parsedLine 
 
 const loading = ref(true)
 const error = ref('')
+const { canReload, reloadPage } = usePreviewRecovery(error)
 const kind = ref<'text' | 'docx' | 'office' | 'spreadsheet' | 'archive' | 'image' | 'pdf' | 'audio' | 'video' | 'binary' | 'dir'>('text')
 const fileSize = ref(0)
 const content = ref('')
@@ -394,7 +396,7 @@ onBeforeUnmount(() => {
 
     <main class="ff-body" :class="{ 'is-surface': isFullHeightSurface && !loading && !error }">
       <div v-if="loading" class="ff-state">{{ tr("正在加载文件…") }}</div>
-      <div v-else-if="error" class="ff-state ff-error">{{ error }}</div>
+      <div v-else-if="error" class="ff-state ff-error">{{ error }} <button v-if="canReload" type="button" @click="reloadPage">{{ tr("刷新") }}</button></div>
 
       <div v-else-if="kind === 'dir'" class="ff-dir-wrap">
         <div

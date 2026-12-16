@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
+import { usePreviewRecovery } from '@/surfaces/usePreviewRecovery'
 import { computed, defineAsyncComponent, onBeforeUnmount, onErrorCaptured, onMounted, ref, watch } from 'vue'
 import {
   Activity,
@@ -70,6 +71,7 @@ const archiveListing = ref<any>(null)
 const fileWorkspaceId = ref('')
 const targetLine = ref<number | null>(null)
 const fileError = ref('')
+const { canReload, reloadPage } = usePreviewRecovery(fileError)
 const loadingFile = ref(false)
 const saving = ref(false)
 const creating = ref(false)
@@ -817,7 +819,7 @@ onBeforeUnmount(() => {
         </aside>
 
         <div class="active-surface">
-          <div v-if="fileError" class="surface-msg err">{{ fileError }}</div>
+          <div v-if="fileError" class="surface-msg err">{{ fileError }} <button v-if="canReload" type="button" @click="reloadPage">{{ tr("刷新") }}</button></div>
           <div v-else-if="loadingFile" class="surface-msg">
             <Loader2 :size="15" class="spin" />
             <span>{{ tr("正在打开…") }}</span>

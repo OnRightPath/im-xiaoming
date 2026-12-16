@@ -39,3 +39,22 @@ func TestHandlerCachesHashedFontAssets(t *testing.T) {
 		t.Fatalf("unexpected Content-Type: %q", got)
 	}
 }
+
+func TestMissingChunkDoesNotServeSPA(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(dir)
+	for _, path := range []string{"/assets/SpreadsheetSurface-old.js?v=1", "/assets/old.css", "/files/report"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if path == "/files/report" {
+			if rec.Code != 200 || rec.Body.String() != "<!doctype html>" {
+				t.Fatal("SPA fallback broken")
+			}
+		} else if rec.Code != 404 || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Errorf("%s: %d %v", path, rec.Code, rec.Header())
+		}
+	}
+}

@@ -52,6 +52,12 @@ func Handler(diskDir string) http.Handler {
 			fileSrv.ServeHTTP(w, r)
 			return
 		}
+		// A stale chunk URL must never resolve to the SPA document.
+		if strings.HasPrefix(p, "assets/") {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
 		// SPA fallback to index.html
 		raw, err := fs.ReadFile(root, "index.html")
 		if err != nil {
