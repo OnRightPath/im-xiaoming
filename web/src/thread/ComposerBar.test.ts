@@ -547,6 +547,15 @@ it('stars default model and reasoning effort from the composer popover without c
     await vi.dynamicImportSettled()
     await flushPromises()
 
+    expect(wrapper.find(".fast-mode").exists()).toBe(false)
+    studio.agentMetaById.antigravity!.configOptions!.push({
+      id: "fast-mode", name: "Fast mode", currentValue: "off", options: [], category: "model_config",
+    })
+    await flushPromises()
+    cmd.mockResolvedValueOnce({ seq: 0 })
+    await wrapper.get(".fast-mode input").trigger("click")
+    expect(cmd).toHaveBeenLastCalledWith("thread.update", { threadId: "t1", fastMode: "on" })
+
     // Initial starred state reflects agent defaults.
     const modelStars = () => wrapper.findAll('.model-star-btn')
     expect(modelStars()).toHaveLength(2)

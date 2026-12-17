@@ -38,6 +38,7 @@ type ThreadView struct {
 	ACPSessions         map[string]string `json:"acpSessions,omitempty"` // agentID -> acpSessionID
 	Mode                string            `json:"mode,omitempty"`
 	Model               string            `json:"model"`
+	FastMode            string            `json:"fastMode,omitempty"`
 	ThinkingEffort      string            `json:"thinkingEffort"`
 	AutoApprove         bool              `json:"autoApprove"`
 	Pinned              bool              `json:"pinned"`

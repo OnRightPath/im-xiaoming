@@ -330,6 +330,33 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 			}
 		}
 	}
+	// Codex advertises fast-mode only for eligible models.
+	const speedID = "fast-mode"
+	if live := findConfigOptionCurrentValue(meta, speedID); req.FastMode != "" && live != "" && live != req.FastMode {
+		updated, err := c.setConfigOption(ctx, acpSID, speedID, req.FastMode)
+		if err != nil {
+			endCfgWatch()
+			return nil, handleConfigRPCErr(speedID, req.FastMode, err)
+		}
+		if len(updated) > 0 {
+			c.stateMu.Lock()
+			c.meta.ConfigOptions = updated
+			if model := findConfigOptionCurrentValue(c.meta, findModelConfigOptionID(c.meta)); model != "" {
+				c.appliedModel = model
+			}
+			if effort := findConfigOptionCurrentValue(c.meta, findEffortConfigOptionID(c.meta)); effort != "" {
+				c.appliedEffort = effort
+			}
+			c.stateMu.Unlock()
+			meta = refreshMetaCache()
+			if findConfigOptionCurrentValue(meta, speedID) != req.FastMode {
+				return nil, fmt.Errorf("acp rejected fast-mode %q", req.FastMode)
+			}
+		} else {
+			c.updateConfigOptionCurrentValue(speedID, req.FastMode)
+			meta = refreshMetaCache()
+		}
+	}
 	endCfgWatch()
 
 	// Some agents reset the model when applying a reasoning preset. Verify

@@ -155,6 +155,7 @@ export interface ThreadView {
   acpSessions?: Record<string, string>
   mode?: string
   model: string
+  fastMode?: "on" | "off" | ""
   thinkingEffort: string
   autoApprove: boolean
   pinned: boolean

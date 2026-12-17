@@ -62,6 +62,7 @@ func TestACPHelperProcess(t *testing.T) {
 	curModel := "model-a"
 	curMode := "code"
 	curEffort := "medium"
+	curSpeed := "off"
 	makeConfigOptions := func() []map[string]any {
 		return []map[string]any{
 			{
@@ -87,6 +88,7 @@ func TestACPHelperProcess(t *testing.T) {
 					{"value": "high", "name": "High"},
 				},
 			},
+			{"type": "select", "id": "fast-mode", "name": "Fast mode", "currentValue": curSpeed, "options": []map[string]any{{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}}},
 		}
 	}
 
@@ -242,6 +244,8 @@ func TestACPHelperProcess(t *testing.T) {
 					} else {
 						curModel = p.Value
 					}
+				case "fast-mode":
+					curSpeed = p.Value
 				case "thought_level":
 					if p.Value != "low" && p.Value != "medium" && p.Value != "high" {
 						send(map[string]any{
@@ -1050,6 +1054,7 @@ func TestACP_ExplicitConfigFailureDoesNotRunWrongModel(t *testing.T) {
 			Mode:           "architect",
 			Model:          "model-b",
 			ThinkingEffort: "high",
+			FastMode:       "on",
 			Prompt:         "run valid config",
 			OnEvent: func(ev actor.StreamEvent) {
 				if ev.Type == "text_delta" {
@@ -1064,6 +1069,10 @@ func TestACP_ExplicitConfigFailureDoesNotRunWrongModel(t *testing.T) {
 		require.Equal(t, "architect", res.Meta.CurrentMode)
 		require.Equal(t, "model-b", findConfigOptionCurrentValue(res.Meta, "model"))
 		require.Equal(t, "high", findConfigOptionCurrentValue(res.Meta, "thought_level"))
+		require.Equal(t, "on", findConfigOptionCurrentValue(res.Meta, "fast-mode"))
+		res, err = a.RunTurn(context.Background(), actor.RunRequest{Tenant: tc, ThreadID: "th-cfg", ACPSessionID: sid, Agent: ag, CWD: tc.WorkspaceRoot, FastMode: "off", Prompt: "disable fast mode"})
+		require.NoError(t, err)
+		require.Equal(t, "off", findConfigOptionCurrentValue(res.Meta, "fast-mode"))
 	})
 
 	t.Run("minimal agent without advertised configOptions returning method-not-found still succeeds", func(t *testing.T) {

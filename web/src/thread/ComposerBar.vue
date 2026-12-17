@@ -164,6 +164,33 @@ const modelOption = computed(() =>
   meta.value?.configOptions?.find((o) => o.id === 'model' || o.category === 'model') || null,
 )
 
+const fastMode = computed(() => {
+  if (isGroupThread.value) return
+  const liveModel = modelOption.value?.currentValue
+  if (liveModel && studio.selectedModel && liveModel !== studio.selectedModel) return
+  const option = meta.value?.configOptions?.find(o => o.id === 'fast-mode')
+  if (!option) return
+  const thread = activeThread.value
+  return ((thread ? thread.fastMode : studio.draftFastMode) || option.currentValue) === 'on'
+})
+
+async function toggleFastMode() {
+  const next = fastMode.value ? 'off' : 'on'
+  const thread = activeThread.value
+  if (!thread) {
+    studio.draftFastMode = next
+    return
+  }
+  try {
+    const { seq } = await dispatchCommand<{ seq: number }>('thread.update', {
+      threadId: thread.id, fastMode: next,
+    })
+    await studio.syncThrough(seq)
+  } catch (error) {
+    studio.setError(error instanceof Error ? error.message : tr('切换高速模式失败'))
+  }
+}
+
 const effortOption = computed(() => {
   const liveModel = modelOption.value?.currentValue
   if (liveModel && studio.selectedModel && liveModel !== studio.selectedModel) return null
@@ -1007,6 +1034,7 @@ async function selectAgent(agentId: string) {
     studio.draftAgentId = agentId
     studio.draftModel = ''
     studio.draftMode = config.mode
+    studio.draftFastMode = undefined
     studio.draftThinkingEffort = ''
     studio.rememberAgentConfig(agentId, { mode: config.mode })
     return
@@ -1214,6 +1242,8 @@ function refreshModelOptions() {
           :model-option="modelOption"
           :current-model-value="currentModelValue"
           :default-model-value="defaultModelValue"
+          :fast-mode="fastMode"
+          @toggle-fast-mode="toggleFastMode"
           :effort-choices="effortChoices"
           :current-effort-value="currentEffortValue"
           :default-effort-value="defaultEffortValue"

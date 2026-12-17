@@ -168,6 +168,9 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		if v, ok := patch["mode"].(string); ok {
 			t.Mode = v
 		}
+		if v, ok := patch["fastMode"].(string); ok {
+			t.FastMode = v
+		}
 		if v, ok := patch["thinkingEffort"].(string); ok {
 			t.ThinkingEffort = v
 		}

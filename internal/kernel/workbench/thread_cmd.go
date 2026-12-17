@@ -25,6 +25,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 		AgentID        string   `json:"agentId"`
 		Model          string   `json:"model"`
 		Mode           string   `json:"mode"`
+		FastMode       string   `json:"fastMode"`
 		ThinkingEffort string   `json:"thinkingEffort"`
 		AutoApprove    bool     `json:"autoApprove"`
 		GroupMode      string   `json:"groupMode"`
@@ -106,6 +107,9 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 		return nil, fmt.Errorf("%w: %s", policy.ErrModelDenied, p.Model)
 	}
 
+	if p.FastMode != "" && p.FastMode != "on" && p.FastMode != "off" {
+		return nil, fmt.Errorf("invalid fastMode")
+	}
 	effort := strings.TrimSpace(p.ThinkingEffort)
 	if effort == "" {
 		if defEffort != "" {
@@ -118,6 +122,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	tv := projection.ThreadView{
 		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
 		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, AutoApprove: p.AutoApprove, ThinkingEffort: effort,
+		FastMode:  p.FastMode,
 		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
 		ACPSessions: map[string]string{},
 		Queue:       []projection.QueueItem{},
@@ -139,6 +144,7 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 		AgentID        *string   `json:"agentId"`
 		Mode           *string   `json:"mode"`
 		Model          *string   `json:"model"`
+		FastMode       *string   `json:"fastMode"`
 		ThinkingEffort *string   `json:"thinkingEffort"`
 		AutoApprove    *bool     `json:"autoApprove"`
 		Pinned         *bool     `json:"pinned"`
@@ -205,6 +211,14 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 			return nil, fmt.Errorf("%w: %s", policy.ErrModelDenied, *p.Model)
 		}
 		patch["model"] = *p.Model
+	}
+	if agentSwitched {
+		patch["fastMode"] = ""
+	} else if p.FastMode != nil {
+		if *p.FastMode != "" && *p.FastMode != "on" && *p.FastMode != "off" {
+			return nil, fmt.Errorf("invalid fastMode")
+		}
+		patch["fastMode"] = *p.FastMode
 	}
 	if p.ThinkingEffort != nil {
 		patch["thinkingEffort"] = *p.ThinkingEffort
@@ -639,6 +653,7 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 		Mode:             src.Mode,
 		Model:            src.Model,
 		ThinkingEffort:   src.ThinkingEffort,
+		FastMode:         src.FastMode,
 		AutoApprove:      src.AutoApprove,
 		GroupMode:        src.GroupMode,
 		GroupHostID:      src.GroupHostID,

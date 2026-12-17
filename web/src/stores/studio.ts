@@ -49,6 +49,7 @@ export const useStudioStore = defineStore('studio', () => {
   const draftAgentId = ref('')
   const draftModel = ref('')
   const draftMode = ref('')
+  const draftFastMode = ref<'on' | 'off'>()
   const draftThinkingEffort = ref('')
   const draftAutoApprove = ref(false)
 
@@ -219,6 +220,7 @@ export const useStudioStore = defineStore('studio', () => {
     draftAgentId,
     draftModel,
     draftMode,
+    draftFastMode,
     draftThinkingEffort,
     activeWorkspaceId: wsMod.activeWorkspaceId,
     railFilterWorkspaceId: wsMod.railFilterWorkspaceId,
@@ -405,6 +407,7 @@ export const useStudioStore = defineStore('studio', () => {
       const agPref = prefs.agentPrefs?.[firstAgent]
       draftModel.value = ''
       draftMode.value = agPref?.mode || ''
+      draftFastMode.value = undefined
       draftThinkingEffort.value = ''
       draftAutoApprove.value = agPref?.autoApprove ?? prefs.lastAutoApprove ?? false
       void loadAgentMeta(firstAgent)
@@ -551,6 +554,7 @@ export const useStudioStore = defineStore('studio', () => {
     draftAgentId.value = ''
     draftModel.value = ''
     draftMode.value = ''
+    draftFastMode.value = undefined
     draftThinkingEffort.value = ''
     draftAutoApprove.value = false
     Object.assign(projected, createEmptyState())
@@ -631,6 +635,7 @@ export const useStudioStore = defineStore('studio', () => {
     draftAgentId,
     draftModel,
     draftMode,
+    draftFastMode,
     draftThinkingEffort,
     draftAutoApprove,
     threadAutoArchiveDays,

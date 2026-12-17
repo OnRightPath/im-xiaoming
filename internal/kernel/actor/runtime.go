@@ -77,6 +77,7 @@ type RunRequest struct {
 	AutoApprove        bool
 	Mode               string
 	Model              string
+	FastMode           string
 	ThinkingEffort     string
 	OnEvent            func(StreamEvent)
 }
@@ -912,6 +913,10 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		modelName = th.Model
 	}
 	effort := defEffort
+	var fastMode string
+	if useThreadOverrides {
+		fastMode = th.FastMode
+	}
 	if useThreadOverrides && th.ThinkingEffort != "" {
 		effort = th.ThinkingEffort
 	}
@@ -958,6 +963,7 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		Mode:               th.Mode,
 		Model:              modelName,
 		ThinkingEffort:     effort,
+		FastMode:           fastMode,
 		OnEvent:            stream.onEvent,
 	})
 	if writeErr := stream.close(); writeErr != nil {

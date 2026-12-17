@@ -112,6 +112,7 @@ export function upsertThreadLocally(
     kind: raw.kind ?? existing?.kind ?? 'direct',
     agentId: raw.agentId ?? existing?.agentId ?? '',
     model: raw.model ?? existing?.model ?? '',
+    fastMode: raw.fastMode ?? existing?.fastMode,
     thinkingEffort: raw.thinkingEffort ?? existing?.thinkingEffort ?? 'medium',
     autoApprove: raw.autoApprove ?? existing?.autoApprove ?? false,
     pinned: raw.pinned ?? existing?.pinned ?? false,
@@ -360,6 +361,7 @@ export function reduceEvent(
         }
         if (typeof p.model === 'string') th.model = p.model
         if (typeof p.mode === 'string') th.mode = p.mode
+        if (typeof p.fastMode === "string") th.fastMode = p.fastMode
         if (typeof p.thinkingEffort === 'string') th.thinkingEffort = p.thinkingEffort
         if (typeof p.autoApprove === 'boolean') th.autoApprove = p.autoApprove
         if (typeof p.pinned === 'boolean') th.pinned = p.pinned

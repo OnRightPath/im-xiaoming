@@ -16,6 +16,7 @@ export interface ThreadModuleDeps {
   draftAgentId: Ref<string>
   draftModel: Ref<string>
   draftMode: Ref<string>
+  draftFastMode: Ref<'on' | 'off' | undefined>
   draftThinkingEffort: Ref<string>
   activeWorkspaceId: Ref<string>
   railFilterWorkspaceId: Ref<string>
@@ -384,6 +385,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         agentId: preferredAgent,
         model: chosenModel,
         mode: chosenMode,
+        fastMode: fromDraft && opts.kind !== 'group' ? deps.draftFastMode.value : undefined,
         thinkingEffort: chosenEffort,
         autoApprove: chosenAutoApprove,
         groupMode: opts.groupMode || 'host',
@@ -404,6 +406,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
           spokeClosedWhileCreating
         if (fromDraft && !selectionChanged) {
           deps.draftModel.value = ''
+          deps.draftFastMode.value = undefined
           deps.draftThinkingEffort.value = ''
         }
         const created = upsertThreadLocally(projected, res.thread)
