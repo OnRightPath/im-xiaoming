@@ -656,6 +656,20 @@ export function useThreadScroll(options: UseThreadScrollOptions) {
     touchLastY = null
   }
 
+  const positions = new Map<string, number>()
+  let restoreId = ''
+  function restorePosition() {
+    const el = scrollEl.value
+    if (!el || !restoreId || restoreId !== threadId.value || !turns.value.length) return
+    const position = positions.get(restoreId)
+    if (position === undefined) return
+    if (el.scrollHeight <= el.clientHeight && position > 0) return
+    restoreId = ''
+    autoFollow.value = false
+    el.scrollTop = position
+    applyMetrics(readMetrics(el))
+  }
+
   function onScroll() {
     const el = scrollEl.value
     if (!el) return
@@ -671,6 +685,10 @@ export function useThreadScroll(options: UseThreadScrollOptions) {
     }
 
     const m = readMetrics(el)
+    if (!restoreId && threadId.value && programmaticJump === null) {
+      if (m.distFromBottom > REENGAGE_THRESHOLD) positions.set(threadId.value, m.clamped)
+      else positions.delete(threadId.value)
+    }
     applyMetrics(m)
     const { clamped, distFromBottom } = m
 
@@ -963,9 +981,11 @@ export function useThreadScroll(options: UseThreadScrollOptions) {
       controlHovered = false
       clearScrollIntent()
       upwardIntentUntil = 0
-      autoFollow.value = true
+      restoreId = positions.has(nextId) ? nextId : ''
+      autoFollow.value = !restoreId
       hasUnreadBelow.value = false
-      pinToBottomInstant()
+      if (restoreId) requestAnimationFrame(restorePosition)
+      else pinToBottomInstant()
     },
     { flush: 'post' },
   )
@@ -975,6 +995,7 @@ export function useThreadScroll(options: UseThreadScrollOptions) {
     () => buildTurnSignature(turns.value),
     () => {
       const currentThreadId = threadId.value
+      if (restoreId) requestAnimationFrame(restorePosition)
       const lastTurn = turns.value[turns.value.length - 1]
       const lastId = lastTurn?.id || ''
 

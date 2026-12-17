@@ -366,6 +366,11 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			}
 		}
 
+	case journal.EventTurnBackground:
+		if turn := s.turnByID[ev.TurnID]; turn != nil && turn.Status == "streaming" {
+			turn.Background = true
+		}
+
 	case journal.EventTurnContextUpdated:
 		if turn := s.turnByID[ev.TurnID]; turn != nil && turn.Status == "streaming" {
 			var usage struct {
@@ -473,6 +478,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		}
 		if turn := s.turnByID[ev.TurnID]; turn != nil {
 			turn.Status = p.Status
+			turn.Background = false
 			if ev.Kind == journal.EventTurnInterrupted && p.RecoveryForTurnID != "" {
 				turn.RecoveryForTurnID = p.RecoveryForTurnID
 			}
@@ -547,6 +553,13 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			}
 		}
 
+	case journal.EventTurnQueueRevised:
+		var revised struct {
+			Items []QueueItem `json:"items"`
+		}
+		if th := s.Threads[ev.ThreadID]; th != nil && json.Unmarshal(ev.Payload, &revised) == nil && len(revised.Items) > 0 {
+			th.Queue = revised.Items
+		}
 	case journal.EventTurnQueuePrioritized:
 		if th := s.Threads[ev.ThreadID]; th != nil && len(th.Queue) > 1 {
 			var p struct {

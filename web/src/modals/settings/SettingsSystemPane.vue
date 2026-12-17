@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref, watch } from 'vue'
-import { Archive, Cpu, Lock, RefreshCw, Shield, SlidersHorizontal, Users } from 'lucide-vue-next'
+import { Archive, Search, Cpu, Lock, RefreshCw, Shield, SlidersHorizontal, Users } from 'lucide-vue-next'
 import type { Agent, User } from '@/kernel/types'
 import GlassSwitch from './GlassSwitch.vue'
 import SettingsUsersPane from './SettingsUsersPane.vue'
@@ -18,6 +18,10 @@ export interface PrivacyContainerStatus {
 }
 
 export interface SystemSnapshot {
+  backgroundIndex?: boolean
+  semanticEnabled?: boolean
+  embeddingConfigured?: boolean
+  embeddingModel?: string
   privacyEnabled: boolean
   privacyFailClosed: boolean
   privacyFUSENER: boolean
@@ -259,6 +263,40 @@ defineExpose({
             >
               {{ savingKey === 'acpIdleMinutes' ? tr("保存中") : tr("保存") }}
             </button>
+          </div>
+        </div>
+
+        <div class="set-row">
+          <div class="set-row-left">
+            <span class="set-icon-plinth"><Search :size="15" /></span>
+            <div class="set-row-body">
+              <span class="set-row-title">{{ tr('百炼语义搜索') }} · {{ system?.embeddingModel }}</span>
+              <span class="set-row-sub">{{ system?.embeddingConfigured
+                ? tr('服务端已配置。允许用户主动将搜索词和历史消息片段发送到阿里云，按量计费。')
+                : tr('请在服务端设置 ALIYUN_EMBEDDING_BASE_URL 和 ALIYUN_EMBEDDING_API_KEY 后重启。') }}</span>
+            </div>
+          </div>
+          <div class="set-row-ops">
+            <GlassSwitch :model-value="Boolean(system?.semanticEnabled)"
+              :disabled="Boolean(savingKey) || (!system?.embeddingConfigured && !system?.semanticEnabled)"
+              :label="tr('百炼语义搜索')"
+              @update:model-value="emit('updateSystem', { semanticEnabled: $event }, 'semanticEnabled')" />
+          </div>
+        </div>
+
+        <div class="set-row">
+          <div class="set-row-left">
+            <span class="set-icon-plinth"><Search :size="15" /></span>
+            <div class="set-row-body">
+              <span class="set-row-title">{{ tr('后台自动建立索引') }}</span>
+              <span class="set-row-sub">{{ tr('仅当前账号。开启后自动分批发送历史及新增消息至百炼，按量计费。关闭语义搜索将暂停。') }}</span>
+            </div>
+          </div>
+          <div class="set-row-ops">
+            <GlassSwitch :model-value="Boolean(system?.backgroundIndex)"
+              :disabled="Boolean(savingKey) || (!system?.backgroundIndex && !(system?.embeddingConfigured && system?.semanticEnabled))"
+              :label="tr('后台自动建立索引')"
+              @update:model-value="emit('updateSystem', { backgroundIndex: $event }, 'backgroundIndex')" />
           </div>
         </div>
 

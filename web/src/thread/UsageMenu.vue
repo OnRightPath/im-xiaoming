@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, CircleGauge, Paperclip, PieChart, SlidersHorizontal, X } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Paperclip, PieChart, SlidersHorizontal, X } from 'lucide-vue-next'
 import { useStudioStore } from '@/stores/studio'
 import type { Agent } from '@/kernel/types'
 import { t as tr } from '@/i18n'
 import AccountQuotaDetail from '@/components/AccountQuotaDetail.vue'
 import { fetchAccountQuota, resolveQuotaProvider } from '@/components/useAccountQuota'
 
-const props = defineProps<{ agent: Agent | null; model?: string; mobile?: boolean }>()
+const props = defineProps<{ agent: Agent | null; model?: string; mobile?: boolean; quota?: boolean }>()
 defineEmits<{ close: []; upload: [] }>()
 const studio = useStudioStore()
-const panel = ref<'context' | 'quota' | 'settings' | null>(null)
+const panel = ref<'context' | 'quota' | 'settings' | null>(props.quota ? 'quota' : null)
 const title = computed(() => {
   if (panel.value === 'context') return tr('会话上下文')
   if (panel.value === 'quota') return tr('账号额度')
@@ -68,9 +68,6 @@ watch(panel, () => nextTick(focusMenu))
       <button type="button" class="popover-item" @click="panel = 'context'">
         <PieChart :size="15" />{{ tr('会话上下文') }}<ChevronRight :size="14" />
       </button>
-      <button type="button" class="popover-item" @click="panel = 'quota'">
-        <CircleGauge :size="15" />{{ tr('账号额度') }}<ChevronRight :size="14" />
-      </button>
       <button v-if="!mobile" type="button" class="popover-item" @click="$emit('upload')">
         <Paperclip :size="15" />{{ tr('上传文件') }}<span class="item-grow" />
       </button>
@@ -81,7 +78,7 @@ watch(panel, () => nextTick(focusMenu))
     </template>
     <template v-else>
       <header>
-        <button type="button" :aria-label="tr('返回')" @click="panel = null"><ChevronLeft :size="16" /></button>
+        <button v-if="!quota" type="button" :aria-label="tr('返回')" @click="panel = null"><ChevronLeft :size="16" /></button>
         {{ title }}
         <button type="button" :aria-label="tr('关闭')" @click="$emit('close')"><X :size="15" /></button>
       </header>

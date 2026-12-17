@@ -117,7 +117,7 @@ onUnmounted(() => {
 
 <template>
   <button
-    v-if="supported && visible !== false && displayedGroups.some(g => g.fiveHour || g.week)"
+    v-if="supported && visible !== false"
     type="button"
     class="account-quota-trigger"
     :class="{ loading, active }"
@@ -126,6 +126,7 @@ onUnmounted(() => {
     aria-haspopup="dialog"
     @click="emit('toggle')"
   >
+    <span v-if="!displayedGroups.some(g => g.fiveHour || g.week)">{{ tr('账号额度') }}</span>
     <AccountQuotaBar
       v-for="group in displayedGroups"
       :key="group.name || normalizedProvider"

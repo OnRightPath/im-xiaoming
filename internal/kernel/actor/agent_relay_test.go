@@ -204,12 +204,16 @@ func TestRelayDispatchBoundaries(t *testing.T) {
 	const legacyEnd = "<im-xiaoming-mention targets=\"b\">review</im-xiaoming-mention><im-xiaoming-group-end/>"
 	for _, test := range []struct {
 		name, first, want                        string
-		prompt, stop, askBy                      string
+		prompt, stop, askBy, wantStatus          string
 		disablePending, disableDuringA, priorAsk bool
 		limit                                    int
 	}{
-		{name: "token_limit", first: "@b review", stop: "max_tokens", want: "a"},
-		{name: "cancelled", first: "@b review", stop: "cancelled", want: "a"},
+		{name: "paused", first: "@b review", stop: "paused", wantStatus: "paused", want: "a"},
+		{name: "refusal", first: "@b review", stop: "refusal", wantStatus: "blocked", want: "a"},
+		{name: "token_limit", first: "@b review", stop: "max_tokens", wantStatus: "limited", want: "a"},
+		{name: "cancelled", first: "@b review", stop: "cancelled", wantStatus: "cancelled", want: "a"},
+		{name: "command", prompt: "/review @b", first: "@c result", want: "a"},
+		{name: "group_command", prompt: "/review @b", first: "@c result", want: "a"},
 		{name: "ask_before_explicit_peer", prompt: "@a @b start", first: "@c review", askBy: "a", want: "a"},
 		{name: "disabled_while_pending", first: "@b @c review", disablePending: true, want: "ab"},
 		{name: "pending_disabled_does_not_displace_next_peer", first: "@b @c @d review", disablePending: true, limit: 2, want: "abd"},
@@ -246,6 +250,9 @@ func TestRelayDispatchBoundaries(t *testing.T) {
 			th := projection.ThreadView{ID: "thread", WorkspaceID: "ws", Title: "Review", AgentID: "a", Kind: "direct"}
 			if test.first == legacy || test.first == legacyEnd {
 				th.Kind, th.GroupMode, th.GroupHostID, th.GroupMembers = "group", "host", "a", ids
+			}
+			if test.name == "group_command" {
+				th.Kind, th.GroupMode, th.GroupHostID, th.GroupMembers = "group", "free", "a", ids
 			}
 			_, err = j.Append(tc, journal.EventWorkspaceRegistered, "ws", "", "", "sys", map[string]string{"id": "ws", "name": "W", "path": dir})
 			require.NoError(t, err)
@@ -296,17 +303,16 @@ func TestRelayDispatchBoundaries(t *testing.T) {
 			rt.runThreadPrompt(context.Background(), tc, th.ID, "user", test.prompt)
 			require.Equal(t, test.want, calls)
 
-			// [K-21]: ACP StopReason "cancelled" must persist terminal status "cancelled"
-			// while still recording usage transactionally (both live and on replay).
-			if test.name == "cancelled" {
+			// Non-successful stops still record usage transactionally on live and replay.
+			if test.wantStatus != "" {
 				st, err := proj.StateFor(tc.UserID)
 				require.NoError(t, err)
 				thView, ok := st.GetThread(th.ID)
 				require.True(t, ok)
-				require.Equal(t, "cancelled", thView.LastCompletedStatus)
+				require.Equal(t, test.wantStatus, thView.LastCompletedStatus)
 				turns, _ := st.ThreadTimeline(th.ID)
 				require.Len(t, turns, 2)
-				require.Equal(t, "cancelled", turns[1].Status)
+				require.Equal(t, test.wantStatus, turns[1].Status)
 				require.EqualValues(t, 120, turns[1].InputTokens)
 				require.EqualValues(t, 45, turns[1].OutputTokens)
 				require.EqualValues(t, 1, st.UsageSummary().TurnsTotal)
@@ -318,10 +324,10 @@ func TestRelayDispatchBoundaries(t *testing.T) {
 				require.NoError(t, err)
 				thReplay, ok := stReplay.GetThread(th.ID)
 				require.True(t, ok)
-				require.Equal(t, "cancelled", thReplay.LastCompletedStatus)
+				require.Equal(t, test.wantStatus, thReplay.LastCompletedStatus)
 				replayTurns, _ := stReplay.ThreadTimeline(th.ID)
 				require.Len(t, replayTurns, 2)
-				require.Equal(t, "cancelled", replayTurns[1].Status)
+				require.Equal(t, test.wantStatus, replayTurns[1].Status)
 				require.EqualValues(t, 1, stReplay.UsageSummary().TurnsTotal)
 			}
 		})
@@ -368,9 +374,9 @@ func TestGroupRouting_PrivateNotesNeverLeakToNonTargetAgents(t *testing.T) {
 	require.NoError(t, err)
 
 	const (
-		publicSentinel   = "PUBLIC_DIRECTIVE_FOR_BC"
-		privateForC      = "SECRET_PRIVATE_NOTE_FOR_C_ONLY"
-		unclosedPrivate  = "UNCLOSED_TRUNCATED_SECRET_TAIL"
+		publicSentinel  = "PUBLIC_DIRECTIVE_FOR_BC"
+		privateForC     = "SECRET_PRIVATE_NOTE_FOR_C_ONLY"
+		unclosedPrivate = "UNCLOSED_TRUNCATED_SECRET_TAIL"
 	)
 
 	var seen []RunRequest

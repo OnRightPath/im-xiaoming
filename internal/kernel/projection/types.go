@@ -245,11 +245,12 @@ type TurnView struct {
 	ThinkingOmitted   bool             `json:"thinkingOmitted,omitempty"`
 	Blocks            []TurnBlock      `json:"blocks,omitempty"`
 	Tools             []ToolView       `json:"tools,omitempty"`
+	Background        bool             `json:"background,omitempty"`
 	Plan              []PlanStep       `json:"plan,omitempty"`
 	Permissions       []PermissionView `json:"permissions,omitempty"`
 	AskCards          any              `json:"askCards,omitempty"`
 	Snapshot          *SnapshotView    `json:"snapshot,omitempty"`
-	Status            string           `json:"status"` // streaming | done | cancelled | error
+	Status            string           `json:"status"` // streaming | done | paused | blocked | limited | cancelled | interrupted | error
 	Model             string           `json:"model,omitempty"`
 	InputTokens       int64            `json:"inputTokens,omitempty"`
 	CachedReadTokens  int64            `json:"cachedReadTokens,omitempty"`

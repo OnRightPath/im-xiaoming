@@ -3,6 +3,7 @@ package actor
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,6 +13,12 @@ import (
 )
 
 const workspaceGitStatusTimeout = 250 * time.Millisecond
+
+var slashCommandPattern = regexp.MustCompile(`^/[\pL\pN_-][\pL\pN_:-]*(?:\s|$)`)
+
+func IsSlashCommand(prompt string) bool {
+	return slashCommandPattern.MatchString(prompt)
+}
 
 type turnPrompts struct {
 	sessionID        string
@@ -52,6 +59,10 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		if lastActor := lastAssistantActorIDFromTurns(tl.beforeUser, len(tl.beforeUser), turnID); lastActor != "" && lastActor != ag.ID {
 			acpSID = ""
 		}
+	}
+
+	if IsSlashCommand(prompt) {
+		return turnPrompts{sessionID: acpSID, current: prompt, fresh: prompt}
 	}
 
 	allowOutsideRoot := ""

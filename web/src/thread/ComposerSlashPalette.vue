@@ -6,6 +6,7 @@ import type { SlashCommand } from '@/kernel/types'
 
 const props = defineProps<{
   commands: SlashCommand[]
+  agentName?: string
   query: string
   activeIdx: number
 }>()
@@ -34,7 +35,7 @@ watch(
   (idx) => {
     void nextTick(() => {
       const el = listEl.value?.querySelector(`[data-slash-idx="${idx}"]`) as HTMLElement | null
-      el?.scrollIntoView({ block: 'nearest' })
+      el?.scrollIntoView?.({ block: 'nearest' })
     })
   },
 )
@@ -43,21 +44,23 @@ watch(
 <template>
   <div class="slash-crystal" role="listbox" :aria-label="tr('快捷命令')">
     <div class="slash-head">
-      <span class="slash-head-title">{{ tr("命令") }}</span>
+      <span class="slash-head-title">{{ agentName }} {{ tr("命令") }}</span>
       <span class="slash-head-count">{{ commands.length }}</span>
     </div>
     <div ref="listEl" class="slash-list">
       <button
-        v-for="(item, idx) in commands.slice(0, 12)"
+        v-for="(item, idx) in commands"
         :key="item.name"
         type="button"
         role="option"
         :aria-selected="idx === activeIdx"
         :data-slash-idx="idx"
+        :title="[item.description, item.inputHint].filter(Boolean).join(' · ')"
         class="slash-row"
         :class="{ active: idx === activeIdx }"
         @mouseenter="emit('update:activeIdx', idx)"
-        @mousedown.prevent="emit('pick', item.name)"
+        @mousedown.prevent
+        @click.stop="emit('pick', item.name)"
       >
         <span class="slash-cmd">
           <span class="slash-prefix">/</span><template v-for="(part, pIdx) in splitSlashHighlight(item.name)" :key="pIdx">
@@ -66,6 +69,7 @@ watch(
           </template>
         </span>
         <span class="slash-desc">
+          <span v-if="item.inputHint" class="slash-hint">{{ item.inputHint }}</span>
           <template v-for="(part, pIdx) in splitSlashHighlight(item.description || '')" :key="pIdx">
             <span v-if="part.hit" class="slash-hit">{{ part.text }}</span>
             <span v-else>{{ part.text }}</span>
@@ -117,7 +121,7 @@ watch(
   opacity: 0.8;
 }
 .slash-list {
-  max-height: 264px;
+  max-height: min(264px, 36vh);
   overflow-y: auto;
   padding: 3px 9px 12px;
   display: flex;
@@ -127,6 +131,7 @@ watch(
   mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), transparent 100%);
 }
 .slash-row {
+  flex-shrink: 0;
   width: 100%;
   min-height: var(--ui-menu-item-h);
   display: flex;
@@ -166,6 +171,10 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.slash-hint {
+  color: var(--accent-color);
+  margin-right: 8px;
 }
 .slash-hit {
   color: var(--accent-color);

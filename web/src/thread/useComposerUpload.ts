@@ -13,6 +13,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function useComposerUpload(opts: {
+  managed?: boolean
   getWorkspaceId: () => string | undefined
   onError: (msg: string) => void
   beforeOpenPicker?: () => void
@@ -33,7 +34,7 @@ export function useComposerUpload(opts: {
     if (uploadInputEl.value) uploadInputEl.value.value = ''
   }
 
-  watch(opts.getWorkspaceId, resetUpload, { flush: 'sync' })
+  if (!opts.managed) watch(opts.getWorkspaceId, resetUpload, { flush: 'sync' })
   onScopeDispose(resetUpload)
 
   function triggerUploadPicker() {
@@ -130,6 +131,7 @@ export function useComposerUpload(opts: {
   }
 
   return {
+    resetUpload,
     uploading,
     uploadProgress,
     uploadingMeta,

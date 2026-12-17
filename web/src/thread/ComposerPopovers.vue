@@ -8,7 +8,7 @@ import SolarEffortSlider, { type EffortChoice } from '@/components/SolarEffortSl
 import type { Agent, ConfigOption, OptionChoice } from '@/kernel/types'
 import { effortColorFor } from './composerEffort'
 
-export type ComposerOpenMenu = null | 'agent' | 'model' | 'usage' | 'mobile-tools'
+export type ComposerOpenMenu = null | 'agent' | 'model' | 'usage' | 'quota' | 'mobile-tools'
 
 const props = defineProps<{
   openMenu: ComposerOpenMenu
@@ -61,6 +61,9 @@ const showMobileMentionTile = computed(
   () => props.agents.length > 1 && (!props.isGroupThread || groupMemberAgents.value.length === 0),
 )
 
+const modelQuery = ref('')
+const visibleModels = computed(() => (props.modelOption?.options || []).filter(m =>
+  (m.name + ' ' + m.value).toLowerCase().includes(modelQuery.value.trim().toLowerCase())))
 const effortPreviewChoice = ref<EffortChoice | null>(null)
 
 const effortActiveIndex = computed(() => {
@@ -135,9 +138,12 @@ const isEffortVisualDefault = computed(
         <RefreshCw :size="11" :class="{ spin: probingAgent, 'spin-once': refreshPulse && !probingAgent }" />
       </button>
     </div>
+    <input v-if="(modelOption?.options?.length || 0) > 5" v-model="modelQuery" type="search" class="model-filter"
+      :placeholder="tr('搜索模型')" @keydown.enter.prevent="visibleModels.length === 1 && emit('selectModel', visibleModels[0].value)" />
     <div v-if="modelOption?.options?.length" class="menu-scroll">
+      <span v-if="!visibleModels.length" class="popover-label">{{ tr('无匹配模型') }}</span>
       <div
-        v-for="m in modelOption.options"
+        v-for="m in visibleModels"
         :key="m.value"
         class="model-option-row"
         :class="{
@@ -206,6 +212,10 @@ const isEffortVisualDefault = computed(
         </div>
       </div>
 
+      <div class="effort-quick">
+        <button v-for="choice in effortChoices" :key="choice.value" type="button" :aria-pressed="choice.value === currentEffortValue"
+          @click="emit('selectEffort', choice.value, { autoClose: true })">{{ choice.label }}</button>
+      </div>
       <SolarEffortSlider
         :choices="effortChoices"
         :compact="isMobile"
@@ -218,7 +228,8 @@ const isEffortVisualDefault = computed(
   </div>
 
   <UsageMenu
-    v-if="openMenu === 'usage' || (isMobile && openMenu === 'mobile-tools')"
+    v-if="openMenu === 'quota' || openMenu === 'usage' || (isMobile && openMenu === 'mobile-tools')"
+    :key="openMenu" :quota="openMenu === 'quota'"
     :class="{ 'composer-frosted-pop mobile-tools-menu': isMobile && openMenu === 'mobile-tools' }"
     :agent="currentAgent"
     :model="currentModelValue"
@@ -686,4 +697,8 @@ const isEffortVisualDefault = computed(
     max-height: 28dvh;
   }
 }
+.model-filter {width:100%;padding:8px;border-radius:10px;color:var(--ink-primary);background:var(--bg-hover);}
+.effort-quick {display:flex;flex-wrap:wrap;gap:3px;}
+.effort-quick button {flex:1;padding:6px;font-size:var(--ui-font-control);border-radius:10px;color:var(--ink-secondary);}
+.effort-quick button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent-color);}
 </style>

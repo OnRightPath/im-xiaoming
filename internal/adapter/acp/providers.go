@@ -386,12 +386,25 @@ var providerDescriptors = []ProviderDescriptor{
 		SharedHomeFiles: []string{
 			filepath.Join(".minimax", "config.yaml"),
 			filepath.Join(".minimax", ".config-state.json"),
+			filepath.Join(".minimax", "preferences", "mcode-region.json"),
 			filepath.Join(".minimax", "credentials.json"),
 			filepath.Join(".minimax", "auth.json"),
 			filepath.Join(".minimax", "config.json"),
 		},
 		QuickAuthState: "configured",
+		CLILoginMethods: func(ag *store.AgentRecord) []acpLoginMethod {
+			if filepath.Base(ag.Command) != "mcode" {
+				return nil
+			}
+			return []acpLoginMethod{{
+				AuthMethod: AuthMethod{ID: "cli:minimax", Name: "MiniMax Code 网页登录"},
+				kind:       "terminal", bin: ag.Command, args: []string{"login", "--no-browser"},
+			}}
+		},
 		QuickAuthHomeFiles: []string{
+			filepath.Join(".minimax", "auth", "prod", "cn", "mcode-public", "auth.json"),
+			filepath.Join(".minimax", "auth", "prod", "en", "mcode-public", "auth.json"),
+			filepath.Join(".minimax", "auth", "prod", "io", "mcode-public", "auth.json"),
 			filepath.Join(".minimax", "credentials.json"),
 			filepath.Join(".minimax", "auth.json"),
 			filepath.Join(".minimax", "config.json"),

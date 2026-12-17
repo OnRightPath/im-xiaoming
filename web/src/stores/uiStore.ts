@@ -7,6 +7,7 @@ import { useAuthStore } from './auth'
 import { useStageStore } from './stageStore'
 
 export interface SelectionDraft {
+  turnId?: string
   quote: string
   fullText?: string
   surroundingContext?: string
@@ -33,7 +34,11 @@ export const useUiStore = defineStore('ui', () => {
   const auth = useAuthStore()
 
   const lastError = ref('')
+  const editRecovery = ref<{ threadId: string; content: string } | null>(null)
   const quoteInsert = ref('')
+  const quoteSource = ref('')
+  const pendingThreads = ref(new Set<string>())
+  const searchPosition = ref({ query: '', filter: 'all', index: 0, top: 0 })
 
   const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= MOBILE_BREAKPOINT : false)
   const railOpen = ref(typeof window !== 'undefined' ? window.innerWidth >= 900 : true)
@@ -146,8 +151,9 @@ export const useUiStore = defineStore('ui', () => {
     lastError.value = ''
   }
 
-  function insertQuote(text: string) {
-    quoteInsert.value = `> ${text.trim().slice(0, 400).replace(/\n/g, '\n> ')}\n\n`
+  function insertQuote(text: string, source = '') {
+    quoteSource.value = source
+    quoteInsert.value = `> ${text.trim().replace(/\n/g, '\n> ')}\n\n`
   }
 
   function openWorkspaceModal(tab: 'create' | 'mount' | 'manage' = 'create') {
@@ -215,7 +221,11 @@ export const useUiStore = defineStore('ui', () => {
   function resetUi() {
     unbindViewportListener()
     prefsHydrated = false
+    editRecovery.value = null
     quoteInsert.value = ''
+    quoteSource.value = ''
+    pendingThreads.value.clear()
+    searchPosition.value = { query: '', filter: 'all', index: 0, top: 0 }
     railOpen.value = typeof window === 'undefined' || window.innerWidth >= 900
     canvasExpanded.value = false
     workspaceModalTab.value = 'create'
@@ -236,7 +246,7 @@ export const useUiStore = defineStore('ui', () => {
 
   return {
     lastError,
-    quoteInsert,
+    editRecovery, quoteInsert, quoteSource, pendingThreads, searchPosition,
     isMobile,
     railOpen,
     canvasOpen,

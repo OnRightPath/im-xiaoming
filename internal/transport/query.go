@@ -675,7 +675,8 @@ func (s *Server) HandleQueryAgentMeta(w http.ResponseWriter, r *http.Request, tc
 	}
 	wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
 	model := strings.TrimSpace(r.URL.Query().Get("model"))
-	meta, err := s.actor.ProbeAgent(r.Context(), tc, agentID, wsID, model)
+	threadID := strings.TrimSpace(r.URL.Query().Get("threadId"))
+	meta, err := s.actor.ProbeAgent(r.Context(), tc, agentID, wsID, model, threadID)
 	if err != nil {
 		var requestErr *sdk.RequestError
 		if errors.As(err, &requestErr) && requestErr.Code == -32000 {
@@ -963,6 +964,6 @@ func (s *Server) HandleQueryAdminOverview(w http.ResponseWriter, r *http.Request
 		"pricingSync":     pricingSync,
 		"sandbox":         s.sandbox.Status(),
 		"privacy":         s.privacy.StatusForUser(r.Context(), tc.UserID),
-		"system":          s.workbench.SystemSnapshot(r.Context()),
+		"system":          s.workbench.UserSystemSnapshot(r.Context(), tc.UserID),
 	})
 }

@@ -134,6 +134,7 @@ export interface ConfigOption {
 export interface SlashCommand {
   name: string
   description?: string
+  inputHint?: string
 }
 
 export interface AgentMeta {
@@ -254,12 +255,13 @@ export interface TurnView {
   thinkingOmitted?: boolean
   blocks?: TurnBlock[]
   tools?: ToolView[]
+  background?: boolean
   plan?: PlanStep[]
   permissions?: PermissionView[]
   askCards?: AskCardItem[]
   snapshot?: SnapshotView
   recoveryForTurnId?: string
-  status: 'streaming' | 'done' | 'cancelled' | 'interrupted' | 'error' | string
+  status: 'streaming' | 'done' | 'paused' | 'blocked' | 'limited' | 'cancelled' | 'interrupted' | 'error' | string
   model?: string
   inputTokens?: number
   cachedReadTokens?: number

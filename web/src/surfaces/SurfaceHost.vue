@@ -448,9 +448,22 @@ async function uploadFiles(fileList: FileList | File[] | null) {
 async function removeFile(item: FileNode) {
   const wsId = studio.activeWorkspace?.id
   if (!wsId) return
-  if (!window.confirm(tr("确定要永久删除「{0}」吗？此操作不可撤销。", [item.name]))) return
+  if (!window.confirm(tr("删除「{0}」？删除后可短时撤销。", [item.name]))) return
   const version = workspaceVersion
-  await dispatchCommand('workspace.file.delete', { workspaceId: wsId, path: item.path })
+  const epoch = studio.sessionEpoch
+  const input = { workspaceId: wsId, path: item.path }
+  try {
+    const result = await dispatchCommand<{token: string; journalFailed: boolean}>('workspace.file.trash', input)
+    if (epoch !== studio.sessionEpoch) return
+    if (result.journalFailed) studio.setError(tr('文件变更记录失败'))
+    scratch.flash(tr('已删除 {0}', [item.name]), async () => {
+      await dispatchCommand('workspace.file.restore', { ...input, token: result.token })
+      if (workspaceVersion === version) await loadDir(currentDir.value)
+    })
+  } catch {
+    studio.setError(tr('无法安全移入回收区，删除已取消'))
+    return
+  }
   if (workspaceVersion !== version) return
   if (studio.activeFilePath === item.path || (item.isDir && studio.activeFilePath.startsWith(item.path + '/'))) {
     openFileAbortCtrl?.abort()

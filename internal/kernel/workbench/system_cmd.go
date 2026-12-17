@@ -8,11 +8,36 @@ import (
 	"strings"
 	"time"
 
+	"im-xiaoming/internal/adapter/embedding"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
+
+const semanticSetting = "search.semantic.enabled"
+
+func (s *Service) SemanticEnabled() bool {
+	if s.control == nil {
+		return false
+	}
+	v, _, err := s.control.GetSystemSetting(semanticSetting)
+	return err == nil && v == "true"
+}
+
+func backgroundKey(id int64) string { return fmt.Sprintf("search.background.%d", id) }
+func (s *Service) BackgroundEnabled(id int64) bool {
+	if s.control == nil {
+		return false
+	}
+	v, _, err := s.control.GetSystemSetting(backgroundKey(id))
+	return err == nil && v == "true"
+}
+func (s *Service) UserSystemSnapshot(ctx context.Context, id int64) map[string]any {
+	m := s.SystemSnapshot(ctx)
+	m["backgroundIndex"] = s.BackgroundEnabled(id)
+	return m
+}
 
 // SystemSnapshot returns the live admin system configuration, container status, and runtime resource metrics.
 func (s *Service) SystemSnapshot(ctx context.Context) map[string]any {
@@ -67,6 +92,9 @@ func (s *Service) SystemSnapshot(ctx context.Context) map[string]any {
 	}
 
 	return map[string]any{
+		"semanticEnabled":        s.SemanticEnabled(),
+		"embeddingConfigured":    embedding.Cloud.Ready(),
+		"embeddingModel":         embedding.Model,
 		"privacyEnabled":         privacyEnabled,
 		"privacyFailClosed":      privacyFailClosed,
 		"privacyFUSENER":         privacyFUSENER,
@@ -87,6 +115,8 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 		return nil, err
 	}
 	var p struct {
+		BackgroundIndex       *bool   `json:"backgroundIndex"`
+		SemanticEnabled       *bool   `json:"semanticEnabled"`
 		PrivacyEnabled        *bool   `json:"privacyEnabled"`
 		PrivacyFailClosed     *bool   `json:"privacyFailClosed"`
 		PrivacyFUSENER        *bool   `json:"privacyFUSENER"`
@@ -100,6 +130,15 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 
 	// Validate the ENTIRE request before mutating SQLite or live runtime state.
 	settings := make(map[string]string)
+	if p.BackgroundIndex != nil {
+		settings[backgroundKey(tc.UserID)] = strconv.FormatBool(*p.BackgroundIndex)
+	}
+	if p.SemanticEnabled != nil {
+		if *p.SemanticEnabled && !embedding.Cloud.Ready() {
+			return nil, fmt.Errorf("请先配置服务端百炼环境变量")
+		}
+		settings[semanticSetting] = strconv.FormatBool(*p.SemanticEnabled)
+	}
 	var acpIdleSecs int
 	var authPolicy string
 
@@ -192,7 +231,7 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 	res := map[string]any{
 		"ok":                 true,
 		"evictedConnections": evicted,
-		"system":             s.SystemSnapshot(ctx),
+		"system":             s.UserSystemSnapshot(ctx, tc.UserID),
 	}
 	if s.privacy != nil {
 		res["privacy"] = s.privacy.StatusForUser(ctx, tc.UserID)
@@ -219,7 +258,7 @@ func (s *Service) adminSystemReclaim(ctx context.Context, tc *tenant.Context) (m
 		"ok":                 true,
 		"evictedConnections": evictedConns,
 		"evictedJournals":    evictedJournals,
-		"system":             s.SystemSnapshot(ctx),
+		"system":             s.UserSystemSnapshot(ctx, tc.UserID),
 	}, nil
 }
 

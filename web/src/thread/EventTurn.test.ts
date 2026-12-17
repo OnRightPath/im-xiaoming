@@ -12,6 +12,28 @@ describe('EventTurn process rail & deliverable separation', () => {
     setActivePinia(createPinia())
   })
 
+  it('prioritizes pending approval over background work and stops the pulse on pause', async () => {
+    const turn = reactive<TurnView>({
+      id: 'reply', threadId: 'th', role: 'assistant', actorId: 'a', createdAt: '',
+      content: '', status: 'streaming', background: true,
+    })
+    const wrapper = mount(EventTurn, { props: { turn }, global: { stubs: { PermissionCard: true } } })
+    expect(wrapper.get('.streaming-tag').text()).toBe('后台执行中')
+    expect(wrapper.find('.streaming-placeholder').exists()).toBe(false)
+    turn.permissions = [{ requestId: 'p', title: 'approve', options: [], status: 'pending' }]
+    await nextTick()
+    expect(wrapper.get('.streaming-tag').text()).toBe('等待审批')
+    turn.permissions[0].status = 'approved'
+    await nextTick()
+    expect(wrapper.get('.streaming-tag').text()).toBe('后台执行中')
+    turn.background = false
+    turn.status = 'limited'
+    await nextTick()
+    expect(wrapper.get('.streaming-tag').text()).toBe('已达限额')
+    expect(wrapper.find('.status-dot.running').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows a restart interruption and an explicit retry action', async () => {
     const studio = useStudioStore()
     const retry = vi.spyOn(studio, 'regenerateFromTurn').mockResolvedValue()
@@ -135,6 +157,7 @@ describe('EventTurn process rail & deliverable separation', () => {
       global: { stubs: { AgentIcon: true } },
     })
 
+    expect(wrapper.get('.streaming-tag').text()).toBe('等待回复')
     const optBtn = () => wrapper.findAll('.ask-opt')[0]
     await optBtn().trigger('click')
     await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1))

@@ -26,25 +26,26 @@ import (
 )
 
 type Server struct {
-	streams   sync.Map // *websocket.Conn -> user ID
-	cfg       config.Config
-	auth      *AuthService
-	agentAuth *acp.AgentAuth
-	control   *store.ControlStore
-	journal   *journal.Engine
-	proj      *projection.Engine
-	workspace *workspace.Manager
-	policy    *policy.Gate
-	sandbox   *sandbox.Engine
-	privacy   *privacy.Guard
-	actor     *actor.Runtime
-	workbench *workbench.Service
-	scheduler *scheduler.Service
-	pricing   *pricing.Syncer
-	quota     *quota.Reader
-	sysmon    *sysmon.Collector
-	preview   *preview.Converter
-	mux       *http.ServeMux
+	streams    sync.Map // *websocket.Conn -> user ID
+	searchBusy sync.Map
+	cfg        config.Config
+	auth       *AuthService
+	agentAuth  *acp.AgentAuth
+	control    *store.ControlStore
+	journal    *journal.Engine
+	proj       *projection.Engine
+	workspace  *workspace.Manager
+	policy     *policy.Gate
+	sandbox    *sandbox.Engine
+	privacy    *privacy.Guard
+	actor      *actor.Runtime
+	workbench  *workbench.Service
+	scheduler  *scheduler.Service
+	pricing    *pricing.Syncer
+	quota      *quota.Reader
+	sysmon     *sysmon.Collector
+	preview    *preview.Converter
+	mux        *http.ServeMux
 }
 
 func NewServer(
@@ -100,6 +101,7 @@ func (s *Server) registerRoutes() {
 
 	// Read-only Projections & Workspace Queries
 	s.mux.HandleFunc("/api/query/bootstrap", s.auth.RequireAuth(s.HandleQueryBootstrap))
+	s.mux.HandleFunc("/api/query/search", s.auth.RequireAuth(s.HandleSearch))
 	s.mux.HandleFunc("/api/query/thread", s.auth.RequireAuth(s.HandleQueryThread))
 	s.mux.HandleFunc("/api/query/thread/tool", s.auth.RequireAuth(s.HandleQueryThreadTool))
 	s.mux.HandleFunc("/api/query/thread/thinking", s.auth.RequireAuth(s.HandleQueryThreadThinking))

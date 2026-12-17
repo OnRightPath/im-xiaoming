@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +22,8 @@ import (
 
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/privacy"
+	"im-xiaoming/internal/kernel/privacyexec"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
@@ -155,6 +159,21 @@ func TestACPHelperProcess(t *testing.T) {
 				time.Sleep(30 * time.Second)
 				return
 			}
+			if mode == "slash" {
+				time.Sleep(20 * time.Millisecond)
+				send(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": res["sessionId"],
+						"update": map[string]any{
+							"sessionUpdate": "available_commands_update",
+							"availableCommands": []any{
+								map[string]any{"name": "/review", "description": "Review code", "input": map[string]string{"hint": "path"}},
+							},
+						},
+					},
+				})
+			}
 		case "session/set_mode":
 			if mode == "minimal-no-config" {
 				send(map[string]any{
@@ -263,6 +282,40 @@ func TestACPHelperProcess(t *testing.T) {
 			}
 
 			switch mode {
+			case "background":
+				update := func(data any) {
+					send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": p.SessionID, "update": data}})
+				}
+				goal := func(status string) {
+					update(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"goal": map[string]string{"status": status}}})
+				}
+				if promptText == "start" {
+					goal("active")
+				}
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
+				if promptText == "start" {
+					update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "after prompt"}})
+					goal("paused")
+				}
+			case "private-slash":
+				if promptText != "/review [[EMAIL_1]]" {
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "expected bare command with masked argument"}})
+					continue
+				}
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
+			case "slash":
+				if promptText != "/review src/main.go" {
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "wrong command"}})
+					continue
+				}
+				send(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": p.SessionID,
+						"update":    map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}},
+					},
+				})
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
 			case "plan-updates":
 				send(map[string]any{
 					"jsonrpc": "2.0",
@@ -1091,6 +1144,52 @@ func TestACP_CreateTerminalSandboxesNonAdminWithoutPrivacy(t *testing.T) {
 	require.Equal(t, "SANDBOXED_OK", outResp.Output)
 }
 
+func TestACPSlashCommandMasksArgumentsWithoutNoticePrefix(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var payload struct{ Text string }
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(writer).Encode(map[string]string{"masked": payload.Text})
+	}))
+	defer server.Close()
+	guard := privacy.NewGuard(privacy.Config{Enabled: true, Endpoint: server.URL, FailClosed: true})
+	defer guard.Close()
+	engine := sandbox.NewEngine(sandbox.ModeDisabled, true)
+	broker, err := privacyexec.NewBroker(filepath.Join(t.TempDir(), "exec.sock"), guard, engine)
+	require.NoError(t, err)
+	defer broker.Close()
+	adapter := NewAdapter(nil, engine)
+	defer adapter.CloseAll()
+	adapter.SetPrivacyGuard(guard, t.TempDir())
+	adapter.SetPrivacyExecBroker(broker)
+	_, err = adapter.RunTurn(context.Background(), actor.RunRequest{
+		Tenant: testAdminTenant(t), Agent: helperAgentRecord("agent", "private-slash"),
+		ThreadID: "private", Prompt: "/review user@example.com",
+	})
+	require.NoError(t, err)
+}
+
+func TestACPSlashCommandDiscoveryAndSessionUpdates(t *testing.T) {
+	adapter := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	defer adapter.CloseAll()
+	tc := testAdminTenant(t)
+	agent := helperAgentRecord("agent", "slash")
+	probe := func(thread string) []actor.SlashCommand {
+		meta, err := adapter.ProbeAgent(context.Background(), tc, agent, "", "", thread)
+		require.NoError(t, err)
+		return meta.Commands
+	}
+	defaults := []actor.SlashCommand{{Name: "review", Description: "Review code", InputHint: "path"}}
+	require.Equal(t, defaults, probe(""))
+	_, err := adapter.RunTurn(context.Background(), actor.RunRequest{
+		Tenant: tc, Agent: agent, ThreadID: "thread", Prompt: "/review src/main.go",
+	})
+	require.NoError(t, err)
+	require.Empty(t, probe("thread"))
+	require.Equal(t, defaults, probe("other"))
+}
+
 func TestACPRejectsModelChangedByReasoningPreset(t *testing.T) {
 	a := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
 	defer a.CloseAll()
@@ -1100,7 +1199,7 @@ func TestACPRejectsModelChangedByReasoningPreset(t *testing.T) {
 		Tenant: tc, Agent: ag, ThreadID: "th", Model: "model-a", ThinkingEffort: "high", Prompt: "never run",
 	})
 	require.ErrorContains(t, err, "model-b")
-	meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, "")
+	meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, "", "")
 	require.NoError(t, err)
 	require.Equal(t, "model-b", findConfigOptionCurrentValue(meta, "model"))
 	a.ResetThread(tc.UserID, "th")
@@ -1135,20 +1234,20 @@ func TestACPProbeCacheRespectsWorkspaceAndAuthChange(t *testing.T) {
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("meta", "config-reject")
 	ctx := context.Background()
-	_, err := a.ProbeAgent(ctx, nil, ag, "", "")
+	_, err := a.ProbeAgent(ctx, nil, ag, "", "", "")
 	require.ErrorIs(t, err, tenant.ErrUnauthenticated)
-	first, err := a.ProbeAgent(ctx, tc, ag, "", "")
+	first, err := a.ProbeAgent(ctx, tc, ag, "", "", "")
 	require.NoError(t, err)
-	second, err := a.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "")
+	second, err := a.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "", "")
 	require.NoError(t, err)
 	require.Same(t, first, second)
-	other, err := a.ProbeAgent(ctx, tc, ag, t.TempDir(), "")
+	other, err := a.ProbeAgent(ctx, tc, ag, t.TempDir(), "", "")
 	require.NoError(t, err)
 	require.NotSame(t, first, other)
 	finish, err := a.beginAuthChange("", ag.ID)
 	require.NoError(t, err)
 	require.False(t, a.HasLiveMeta(tc, ag.ID))
-	_, err = a.ProbeAgent(ctx, tc, ag, "", "")
+	_, err = a.ProbeAgent(ctx, tc, ag, "", "", "")
 	require.ErrorIs(t, err, ErrAuthBusy)
 	finish()
 	require.False(t, a.HasLiveMeta(tc, ag.ID))
@@ -1171,7 +1270,7 @@ func TestProbeDiscoversEffortForSelectedModel(t *testing.T) {
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("relay", "model-effort")
 	probe := func(model string) *actor.AgentMeta {
-		meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, model)
+		meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, model, "")
 		require.NoError(t, err)
 		return meta
 	}

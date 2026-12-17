@@ -162,7 +162,7 @@ export const useStudioStore = defineStore('studio', () => {
   }
 
   function agentMetaKey(agentId: string) {
-    return JSON.stringify([agentId, wsMod.activeWorkspace.value?.id || '', modelForAgent(agentId)])
+    return JSON.stringify([agentId, wsMod.activeWorkspace.value?.id || '', modelForAgent(agentId), activeThreadIdRef.value])
   }
 
   async function loadAgentMeta(agentId: string, force = false) {
@@ -182,7 +182,7 @@ export const useStudioStore = defineStore('studio', () => {
       probingAgent.value = true
       try {
         const res = await apiGet<{ meta?: AgentMeta; authRequired?: boolean }>(
-          `/api/query/agent/meta?agentId=${encodeURIComponent(agentId)}&workspaceId=${encodeURIComponent(wsId)}&model=${encodeURIComponent(model)}`,
+          `/api/query/agent/meta?agentId=${encodeURIComponent(agentId)}&workspaceId=${encodeURIComponent(wsId)}&model=${encodeURIComponent(model)}&threadId=${encodeURIComponent(activeThreadIdRef.value)}`,
         )
         if (epoch !== sessionEpoch.value || agentMetaInFlight.get(key) !== req ||
             agentMetaKey(agentId) !== key) return
@@ -274,13 +274,13 @@ export const useStudioStore = defineStore('studio', () => {
 
   const activeAgentId = computed(() => thMod.activeThread.value?.agentId || draftAgentId.value || agents.value[0]?.id || '')
   const selectedModel = computed(() => modelForAgent(activeAgentId.value))
-  const activeAgentMeta = computed(() => {
-    const aid = activeAgentId.value
+  function agentMetaFor(aid: string) {
     if (!aid) return null
     const source = agentMetaKeyById[aid]
     if (source !== undefined && source !== agentMetaKey(aid)) return null
     return agentMetaById[aid] || null
-  })
+  }
+  const activeAgentMeta = computed(() => agentMetaFor(activeAgentId.value))
 
   async function boot(opts: { skipRestoreThread?: boolean } = {}) {
     const seq = ++bootSeq
@@ -620,6 +620,7 @@ export const useStudioStore = defineStore('studio', () => {
     agentAuthNeeded,
     settingsAgentAuthId,
     activeAgentMeta,
+    agentMetaFor,
     selectedModel,
     activeThreadPulse,
     lastTurnCompleted,

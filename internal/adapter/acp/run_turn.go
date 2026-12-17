@@ -17,7 +17,7 @@ import (
 
 // ProbeAgent connects to an ACP agent once, captures its real live models, modes,
 // and config options, caches them, and keeps no dangling subprocess.
-func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd, model string) (*actor.AgentMeta, error) {
+func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd, model, threadID string) (*actor.AgentMeta, error) {
 	if ag == nil {
 		return nil, errors.New("agent required")
 	}
@@ -37,11 +37,23 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	}
 	epoch := a.authEpoch[binding]
 	cached, ok := a.metaCache[key]
+	live := a.conns[poolKey{userID: tc.UserID, threadID: threadID, agentID: ag.ID}]
 	a.mu.Unlock()
-	if ok && cached.cwd == dir && cached.binding == binding {
-		if opt := modelConfigOption(cached.meta); model == "" || opt == nil || opt.CurrentValue == model {
-			return cached.meta, nil
+	cacheMatches := ok && cached.cwd == dir && cached.binding == binding
+	if opt := modelConfigOption(cached.meta); opt != nil && model != "" && opt.CurrentValue != model {
+		cacheMatches = false
+	}
+	if threadID != "" && live != nil && live.authBinding == binding && sessionCWD(tc, live.cwd) == dir && live.isAlive() {
+		meta := live.snapshotMeta()
+		if opt := modelConfigOption(meta); model == "" || opt == nil || opt.CurrentValue == model {
+			if meta.Commands == nil && cacheMatches {
+				meta.Commands = cached.meta.Commands
+			}
+			return meta, nil
 		}
+	}
+	if cacheMatches {
+		return cached.meta, nil
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -58,6 +70,10 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	}
 	defer c.close()
 
+	ready := make(chan struct{})
+	c.stateMu.Lock()
+	c.commandsReady = ready
+	c.stateMu.Unlock()
 	sid, _, err := c.ensureSession(probeCtx, req)
 	if err != nil {
 		return nil, err
@@ -79,6 +95,14 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 			meta.ConfigOptions = updated
 		}
 	}
+
+	select {
+	case <-ready:
+	case <-probeCtx.Done():
+		return nil, probeCtx.Err()
+	case <-time.After(250 * time.Millisecond):
+	}
+	meta.Commands = c.snapshotMeta().Commands
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -147,8 +171,15 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		snap.AgentID = req.Agent.ID
 		a.mu.Lock()
 		if a.conns[key] == c {
-			a.metaCache[agentMetaKey(req.Tenant, req.Agent.ID)] = cachedAgentMeta{
-				cwd: sessionCWD(req.Tenant, req.CWD), binding: c.authBinding, meta: snap,
+			cacheKey := agentMetaKey(req.Tenant, req.Agent.ID)
+			dir := sessionCWD(req.Tenant, req.CWD)
+			shared := *snap
+			shared.Commands = nil
+			if old := a.metaCache[cacheKey]; old.cwd == dir && old.binding == c.authBinding && old.meta != nil {
+				shared.Commands = old.meta.Commands
+			}
+			a.metaCache[cacheKey] = cachedAgentMeta{
+				cwd: dir, binding: c.authBinding, meta: &shared,
 			}
 		}
 		a.mu.Unlock()
@@ -205,6 +236,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		}
 	}
 
+	req.Model = resolveMiniMaxModel(req.Agent, meta, req.Model)
 	if req.Model != "" {
 		modelOptID := findModelConfigOptionID(meta)
 		hasModelOption := modelOptID != ""
@@ -325,7 +357,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 			return nil, maskErr
 		}
 		promptText = maskedPrompt
-		if c.privacyExecToken != "" && (count > 0 || (freshSession && a.privacy.VaultSize(req.Tenant.UserID, req.ThreadID) > 0)) {
+		if c.privacyExecToken != "" && !actor.IsSlashCommand(promptText) && (count > 0 || (freshSession && a.privacy.VaultSize(req.Tenant.UserID, req.ThreadID) > 0)) {
 			promptText = "[Privacy Guard Notice: Sensitive values are masked as [[TYPE_N]] placeholders. Chat replies and files written to the workspace are automatically restored on real disk. Whenever you need to execute a shell command, Python script, login, or HTTP request using the real values of [[TYPE_N]] (or reading unmasked workspace files), use the MCP tool `privacy_exec` instead of `run_command` — it restores placeholders locally during execution and automatically re-masks stdout/stderr.]\n\n" + promptText
 		}
 	}
@@ -338,6 +370,10 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		SessionId: sdk.SessionId(acpSID),
 		Prompt:    []sdk.ContentBlock{sdk.TextBlock(promptText)},
 	})
+	var stopReason string
+	if err == nil {
+		stopReason, err = turn.lifecycle.finish(ctx, resp.StopReason, c.rpc.Done(), req.OnEvent)
+	}
 	stopPromptWatch()
 	c.flushStreamUnmaskers()
 	if err != nil {
@@ -349,12 +385,15 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if d := LookupProvider(req.Agent); d != nil && d.ID == "minimax" && strings.Contains(strings.ToLower(err.Error()), "401 invalid api key") {
+			return nil, fmt.Errorf("MiniMax 拒绝了 API 密钥，请检查自带密钥配置，或在账号设置中重新登录 MiniMax Code (401)")
+		}
 		return nil, fmt.Errorf("acp prompt: %w", err)
 	}
 	result := turn.snapshot()
 	c.applyPromptUsageForTurn(turn, result, resp.Usage)
 	result.ACPSessionID = acpSID
-	result.StopReason = string(resp.StopReason)
+	result.StopReason = stopReason
 	result.DurationMs = time.Since(start).Milliseconds()
 	result.Meta = c.snapshotMeta()
 	return result, nil
@@ -459,4 +498,26 @@ func findConfigOptionCurrentValue(m *actor.AgentMeta, id string) string {
 		}
 	}
 	return ""
+}
+
+// Older MiniMax selections bundled the thinking variant into the model ID.
+func resolveMiniMaxModel(ag *store.AgentRecord, meta *actor.AgentMeta, model string) string {
+	if !strings.HasPrefix(model, "m:minimax:") || !strings.HasSuffix(model, ":v:thinking") {
+		return model
+	}
+	if d := LookupProvider(ag); d == nil || d.ID != "minimax" {
+		return model
+	}
+	canonical := "minimax/" + strings.TrimSuffix(strings.TrimPrefix(model, "m:minimax:"), ":v:thinking")
+	if opt := modelConfigOption(meta); opt != nil {
+		for _, choice := range opt.Options {
+			if choice.Value == model {
+				return model
+			}
+		}
+		if opt.CurrentValue == canonical || slices.ContainsFunc(opt.Options, func(v actor.OptionChoice) bool { return v.Value == canonical }) {
+			return canonical
+		}
+	}
+	return model
 }

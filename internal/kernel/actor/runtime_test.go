@@ -184,6 +184,26 @@ func TestRuntime_JournalFailureDoesNotLeaveStreamingOrCountUsage(t *testing.T) {
 	}
 }
 
+func TestRuntimeSlashCommandsPreserveSessionAndArguments(t *testing.T) {
+	rt, tc, _, transport := newDirectRuntime(t, t.TempDir())
+	prompts := []string{"/compact", "/project:review-code  @a1 src/app.go\n包含测试", "/tmp/file.go 介绍一下"}
+	for _, prompt := range prompts {
+		require.NoError(t, rt.SendMessage(tc, "th1", prompt, false))
+	}
+	require.Eventually(t, func() bool {
+		return len(transport.snapshotRequests()) == len(prompts)
+	}, 3*time.Second, 10*time.Millisecond)
+	requests := transport.snapshotRequests()
+	require.Empty(t, requests[0].acpSessionID)
+	require.Equal(t, "sid-a1", requests[1].acpSessionID)
+	for index, prompt := range prompts[:2] {
+		require.Equal(t, prompt, requests[index].prompt)
+		require.Equal(t, prompt, requests[index].freshSessionPrompt)
+	}
+	require.Contains(t, requests[2].freshSessionPrompt, "[User]\n"+prompts[2])
+	require.Contains(t, requests[2].freshSessionPrompt, "[Previous Conversation Context]")
+}
+
 func TestRuntime_StrictPerThreadSerializationAndPricingFallback(t *testing.T) {
 	rt, tc, p, ft := newDirectRuntime(t, t.TempDir())
 

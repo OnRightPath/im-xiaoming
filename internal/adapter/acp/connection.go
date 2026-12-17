@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 )
 
 type turnTrack struct {
+	lifecycle        turnLifecycle
 	mu               sync.Mutex
 	req              actor.RunRequest
 	contextUsed      int64
@@ -96,6 +98,7 @@ type connClient struct {
 	sessionTokensMissing bool
 	turn                 *turnTrack
 	meta                 *actor.AgentMeta
+	commandsReady        chan struct{}
 	planToolCalls        map[string]string
 
 	termMu                   sync.Mutex
@@ -190,7 +193,7 @@ func (c *connClient) snapshotMeta() *actor.AgentMeta {
 	cp := *c.meta
 	cp.Modes = append([]actor.OptionChoice(nil), c.meta.Modes...)
 	cp.ConfigOptions = append([]actor.ConfigOption(nil), c.meta.ConfigOptions...)
-	cp.Commands = append([]actor.SlashCommand(nil), c.meta.Commands...)
+	cp.Commands = slices.Clone(c.meta.Commands)
 	return &cp
 }
 
@@ -244,6 +247,9 @@ func (c *connClient) ensureSession(ctx context.Context, req actor.RunRequest) (s
 		if req.ACPSessionID != "" && req.ACPSessionID == existing {
 			return existing, false, nil
 		}
+		c.stateMu.Lock()
+		c.meta.Commands = nil
+		c.stateMu.Unlock()
 	}
 	mcps := c.sessionMCPServers()
 

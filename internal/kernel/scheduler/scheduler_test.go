@@ -274,3 +274,20 @@ func TestSchedulerRejectsExpiredOneShot(t *testing.T) {
 	_, err := svc.UpsertJob(tc, JobUpsertInput{Name: "missed", Enabled: true, ScheduleKind: "once", RunAt: time.Now().Add(-time.Hour).Format(time.RFC3339)})
 	require.ErrorContains(t, err, "future")
 }
+
+func TestAgentOutcomeRequiresFinishedWork(t *testing.T) {
+	svc, _, _, tc, ws := setupTestScheduler(t, &fakeActorTransport{})
+	for _, status := range []string{"paused", "blocked", "limited"} {
+		appendEvent := func(kind journal.EventKind, id string, payload any) {
+			_, err := svc.journal.Append(tc, kind, ws, status, status+id, "agent", payload)
+			require.NoError(t, err)
+		}
+		appendEvent(journal.EventThreadCreated, "", projection.ThreadView{ID: status, WorkspaceID: ws})
+		appendEvent(journal.EventTurnUserMessage, "-user", map[string]string{"content": "start"})
+		appendEvent(journal.EventTurnStarted, "-reply", struct{}{})
+		appendEvent(journal.EventTurnCompleted, "-reply", map[string]string{"status": status})
+		out := svc.collectAgentOutcome(tc.UserID, status, status+"-user")
+		require.Equal(t, store.RunStatusFailed, out.status)
+		require.Contains(t, out.errText, status)
+	}
+}

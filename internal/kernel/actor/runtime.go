@@ -49,6 +49,7 @@ type ConfigOption struct {
 type SlashCommand struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	InputHint   string `json:"inputHint,omitempty"`
 }
 
 type AgentMeta struct {
@@ -104,7 +105,7 @@ type Transport interface {
 
 // MetaProber is optionally implemented by Transport to discover live ACP models, modes, and options.
 type MetaProber interface {
-	ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd, model string) (*AgentMeta, error)
+	ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd, model, threadID string) (*AgentMeta, error)
 }
 
 // PrivacySyncer is optionally implemented by Transport to evict idle pooled connections
@@ -138,6 +139,7 @@ type Runtime struct {
 	closeCtx             context.Context
 	closeCancel          context.CancelFunc
 	active               map[string]*activeRun
+	queueUndo            sync.Map
 	queueLocks           map[string]*threadQueueLock
 	sessionGen           map[string]uint64
 	pendingAutoTitle     map[string]string
@@ -195,7 +197,7 @@ func (r *Runtime) Close() {
 	r.wg.Wait()
 }
 
-func (r *Runtime) ProbeAgent(ctx context.Context, tc *tenant.Context, agentID, workspaceID, model string) (*AgentMeta, error) {
+func (r *Runtime) ProbeAgent(ctx context.Context, tc *tenant.Context, agentID, workspaceID, model, threadID string) (*AgentMeta, error) {
 	ag := r.pickAgent(tc, agentID)
 	if ag == nil {
 		return nil, fmt.Errorf("%w: agent not found", policy.ErrNotFound)
@@ -218,7 +220,7 @@ func (r *Runtime) ProbeAgent(ctx context.Context, tc *tenant.Context, agentID, w
 	if !tc.AllowsModel(model) {
 		model = ""
 	}
-	return prober.ProbeAgent(ctx, tc, ag, cwd, model)
+	return prober.ProbeAgent(ctx, tc, ag, cwd, model, threadID)
 }
 
 // RefreshUserPrivacy evicts idle pooled transport connections for userID whose
@@ -688,7 +690,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		maxHops = defaultMaxAgentRelayHops
 	}
 	hopsUsed := 0
-	dedicatedWB := isDedicatedWhiteboardPrompt(prompt)
+	skipRelay := isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
 	startedAny := false
 
 	for len(queue) > 0 && ctx.Err() == nil {
@@ -749,7 +751,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		if !outcome.canContinue || ctx.Err() != nil || hopsUsed >= maxHops {
 			return
 		}
-		if dedicatedWB {
+		if skipRelay {
 			continue
 		}
 		// Parse against the roster shown to the sender. Revalidate each queued
@@ -815,7 +817,8 @@ func (r *Runtime) callableAgentsForThread(tc *tenant.Context, th *projection.Thr
 
 func (r *Runtime) resolveTargetAgents(tc *tenant.Context, th *projection.ThreadView, prompt string) ([]*store.AgentRecord, error) {
 	var out []*store.AgentRecord
-	if strings.ContainsAny(prompt, "@＠") && r.control != nil {
+	command := IsSlashCommand(prompt)
+	if !command && strings.ContainsAny(prompt, "@＠") && r.control != nil {
 		candidates := r.callableAgentsForThread(tc, th)
 		if matched := matchMentionedAgents(prompt, candidates); len(matched) > 0 {
 			return matched, nil
@@ -833,13 +836,13 @@ func (r *Runtime) resolveTargetAgents(tc *tenant.Context, th *projection.ThreadV
 				}
 			}
 		}
-		if ag := r.pickAgent(tc, th.AgentID); ag != nil {
+		if ag := r.pickAgent(tc, th.AgentID); ag != nil && (!command || th.AgentID == "" || ag.ID == th.AgentID) {
 			return []*store.AgentRecord{ag}, nil
 		}
 		return nil, errors.New("no enabled agent available")
 	}
 
-	if th.GroupMode == "free" {
+	if th.GroupMode == "free" && !command {
 		for _, id := range th.GroupMembers {
 			if ag, err := r.control.GetAgent(id); err == nil && r.isAgentCallable(tc, ag) {
 				out = append(out, ag)
@@ -1007,9 +1010,15 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 
 	usage := r.turnUsage(th.ID, ag.ID, modelName, res)
 	status := "done"
-	stopReason := strings.TrimSpace(res.StopReason)
-	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") {
+	switch reason := strings.ToLower(strings.TrimSpace(res.StopReason)); reason {
+	case "cancelled", "canceled":
 		status = "cancelled"
+	case "paused", "blocked", "limited":
+		status = reason
+	case "max_tokens", "max_turn_requests":
+		status = "limited"
+	case "refusal":
+		status = "blocked"
 	}
 	askCards := stream.askCards(priorAskToolIDs)
 	if err := log.complete(status, usage, res.ContextSize, res.ContextUsed, askCards); err != nil {

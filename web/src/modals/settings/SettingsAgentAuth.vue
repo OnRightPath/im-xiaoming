@@ -38,7 +38,7 @@ type RelayProfile = {
 }
 type Status = {
   state: string
-  methods: { id: string; name: string }[] | null
+  methods: { id: string; name: string; kind?: string }[] | null
   canLogout: boolean
   hint?: string
   flow?: Flow
@@ -76,6 +76,15 @@ const isAuthenticated = computed(
 const isNoAuthRequired = computed(() => status.value?.state === 'noAuthRequired')
 const relayProfiles = computed(() => status.value?.relayProfiles || [])
 const activeRelay = computed(() => status.value?.activeRelay || null)
+
+function methodGuide(kind?: string) {
+  switch (kind) {
+    case 'deviceCode': return tr("用 ChatGPT 账号登录，在授权页输入一次性代码。")
+    case 'credentials': return tr("准备好服务商提供的密钥等凭据，下一步填写。")
+    case 'terminal': return tr("在这里跟随命令行提示操作，无需另开终端。")
+    default: return tr("启动代理并按提示完成授权。")
+  }
+}
 
 const labels = computed<Record<string, string>>(() => ({
   connected: tr("已连接"),
@@ -424,17 +433,19 @@ onBeforeUnmount(() => {
         <p v-if="flow?.phase === 'starting'" role="status">{{ tr("正在启动授权") }}</p>
         <p v-if="flow?.phase === 'verifying'" role="status">{{ tr("正在核对账号状态") }}</p>
         <template v-if="interaction?.type === 'deviceCode'">
-          <p>{{ tr("打开授权页，输入这组一次性代码。") }}</p>
+          <p>{{ tr("复制一次性代码，打开授权页并输入。授权后回到这里，系统会自动检查结果。") }}</p>
           <div class="auth-toolbar">
             <code class="auth-code">{{ interaction.userCode }}</code>
             <button type="button" class="auth-button" @click="copyCode">{{ tr("复制代码") }}</button>
           </div>
         </template>
-        <a v-if="interaction?.url" class="auth-button auth-open" :href="interaction.url"
+        <p v-if="interaction?.type === 'browser'">{{ tr("打开授权页，确认账号并授权，然后回到这里查看连接状态。") }}</p>
+        <a v-if="interaction?.url" class="auth-button auth-button-primary auth-open" :href="interaction.url"
           target="_blank" rel="noopener noreferrer"
           @click="interaction.type === 'browser' && respond({ action: 'accept' })">
           <ExternalLink :size="15" />{{ tr("打开授权页") }} </a>
         <form v-if="interaction?.type === 'credentials'" class="set-stack auth-full" @submit.prevent="respond({ values })">
+          <p>{{ tr("填写服务商提供的凭据，然后点击「连接账号」。") }}</p>
           <label v-for="field in interaction.fields" :key="field.name" class="auth-field">
             <span>{{ field.label }}</span>
             <input v-model="values[field.name]" type="password" autocomplete="off" required maxlength="4096" />
@@ -442,13 +453,15 @@ onBeforeUnmount(() => {
           <button type="submit" class="auth-button" :disabled="busy">{{ tr("连接账号") }}</button>
         </form>
         <form v-if="interaction?.type === 'terminal'" class="set-stack auth-full" @submit.prevent="respond({ data: terminalInput || '\n' })">
-          <pre class="auth-terminal" :aria-label="tr('登录终端输出')">{{ interaction.output || tr("正在等待代理输出…") }}</pre>
+          <strong>{{ interaction.url ? tr("先打开授权页，再按下方提示继续") : tr("跟随代理提示登录") }}</strong>
+          <p>{{ tr("出现菜单时，用 ↑ ↓ 选择，按回车确认。只有提示需要输入时，才在下方填写并提交。") }}</p>
+          <pre class="auth-terminal" :aria-label="tr('登录终端输出')">{{ interaction.output || tr("等待代理显示登录提示… 若长时间没有响应，请取消后重试。") }}</pre>
           <div class="auth-toolbar" :aria-label="tr('登录终端按键')">
             <button v-for="key in [{ id: 'up', label: '↑' }, { id: 'down', label: '↓' }, { id: 'tab', label: 'Tab' }, { id: 'enter', label: tr('回车') }]"
               :key="key.id" type="button" class="auth-button" :disabled="busy" @click="respond({ key: key.id })">{{ key.label }}</button>
           </div>
           <label class="auth-field">
-            <span>{{ tr("终端输入") }}</span>
+            <span>{{ tr("按提示输入内容（输入时隐藏）") }}</span>
             <input v-model="terminalInput" type="password" autocomplete="off" maxlength="4096" />
           </label>
           <button type="submit" class="auth-button" :disabled="busy">{{ tr("提交") }}</button>
@@ -618,10 +631,12 @@ onBeforeUnmount(() => {
 
         <!-- Tab: Official Login / Non-Relay Auth -->
         <template v-else>
-          <template v-if="isNoAuthRequired">
+          <p v-if="!status && !error" role="status">{{ tr("正在向代理查询可用的登录方式…") }}</p>
+          <template v-else-if="isNoAuthRequired">
             <p v-if="status?.hint">{{ status.hint }}</p>
           </template>
           <template v-else-if="isAuthenticated && !activeRelay">
+            <p>{{ tr("已连接，可以返回代理列表并开始对话。") }}</p>
             <div class="auth-toolbar">
               <button v-if="status?.canLogout && !confirmLogout" type="button" class="auth-button" :disabled="busy"
                 @click="confirmLogout = true">{{ tr("退出登录") }}</button>
@@ -639,9 +654,12 @@ onBeforeUnmount(() => {
             <template v-if="showRelogin && status?.methods?.length && !confirmLogout">
               <p>{{ tr("重新登录会停止使用此账号的任务，聊天记录会保留。") }}</p>
               <div class="auth-methods">
+                <strong>{{ tr("选择登录方式") }}</strong>
                 <button v-for="method in status.methods" :key="method.id" type="button"
-                  class="auth-button" :disabled="busy" @click="action('start', { methodId: method.id })">
-                  <LogIn :size="15" />{{ method.name }}
+                  class="auth-button auth-choice" :disabled="busy" @click="action('start', { methodId: method.id })">
+                  <LogIn :size="17" />
+                  <span><b>{{ method.name }}</b><small>{{ methodGuide(method.kind) }}</small></span>
+                  <span aria-hidden="true">→</span>
                 </button>
               </div>
             </template>
@@ -649,10 +667,13 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <p v-if="activeRelay">{{ tr("切换为官方登录将自动清除当前代理的中转站配置，聊天记录会保留。") }}</p>
-            <div class="auth-methods">
+            <div v-if="status?.methods?.length" class="auth-methods">
+              <strong>{{ tr("选择登录方式") }}</strong>
               <button v-for="method in status?.methods || []" :key="method.id" type="button"
-                class="auth-button" :disabled="busy" @click="action('start', { methodId: method.id })">
-                <LogIn :size="15" />{{ method.name }}
+                class="auth-button auth-choice" :disabled="busy" @click="action('start', { methodId: method.id })">
+                <LogIn :size="17" />
+                <span><b>{{ method.name }}</b><small>{{ methodGuide(method.kind) }}</small></span>
+                <span aria-hidden="true">→</span>
               </button>
             </div>
             <p v-if="status?.hint">{{ status.hint }}</p>
@@ -755,5 +776,10 @@ onBeforeUnmount(() => {
   background: var(--mon-card-bg, transparent); color: var(--vibrancy-text-primary, inherit); font: inherit;
   border-radius: 8px; border: 1px solid var(--mon-card-border, var(--glass-border, currentColor)); padding: 8px 10px;
 }
-.auth-terminal { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 0; }
+.auth-methods { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr); font-size: 13px; }
+.auth-choice { text-align: start; padding: 13px; gap: 12px; overflow-wrap: anywhere; }
+.auth-choice svg, .auth-choice > span:last-child { color: var(--accent-color); flex: none; }
+.auth-choice span:first-of-type { flex: 1; min-width: 0; }
+.auth-choice small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--ink-secondary); }
+.auth-terminal { padding: 12px; border-radius: 9px; background: var(--mon-subcard-bg); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 0; }
 </style>

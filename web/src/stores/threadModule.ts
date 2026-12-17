@@ -558,7 +558,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
   }
 
-  async function forkThread(upToTurnId?: string) {
+  async function forkThread(upToTurnId?: string, excludeTurn = false) {
     if (!activeThreadId.value) return ''
     deps.clearError()
     const epoch = deps.sessionEpoch.value
@@ -566,6 +566,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       const res = await dispatchCommand<{ thread?: ThreadView }>('thread.fork', {
         threadId: activeThreadId.value,
         upToTurnId: upToTurnId || '',
+        ...(excludeTurn ? { excludeTurn: true } : {}),
       })
       if (epoch !== deps.sessionEpoch.value) return ''
       if (res.thread?.id) {

@@ -221,6 +221,26 @@ function setupDraft(mobile = false) {
   }
 }
 
+it('restores separate conversation input and caret across thread switches', async () => {
+  const { chat, studio, close } = setupDraft()
+  try {
+    studio.activeThreadId = 'a'
+    await chat.setValue('第一段')
+    chat.element.setSelectionRange(1, 1)
+    studio.activeThreadId = 'b'
+    await flushPromises()
+    expect(chat.element.value).toBe('')
+    await chat.setValue('第二段')
+    studio.activeThreadId = 'a'
+    await flushPromises()
+    expect(chat.element.value).toBe('第一段')
+    expect(chat.element.selectionStart).toBe(1)
+    studio.activeThreadId = 'b'
+    await flushPromises()
+    expect(chat.element.value).toBe('第二段')
+  } finally { close() }
+})
+
 it.each([true, false])('inserts at the chat caret without consuming a draft, mobile=%s', async mobile => {
   const { chat, wrapper, openDraft, click, cmd, close } = setupDraft(mobile)
   try {
@@ -620,6 +640,71 @@ it('stars default model and reasoning effort from the composer popover without c
   }
 })
 
+it('selects native slash commands, preserves arguments and sends an exact command on Enter', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const studio = useStudioStore()
+  studio.agents = [{ id: 'a', name: 'Agent A', backend: 'acp', enabled: true }]
+  studio.projected.threads = [{
+    id: 'chat', workspaceId: 'ws', kind: 'direct', title: 'Chat', agentId: 'a', model: '',
+    thinkingEffort: '', autoApprove: false, pinned: false, archived: false,
+    running: false, queue: [], updatedAt: '', createdAt: '',
+  }]
+  studio.activeThreadId = 'chat'
+  const commands = [
+    ...Array.from({ length: 12 }, (_, index) => ({ name: 'cmd' + index, description: 'help' })),
+    { name: 'help', description: 'Show commands' },
+    { name: 'project:review', description: 'Review changes', inputHint: 'file path' },
+  ]
+  const get = vi.mocked(apiGet).mockReset().mockResolvedValue({ meta: { agentId: 'a', commands } })
+  const send = vi.spyOn(studio, 'sendMessage').mockResolvedValue()
+  const wrapper = mount(ComposerBar, {
+    global: { plugins: [pinia], stubs: { AccountQuotaStatus: true, QuickTools: true } },
+  })
+  try {
+    await flushPromises()
+    const input = wrapper.get('textarea')
+    await input.setValue('/')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith(expect.stringContaining('threadId=chat'))
+    expect(wrapper.findAll('.slash-row')).toHaveLength(14)
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    expect(wrapper.get('.slash-row.active').text()).toContain('/project:review')
+    await input.trigger('keydown', { key: 'Tab' })
+    expect(input.element.value).toBe('/project:review ')
+    expect(wrapper.get('.slash-input-hint').text()).toBe('file path')
+    expect(send).not.toHaveBeenCalled()
+    await input.setValue('/project:review @a')
+    expect(wrapper.find('.mention-crystal').exists()).toBe(false)
+    expect(wrapper.find('.slash-input-hint').exists()).toBe(false)
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(send).toHaveBeenCalledWith('/project:review @a', false)
+    await input.setValue('/help')
+    expect(wrapper.get('.slash-row.active').text()).toContain('/help')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(send).toHaveBeenLastCalledWith('/help', false)
+    await input.setValue('/rev')
+    await wrapper.get('.slash-row').trigger('click')
+    expect(input.element.value).toBe('/project:review ')
+    await input.setValue('/tmp/file.go')
+    expect(wrapper.find('.slash-crystal').exists()).toBe(false)
+    expect(send).toHaveBeenCalledTimes(2)
+    get.mockResolvedValue({ meta: { agentId: 'a', commands: [] } })
+    await input.setValue('/')
+    await flushPromises()
+    expect(wrapper.find('.slash-crystal').exists()).toBe(false)
+    expect(wrapper.get('.slash-input-hint').text()).toContain('直接输入')
+    await input.setValue('/manual args')
+    await wrapper.get('.send-btn').trigger('click')
+    expect(send).toHaveBeenLastCalledWith('/manual args', false)
+  } finally {
+    get.mockReset()
+    wrapper.unmount()
+    studio.shutdown()
+  }
+})
+
 it('opens @mention autocomplete in any thread, supports multi-agent picks, and ignores code fences', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -822,9 +907,13 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     global: { plugins: [pinia], stubs: { AgentIcon: true, AccountQuotaDetail: true } },
   })
   try {
-    // Direct chat on mobile: only '+', model trigger, and send button on the footer bar.
+    // Quota stays visible alongside the mobile controls.
     const directFootButtons = wrapper.findAll('.composer-foot button')
-    expect(directFootButtons).toHaveLength(3)
+    expect(directFootButtons).toHaveLength(4)
+    await wrapper.get(".account-quota-trigger").trigger("click")
+    await flushPromises()
+    expect(wrapper.get(".usage-menu header").text()).toContain("账号额度")
+    await wrapper.get(".usage-menu header button").trigger("click")
     expect(wrapper.find('.mobile-plus-btn').exists()).toBe(true)
     expect(wrapper.find('.mobile-model-trigger').exists()).toBe(true)
     expect(wrapper.find('.send-btn').exists()).toBe(true)
@@ -855,7 +944,7 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     expect(menu.get('.mobile-draft-tile').text()).toContain('草稿')
     expect(menu.get('.mobile-draft-tile').text()).toContain('1')
     const menuRows = menu.findAll('.popover-item').map((b) => b.text())
-    expect(menuRows).toEqual(['会话上下文', '账号额度', '执行模式与审批策略'])
+    expect(menuRows).toEqual(['会话上下文', '执行模式与审批策略'])
     expect(menu.text().match(/上传文件/g)).toHaveLength(1)
 
     // Drill into '会话上下文' and return to the unified menu.
@@ -866,10 +955,10 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     await flushPromises()
     expect(menu.find('.mobile-draft-tile').exists()).toBe(true)
 
-    // Switch to group chat on mobile: footer bar only has '+' and send button; group member chips live inside '+'.
+    // Group member chips remain inside the tools menu.
     studio.activeThreadId = 't-group'
     await flushPromises()
-    expect(wrapper.findAll('.composer-foot button')).toHaveLength(2)
+    expect(wrapper.findAll('.composer-foot button')).toHaveLength(3)
     expect(wrapper.find('.mobile-model-trigger').exists()).toBe(false)
     expect(wrapper.find('.pick-members').exists()).toBe(false)
     expect(wrapper.find('.pick-idea').exists()).toBe(false)
@@ -916,7 +1005,7 @@ it('reloads reasoning levels when switching the current thread to a relay model'
   get.mockResolvedValueOnce({ meta: { agentId: 'relay', configOptions: [model] } })
   get.mockResolvedValueOnce({ meta: { agentId: 'relay', configOptions: [{ ...model, currentValue: 'model-b' }, effort] } })
   const cmd = vi.mocked(dispatchCommand).mockReset().mockResolvedValue({ ok: true })
-  const wrapper = mount(ComposerBar, { global: { plugins: [pinia], stubs: { UsageMenu: true, QuickTools: true } } })
+  const wrapper = mount(ComposerBar, { global: { plugins: [pinia], stubs: { AccountQuotaStatus: true, UsageMenu: true, QuickTools: true } } })
   try {
     await wrapper.get('.model-trigger').trigger('click')
     await vi.dynamicImportSettled()

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useUiStore } from '@/stores/uiStore'
+import type { UploadedFile } from '@/kernel/upload'
+import type { QueueItem } from '@/kernel/types'
 import QuickTools from './QuickTools.vue'
 import DraftComposer from './DraftComposer.vue'
 import ComposerMentionPalette from './ComposerMentionPalette.vue'
@@ -17,6 +20,7 @@ import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { vibrateTap } from '@/utils/touchHaptics'
 import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
 import { buildEffortChoices, effortColorFor, formatEffortLabel } from './composerEffort'
+import AccountQuotaStatus from '@/components/AccountQuotaStatus.vue'
 import type { ComposerOpenMenu } from './ComposerPopovers.vue'
 import { formatFileSize, useComposerUpload } from './useComposerUpload'
 
@@ -60,6 +64,7 @@ let refreshPulseTimer: ReturnType<typeof setTimeout> | null = null
 let unregisterOverlayCloser: (() => void) | null = null
 
 const {
+  resetUpload,
   uploading,
   uploadProgress,
   uploadingMeta,
@@ -72,6 +77,7 @@ const {
   onPaste,
   removeUploadedFile,
 } = useComposerUpload({
+  managed: true,
   getWorkspaceId: () => studio.activeWorkspace?.id,
   onError: (msg) => studio.setError(msg),
   beforeOpenPicker: () => {
@@ -219,46 +225,58 @@ const currentAutoApprove = computed(() =>
 
 // The right-hand controls (including Stop) stay available even during a run.
 const canCompact = computed(() =>
-  !drawerOpen.value && !studio.isMobile && !draft.value && !uploadedFiles.value.length && !uploading.value &&
+  !drawerOpen.value && !studio.isMobile && !quotes.value.length && !draft.value && !uploadedFiles.value.length && !uploading.value &&
   !sending.value && !switchingAgent.value && !openMenu.value && !queueItems.value.length &&
   composerImpulse.value === 'idle',
 )
 
 watch(
-  [() => currentAgent.value?.id, () => studio.activeWorkspace?.id, () => studio.selectedModel],
+  [() => currentAgent.value?.id, () => studio.activeWorkspace?.id, () => studio.selectedModel, () => studio.activeThreadId],
   ([aid]) => {
     if (aid) void studio.loadAgentMeta(aid)
   },
   { immediate: true },
 )
 
-const slashCommands = computed(() => meta.value?.commands || [])
+const slashAgentId = computed(() => {
+  const thread = activeThread.value
+  if (thread?.kind === 'group' && thread.groupMembers?.length) return thread.groupHostId || thread.groupMembers[0]
+  return currentAgent.value?.id || ''
+})
+const slashCommands = computed(() => studio.agentMetaFor(slashAgentId.value)?.commands || [])
 const slashDismissed = ref(false)
 const slashActiveIdx = ref(0)
 
-const slashQuery = computed(() => {
-  if (!draft.value.startsWith('/') || draft.value.includes(' ') || draft.value.includes('\n')) return ''
-  return draft.value.slice(1).trim().toLowerCase()
+const slashOpen = computed(() => !drawerOpen.value && !slashDismissed.value && /^\/[^\s/]*$/u.test(draft.value))
+const slashQuery = computed(() => slashOpen.value ? draft.value.slice(1).toLowerCase() : '')
+const slashInputHint = computed(() => {
+  if (slashOpen.value && draft.value === '/' && !slashCommands.value.length) {
+    return studio.probingAgent ? tr('正在获取命令…') : tr('未获取到命令列表，仍可直接输入 /命令')
+  }
+  const name = /^\/(\S+)[ \t]+$/.exec(draft.value)?.[1]
+  return name && slashCommands.value.find(command => command.name === name)?.inputHint
+})
+
+watch([slashOpen, slashAgentId, () => studio.activeThreadId], ([open, id, threadId]) => {
+  if (open && id) void studio.loadAgentMeta(id, Boolean(threadId && studio.agentMetaFor(id)))
 })
 
 const filteredSlashCommands = computed(() => {
   const q = slashQuery.value
   const list = slashCommands.value
   if (!q) return list
-  return list.filter(
+  const matches = list.filter(
     (c) => c.name.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q),
   )
+  const rank = (name: string) => name === q ? 0 : name.startsWith(q) ? 1 : 2
+  return matches.sort((left, right) => rank(left.name.toLowerCase()) - rank(right.name.toLowerCase()))
 })
 
-const showSlash = computed(
-  () =>
-    !drawerOpen.value && !slashDismissed.value &&
-    draft.value.startsWith('/') &&
-    !draft.value.includes(' ') &&
-    !draft.value.includes('\n') &&
-    slashCommands.value.length > 0 &&
-    filteredSlashCommands.value.length > 0,
-)
+const showSlash = computed(() => slashOpen.value && filteredSlashCommands.value.length > 0)
+
+function isSlashCommand(text: string) {
+  return /^\/[\p{L}\p{N}_-][\p{L}\p{N}_:-]*(?:\s|$)/u.test(text)
+}
 
 const liveInputText = ref('')
 const mentionCursor = ref(0)
@@ -355,6 +373,7 @@ const ACTIVE_MENTION_RE = /(?:^|[^A-Za-z0-9._%+\-@＠])[@＠]([^\s@＠`"'.,;:!?�
 
 const mentionMatch = computed<{ start: number; end: number; query: string } | null>(() => {
   const text = liveInputText.value
+  if (isSlashCommand(text.trimStart())) return null
   const end = Math.max(0, Math.min(mentionCursor.value, text.length))
   const before = text.slice(0, end)
   if (isInsideCodeBeforeCursor(before)) return null
@@ -393,10 +412,67 @@ watch(
   },
 )
 
-watch([() => studio.activeThreadId, () => studio.sessionEpoch], () => {
-  drawerOpen.value = false
+const ui = useUiStore()
+type Quote = { text: string; source: string }
+type Pending = { text: string; files: UploadedFile[]; quotes: Quote[]; caret: number; sources: ScratchView[] }
+const pending = new Map<string, Pending>()
+const quotes = ref<Quote[]>([])
+const composerKey = computed(() => studio.activeThreadId || 'new:' + (studio.activeWorkspace?.id || ''))
+function remember(key: string, value: Pending) {
+  if (value.text || value.files.length || value.quotes.length) {
+    pending.set(key, value)
+    ui.pendingThreads.add(key)
+  } else {
+    pending.delete(key)
+    ui.pendingThreads.delete(key)
+  }
+}
+watch([composerKey, () => studio.sessionEpoch], ([key, epoch], [old, prior]) => {
+  const input = textareaEl.value
+  if (epoch !== prior) {
+    pending.clear()
+    ui.pendingThreads.clear()
+  } else {
+    remember(old, { text: draft.value, files: uploadedFiles.value, quotes: quotes.value,
+      caret: input?.selectionStart ?? draft.value.length, sources: [...inserted.values()] })
+  }
+  const saved = pending.get(key)
+  pending.delete(key)
+  ui.pendingThreads.delete(key)
+  drawerOpen.value = queueExpanded.value = false
+  pendingImeLock = null
+  isImeComposing = false
+  resetUpload()
   inserted.clear()
+  applyTextareaSnapshot(input, saved?.text || '', saved?.caret ?? 0)
+  quotes.value = saved?.quotes || []
+  uploadedFiles.value = saved?.files || []
+  for (const sc of saved?.sources || []) inserted.set(sc.id, sc)
+  void nextTick(() => {
+    if (key === composerKey.value && saved) input?.setSelectionRange(saved.caret, saved.caret)
+  })
 }, { flush: 'sync' })
+
+watch(() => ui.editRecovery, value => {
+  if (!value || value.threadId !== studio.activeThreadId) return
+  draft.value = [value.content, draft.value].filter(Boolean).join('\n\n')
+  ui.editRecovery = null
+}, { flush: 'sync' })
+
+function locateQuote(q: Quote) {
+  const source = document.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(q.source)}"]`)
+  if (source) source.scrollIntoView({ block: 'center' })
+  else studio.setError(tr('来源不可用'))
+}
+function detach(file: UploadedFile) {
+  const key = composerKey.value
+  removeUploadedFile(file.path)
+  restoreChatFocus()
+  scratch.flash(tr('已移除附件'), async () => {
+    if (key !== composerKey.value) throw new Error()
+    if (!uploadedFiles.value.some(f => f.path === file.path)) uploadedFiles.value.push(file)
+  })
+}
 watch(() => stage.activeSpoke, () => { drawerOpen.value = false })
 watch(draft, value => {
   for (const [id, sc] of inserted) {
@@ -440,7 +516,8 @@ watch(
   (q) => {
     if (q) {
       drawerOpen.value = false
-      draft.value = q + draft.value
+      quotes.value.push({ text: q, source: ui.quoteSource })
+      ui.quoteSource = ''
       studio.quoteInsert = ''
       void nextTick(() => {
         scheduleResize(draft.value)
@@ -518,7 +595,7 @@ let dismissListenersBound = false
 function onDocPointerDown(e: Event) {
   if (!openMenu.value) return
   const target = e.target as Element
-  if (openMenu.value === 'usage' && !target.closest('.usage-menu,.usage-trigger')) {
+  if ((openMenu.value === 'usage' || openMenu.value === 'quota') && !target.closest('.usage-menu,.usage-trigger,.account-quota-trigger')) {
     openMenu.value = null
   } else if (openMenu.value === 'mobile-tools' && !target.closest('.mobile-tools-menu,.mobile-plus-btn')) {
     openMenu.value = null
@@ -591,7 +668,7 @@ onBeforeUnmount(() => {
 })
 
 const hasDraftText = computed(() => (liveInputText.value || draft.value).trim().length > 0)
-const hasPayload = computed(() => hasDraftText.value || uploadedFiles.value.length > 0)
+const hasPayload = computed(() => hasDraftText.value || uploadedFiles.value.length > 0 || quotes.value.length > 0)
 
 async function submit(interrupt = false) {
   drawerOpen.value = false
@@ -599,7 +676,9 @@ async function submit(interrupt = false) {
   const liveRaw = el ? el.value : liveInputText.value
   const hadUncommittedIme = isImeComposing || Boolean(el && el.value !== draft.value)
   const originalDraft = liveRaw || draft.value
-  const text = originalDraft.trim()
+  const key = composerKey.value
+  const included = quotes.value
+  const text = (included.map(q => q.text).join('') + originalDraft).trim()
   const workspace = studio.activeWorkspace?.id
   const epoch = studio.sessionEpoch
   const files = uploadedFiles.value.slice()
@@ -615,6 +694,7 @@ async function submit(interrupt = false) {
   const used = [...inserted.values()].filter(sc => originalDraft.includes(scratchText(sc)))
   applyTextareaSnapshot(el, '', 0)
   uploadedFiles.value = []
+  quotes.value = []
   resetHeight()
   triggerComposerImpulse(wasRunning ? 'queued' : 'sent')
   if (wasRunning) {
@@ -624,9 +704,13 @@ async function submit(interrupt = false) {
   let finalMessage = text
   if (files.length > 0) {
     const fileListMd = files.map((f) => `- \`${f.path}\``).join('\n')
-    finalMessage = text
-      ? tr("[已上传文件]\n{0}\n\n{1}", [fileListMd, text])
-      : tr("请查看我刚上传的文件：\n{0}", [fileListMd])
+    if (isSlashCommand(text)) {
+      finalMessage = `${text}\n\n${tr("请查看我刚上传的文件：\n{0}", [fileListMd])}`
+    } else {
+      finalMessage = text
+        ? tr("[已上传文件]\n{0}\n\n{1}", [fileListMd, text])
+        : tr("请查看我刚上传的文件：\n{0}", [fileListMd])
+    }
   }
 
   try {
@@ -634,6 +718,14 @@ async function submit(interrupt = false) {
     if (epoch === studio.sessionEpoch && used.length) void scratch.markUsed(used)
   } catch {
     if (epoch !== studio.sessionEpoch) return
+    if (composerKey.value !== key && !key.startsWith('new:')) {
+      const current = pending.get(key)
+      remember(key, { text: [originalDraft, current?.text].filter(Boolean).join('\n'), caret: originalDraft.length,
+        files: [...files, ...current?.files || []], quotes: [...included, ...current?.quotes || []],
+        sources: [...used, ...current?.sources || []] })
+      return
+    }
+    quotes.value = [...included, ...quotes.value]
     pendingImeLock = null
     for (const sc of used) inserted.set(sc.id, sc)
     draft.value = [originalDraft, draft.value].filter(Boolean).join('\n')
@@ -646,6 +738,19 @@ async function submit(interrupt = false) {
 
 function onKeydown(e: KeyboardEvent) {
   if (isImeComposingEvent(e)) return
+  if (e.key === 'ArrowUp' && !hasPayload.value && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const last = [...studio.activeTurns].reverse().find(t => t.role === 'user')
+    if (last?.content) {
+      e.preventDefault()
+      applyTextareaSnapshot(textareaEl.value, last.content, last.content.length)
+      return
+    }
+  }
+  if (slashOpen.value && e.key === 'Escape') {
+    e.preventDefault()
+    slashDismissed.value = true
+    return
+  }
   if (showSlash.value) {
     const len = filteredSlashCommands.value.length
     if (e.key === 'ArrowDown' && len > 0) {
@@ -658,16 +763,15 @@ function onKeydown(e: KeyboardEvent) {
       slashActiveIdx.value = (slashActiveIdx.value - 1 + len) % len
       return
     }
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      slashDismissed.value = true
-      return
-    }
     if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && len > 0) {
       const picked = filteredSlashCommands.value[slashActiveIdx.value]
       if (picked) {
         e.preventDefault()
-        pickSlash(picked.name)
+        if (e.key === 'Enter' && draft.value === `/${picked.name}` && !picked.inputHint && !isCoarsePointer()) {
+          void submit(false)
+        } else {
+          pickSlash(picked.name)
+        }
         return
       }
     }
@@ -706,9 +810,9 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 function pickSlash(name: string) {
-  draft.value = `/${name} `
-  slashDismissed.value = false
-  textareaEl.value?.focus()
+  const text = `/${name} `
+  applyTextareaSnapshot(textareaEl.value, text, text.length)
+  textareaEl.value?.focus({ preventScroll: true })
 }
 
 function pickMention(agentId: string) {
@@ -829,10 +933,36 @@ watch(
   },
 )
 
+async function reviseQueue(itemId: string, value: string | number, expected: QueueItem[]) {
+  const threadId = activeThread.value?.id
+  if (!threadId) return
+  try {
+    await dispatchCommand('thread.queue.revise', {
+      threadId, itemId, expected,
+      ...(typeof value === 'string' ? { content: value } : { position: value }),
+    })
+  } catch {
+    studio.setError(tr('队列已变化，请重新操作'))
+  }
+}
+
 async function clearQueue() {
   if (!activeThread.value) return
-  queueExpanded.value = false
-  await dispatchCommand('thread.queue.clear', { threadId: activeThread.value.id })
+  const threadId = activeThread.value.id
+  const epoch = studio.sessionEpoch
+  const { seq } = await dispatchCommand<{ seq?: number }>('thread.queue.clear', { threadId })
+  if (!seq || epoch !== studio.sessionEpoch) return
+  scratch.flash(tr('队列已清空'), async () => {
+    const { review } = await dispatchCommand<{ review?: QueueItem[] }>('thread.queue.undo', { threadId, seq })
+    if (!review?.length || epoch !== studio.sessionEpoch) return
+    const restored = review.map(item => item.content).join('\n\n')
+    if (studio.activeThreadId === threadId) draft.value = [draft.value, restored].filter(Boolean).join('\n\n')
+    else {
+      const prior = pending.get(threadId) || { text: '', files: [], quotes: [], caret: 0, sources: [] }
+      remember(threadId, { ...prior, text: [prior.text, restored].filter(Boolean).join('\n\n') })
+    }
+    scratch.flash(tr('队列已变化，内容已放回原会话输入框'))
+  })
 }
 
 async function prioritizeQueueItem(itemId: string, interrupt = false) {
@@ -1041,6 +1171,7 @@ function refreshModelOptions() {
         :running="Boolean(activeThread?.running)"
         :catch-pulse="queueCatchPulse"
         :zap-pulse-id="zapPulseId"
+        @revise="reviseQueue"
         @prioritize="prioritizeQueueItem"
         @remove="removeQueueItem"
         @clear="clearQueue"
@@ -1050,6 +1181,7 @@ function refreshModelOptions() {
         v-if="showSlash"
         v-model:active-idx="slashActiveIdx"
         :commands="filteredSlashCommands"
+        :agent-name="studio.agentById.get(slashAgentId)?.name"
         :query="slashQuery"
         @pick="pickSlash"
       />
@@ -1133,17 +1265,24 @@ function refreshModelOptions() {
             @cancel="cancelUpload"
           />
 
+          <div v-if="quotes.length" class="quotes">
+            <div v-for="(q, i) in quotes" :key="i" class="quote-chip">
+              <button type="button" :disabled="!q.source" :title="q.text" @click="locateQuote(q)">{{ q.text }}</button>
+              <button type="button" :aria-label="tr('移除引用')" @click="quotes.splice(i, 1)"><X :size="14" /></button>
+            </div>
+          </div>
           <div v-if="uploadedFiles.length" class="attach-bar">
             <div v-for="f in uploadedFiles" :key="f.path" class="attach-chip">
               <FileText :size="12" class="attach-ic" />
-              <span class="attach-name" :title="f.path">{{ f.name }}</span>
+              <button type="button" class="attach-name" :title="f.path" @click="studio.openFile(f.path)">{{ f.name }}</button>
               <span class="attach-size mono">{{ formatFileSize(f.size) }}</span>
-              <button type="button" class="attach-rm" :title="tr('移除附件')" @click="removeUploadedFile(f.path); restoreChatFocus()">
+              <button type="button" class="attach-rm" :title="tr('移除附件')" @click="detach(f)">
                 <X :size="11" />
               </button>
             </div>
           </div>
 
+          <div v-if="!drawerOpen && slashInputHint" class="slash-input-hint" role="status">{{ slashInputHint }}</div>
           <textarea
             ref="textareaEl"
             v-model="draft"
@@ -1290,6 +1429,9 @@ function refreshModelOptions() {
               ]"
               class="foot-right"
             >
+              <AccountQuotaStatus v-if="currentAgent" :backend="currentAgent.backend" :agent-id="currentAgent.id"
+                :agent-name="currentAgent.name" :model="currentModelValue" :active="openMenu === 'quota'"
+                @toggle="toggleMenu('quota')" />
               <button v-if="!studio.isMobile" ref="usageTrigger" type="button" class="icon-btn opt-trigger usage-trigger"
                 :class="{ active: openMenu === 'usage' }" :title="tr('会话用量与设置')"
                 :aria-label="tr('会话用量与设置')" aria-haspopup="dialog" :aria-expanded="openMenu === 'usage'"
@@ -1345,6 +1487,11 @@ function refreshModelOptions() {
 </template>
 
 <style scoped>
+.quotes { max-height: 18dvh; overflow: auto; }
+.quote-chip { display:flex; align-items:center; background:var(--accent-soft); border-radius:10px; margin-bottom:4px; }
+.quote-chip button { padding:8px; color:var(--ink-secondary); }
+.quote-chip button:first-child { flex:1; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
 .stash-chat {
   width: auto; min-width: var(--ui-control-h-sm); padding: 0 7px; gap: 4px; flex-shrink: 0;
   font-size: var(--ui-font-sub); color: var(--accent-color); border-radius: var(--radius-pill);
@@ -1510,6 +1657,12 @@ function refreshModelOptions() {
   100% { opacity: 0; }
 }
 
+.slash-input-hint {
+  color: var(--ink-secondary);
+  font-size: var(--ui-font-sub);
+  padding: 4px 12px;
+  overflow-wrap: anywhere;
+}
 .composer-input {
   width: 100%;
   min-height: var(--ui-control-h-sm);

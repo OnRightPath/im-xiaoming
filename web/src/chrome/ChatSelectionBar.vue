@@ -97,7 +97,7 @@ async function saveToScratch() {
 function quoteInChat() {
   const d = draft.value
   if (!d) return
-  studio.insertQuote(d.fullText || d.quote)
+  studio.insertQuote(d.fullText || d.quote, d.turnId)
   studio.selectionDraft = null
 }
 </script>

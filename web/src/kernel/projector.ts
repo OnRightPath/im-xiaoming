@@ -502,6 +502,13 @@ export function reduceEvent(
       break
     }
 
+    case 'turn.background': {
+      if (covered) break
+      const turn = findTurn(state, ev.threadId, ev.turnId)
+      if (turn?.status === 'streaming') turn.background = true
+      break
+    }
+
     case 'turn.context': {
       const turn = ev.threadId && !covered ? findTurn(state, ev.threadId, ev.turnId) : undefined
       if (turn?.status === 'streaming' && (p.contextSize > 0 || p.contextUsed > 0)) {
@@ -568,6 +575,7 @@ export function reduceEvent(
       const finalStatus = p.status || (ev.kind === 'turn.interrupted' ? 'cancelled' : 'done')
       if (turn) {
         turn.status = finalStatus
+        turn.background = false
         if (ev.kind === 'turn.interrupted' && typeof p.recoveryForTurnId === 'string' && p.recoveryForTurnId) {
           turn.recoveryForTurnId = p.recoveryForTurnId
         }
@@ -635,6 +643,11 @@ export function reduceEvent(
       break
     }
 
+    case 'turn.queue_revised': {
+      const th = findThread(state, ev.threadId)
+      if (th && Array.isArray(p.items) && p.items.length) th.queue = p.items.map((item: { id: string; content: string }) => ({ ...item }))
+      break
+    }
     case 'turn.queue_prioritized': {
       const th = findThread(state, ev.threadId)
       if (th && th.queue && th.queue.length > 1 && p.id) {

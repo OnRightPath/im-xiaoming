@@ -52,6 +52,7 @@ type Container struct {
 	Server      *transport.Server
 
 	reaperStop     chan struct{}
+	stopIndexer    func()
 	reaperDone     chan struct{}
 	reaperStopOnce sync.Once
 }
@@ -307,6 +308,7 @@ func Build(cfg config.Config) (*Container, error) {
 		Auth:        auth,
 		Server:      srv,
 		reaperStop:  reaperStop,
+		stopIndexer: srv.StartSearchIndexer(),
 		reaperDone:  reaperDone,
 	}, nil
 }
@@ -351,6 +353,9 @@ func (c *Container) Handler() http.Handler {
 }
 
 func (c *Container) Close() {
+	if c.stopIndexer != nil {
+		c.stopIndexer()
+	}
 	if c.reaperStop != nil {
 		c.reaperStopOnce.Do(func() {
 			close(c.reaperStop)

@@ -38,6 +38,8 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		return nil
 	}
 	switch {
+	case u.SessionInfoUpdate != nil && curTurn != nil:
+		curTurn.lifecycle.observe(u.SessionInfoUpdate.Meta)
 	case u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil:
 		txt := u.AgentMessageChunk.Content.Text.Text
 		if curTurn != nil && curTurn.textUnmasker != nil {
@@ -113,10 +115,22 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 	case u.AvailableCommandsUpdate != nil:
 		cmds := make([]actor.SlashCommand, 0, len(u.AvailableCommandsUpdate.AvailableCommands))
 		for _, cmd := range u.AvailableCommandsUpdate.AvailableCommands {
-			cmds = append(cmds, actor.SlashCommand{Name: cmd.Name, Description: cmd.Description})
+			name := strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/")
+			if !actor.IsSlashCommand("/"+name) || strings.ContainsAny(name, " \t\r\n") {
+				continue
+			}
+			command := actor.SlashCommand{Name: name, Description: cmd.Description}
+			if cmd.Input != nil && cmd.Input.Unstructured != nil {
+				command.InputHint = cmd.Input.Unstructured.Hint
+			}
+			cmds = append(cmds, command)
 		}
 		c.stateMu.Lock()
 		c.meta.Commands = cmds
+		if c.commandsReady != nil {
+			close(c.commandsReady)
+			c.commandsReady = nil
+		}
 		c.stateMu.Unlock()
 	case u.ConfigOptionUpdate != nil:
 		updated := extractConfigOptions(u.ConfigOptionUpdate.ConfigOptions)

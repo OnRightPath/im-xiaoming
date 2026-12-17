@@ -429,6 +429,11 @@ func (s *Service) collectAgentOutcome(userID int64, threadID, userTurnID string)
 			parts = append(parts, txt)
 		}
 		switch t.Status {
+		case "paused", "blocked", "limited":
+			lastStatus = store.RunStatusFailed
+			if lastErr == "" {
+				lastErr = "agent turn " + t.Status
+			}
 		case "error":
 			lastStatus = store.RunStatusFailed
 			if lastErr == "" {

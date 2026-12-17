@@ -81,7 +81,7 @@ func TestAgentAuthACPVerifiesBeforeStoringCredentials(t *testing.T) {
 	ag := &store.AgentRecord{ID: "fixture", Backend: "custom-acp", Command: authFixture(t, "acp")}
 	status := s.Status(context.Background(), tc, ag)
 	require.Equal(t, "signedOut", status.State)
-	require.Equal(t, []AuthMethod{{"fixture-key", "Fixture key"}}, status.Methods)
+	require.Equal(t, []AuthMethod{{Kind: "credentials", ID: "fixture-key", Name: "Fixture key"}}, status.Methods)
 
 	for _, tcKey := range []struct{ value, phase string }{{"rejected", "failed"}, {"fixture", "succeeded"}} {
 		start, err := s.Start(tc, ag, "fixture-key")

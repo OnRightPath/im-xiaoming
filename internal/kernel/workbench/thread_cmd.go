@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -393,6 +394,60 @@ func (s *Service) threadReview(tc *tenant.Context, raw json.RawMessage) (map[str
 	return map[string]any{"ok": true, "updated": updated, "seq": lastSeq}, nil
 }
 
+// Compare the complete displayed queue under the dequeue lock. A stale edit
+// cannot replace a newly added message or resurrect an already executing one.
+func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+	var p struct {
+		ThreadID string                 `json:"threadId"`
+		Expected []projection.QueueItem `json:"expected"`
+		ItemID   string                 `json:"itemId"`
+		Content  *string                `json:"content"`
+		Position *int                   `json:"position"`
+	}
+	if err := decodePayload(raw, &p); err != nil || p.ThreadID == "" || p.ItemID == "" || (p.Content == nil) == (p.Position == nil) {
+		return nil, fmt.Errorf("%w: invalid queue change", policy.ErrInvalidInput)
+	}
+	var seq uint64
+	err := s.actor.WithThreadLock(tc.UserID, p.ThreadID, func() error {
+		st, err := s.proj.StateFor(tc.UserID)
+		if err != nil {
+			return err
+		}
+		th, ok := st.GetThread(p.ThreadID)
+		if !ok || !slices.Equal(th.Queue, p.Expected) {
+			return fmt.Errorf("%w: queue changed", policy.ErrInvalidInput)
+		}
+		q := th.Queue
+		i := slices.IndexFunc(q, func(it projection.QueueItem) bool { return it.ID == p.ItemID })
+		if i < 0 {
+			return fmt.Errorf("%w: queue item missing", policy.ErrNotFound)
+		}
+		if p.Content != nil {
+			text := strings.TrimSpace(*p.Content)
+			if text == "" {
+				return fmt.Errorf("%w: empty message", policy.ErrInvalidInput)
+			}
+			q[i].Content = text
+		} else {
+			n := *p.Position
+			if n < 0 || n >= len(q) {
+				return fmt.Errorf("%w: invalid position", policy.ErrInvalidInput)
+			}
+			item := q[i]
+			q = slices.Insert(slices.Delete(q, i, i+1), n, item)
+		}
+		ev, err := s.journal.Append(tc, journal.EventTurnQueueRevised, th.WorkspaceID, th.ID, "", tc.Username, map[string]any{"items": q})
+		if err == nil {
+			seq = ev.Seq
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"seq": seq}, nil
+}
+
 func (s *Service) threadQueuePrioritize(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID  string `json:"threadId"`
@@ -524,9 +579,10 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 // into a new independent thread preserving all prior turns.
 func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		ThreadID   string `json:"threadId"`
-		UpToTurnID string `json:"upToTurnId"`
-		Title      string `json:"title"`
+		ThreadID    string `json:"threadId"`
+		UpToTurnID  string `json:"upToTurnId"`
+		ExcludeTurn bool   `json:"excludeTurn"`
+		Title       string `json:"title"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
@@ -549,6 +605,10 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 	upTo := strings.TrimSpace(p.UpToTurnID)
 	foundUpTo := upTo == ""
 	for _, t := range turns {
+		if upTo != "" && t.ID == upTo && p.ExcludeTurn {
+			foundUpTo = true
+			break
+		}
 		copied = append(copied, t)
 		if upTo != "" && t.ID == upTo {
 			foundUpTo = true

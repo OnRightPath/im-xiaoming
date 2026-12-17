@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { turnStopLabel } from '@/kernel/turnStatus'
+import { useUiStore } from '@/stores/uiStore'
+import { apiPost } from '@/kernel/protocol'
 import { t as tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CornerDownLeft, Folder, Search, Users, X } from 'lucide-vue-next'
@@ -10,14 +13,16 @@ import { isImeComposingEvent } from '@/utils/imeGuard'
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 const studio = useStudioStore()
+const ui = useUiStore()
 
-type SearchFilter = 'all' | 'attention' | 'workspaces' | 'archived'
+type SearchFilter = 'all' | 'attention' | 'workspaces' | 'archived' | 'current'
 
 interface ResultItem {
   key: string
   kind: 'thread' | 'workspace'
   section: string
   title: string
+  turnId?: string
   subtitle: string
   badge?: string
   badgeTone?: 'running' | 'review' | 'err' | 'archived'
@@ -26,11 +31,68 @@ interface ResultItem {
   workspace?: WorkspaceView
 }
 
-const query = ref('')
-const filter = ref<SearchFilter>('all')
+const query = ref(ui.searchPosition.query)
+const filter = ref<SearchFilter>(ui.searchPosition.filter as SearchFilter)
 const activeIndex = ref(0)
 const inputEl = ref<HTMLInputElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
+
+interface Hit { threadId: string; turnId: string; snippet: string; semantic: boolean }
+interface SearchResponse { hits: Hit[]; available: boolean; partial: boolean }
+const exact = ref<Hit[]>([])
+const related = ref<Hit[]>([])
+const available = ref(false)
+const status = ref('')
+const busy = ref(false)
+let controller: AbortController | undefined
+const ranked = computed(() => {
+  const hits = new Map<string, Hit & { score: number }>()
+  for (const list of [exact.value, related.value]) {
+    list.forEach((hit, rank) => {
+      const prior = hits.get(hit.threadId)
+      hits.set(hit.threadId, { ...(prior ?? hit), score: (prior?.score ?? 0) + 1 / (61 + rank) })
+    })
+  }
+  return hits
+})
+
+async function searchBody(semantic: boolean) {
+  const q = query.value.trim()
+  if (!q || busy.value || filter.value === 'workspaces') return
+  const signal = controller?.signal
+  const threads = studio.projected.threads.filter(t => {
+    if (filter.value === 'current') return t.id === studio.activeThreadId
+    if (filter.value === 'archived') return t.archived
+    if (filter.value === 'attention') return !t.archived && (t.running || studio.isThreadUnreviewed(t))
+    return true
+  }).map(t => t.id)
+  busy.value = true
+  status.value = semantic ? tr('正在生成向量…') : tr('正在搜索正文…')
+  try {
+    const data = await apiPost<SearchResponse>('/api/query/search', { q, threads, semantic }, signal)
+    if (signal?.aborted) return
+    available.value = data.available
+    const selected = results.value[activeIndex.value]?.key
+    if (semantic) related.value = data.hits
+    else exact.value = data.hits
+    if (selected && activeIndex.value > 0) activeIndex.value = Math.max(0, results.value.findIndex(r => r.key === selected))
+    status.value = data.partial ? tr('仅显示已索引的消息，请在系统管理中查看自动索引设置') : ''
+  } catch {
+    if (!signal?.aborted) status.value = semantic ? tr('语义搜索不可用，已保留关键词结果') : tr('正文搜索不可用')
+  } finally {
+    if (!signal?.aborted) busy.value = false
+  }
+}
+
+watch([query, filter], (_, __, cleanup) => {
+  controller = new AbortController()
+  exact.value = []
+  related.value = []
+  status.value = ''
+  available.value = busy.value = false
+  const timer = setTimeout(() => void searchBody(false), 180)
+  cleanup(() => { clearTimeout(timer); controller?.abort() })
+})
 
 function workspaceNameOf(wsId?: string) {
   if (!wsId) return tr("默认工作区")
@@ -64,8 +126,7 @@ function toThreadItem(t: ThreadView, section: string): ResultItem {
     badgeTone = 'running'
   } else if (studio.isThreadUnreviewed(t)) {
     const status = t.lastCompletedStatus
-    badge = status === 'interrupted' ? tr("已中断") : status === 'cancelled' ? tr("已中止")
-      : status === 'error' ? tr("异常") : tr("待验收")
+    badge = turnStopLabel(status) || tr("待验收")
     badgeTone = status === 'error' || status === 'interrupted' ? 'err' : 'review'
   } else if (t.archived) {
     badge = tr("已归档")
@@ -76,7 +137,10 @@ function toThreadItem(t: ThreadView, section: string): ResultItem {
     kind: 'thread',
     section,
     title: t.title || tr("新对话"),
-    subtitle: workspaceNameOf(t.workspaceId),
+    turnId: ranked.value.get(t.id)?.turnId,
+    subtitle: ranked.value.has(t.id)
+      ? (ranked.value.get(t.id)?.semantic ? tr('含义相近') + ' · ' : '') + ranked.value.get(t.id)!.snippet
+      : workspaceNameOf(t.workspaceId),
     badge,
     badgeTone,
     time: formatShortTime(t.updatedAt),
@@ -117,20 +181,28 @@ const results = computed<ResultItem[]>(() => {
   const q = query.value.trim().toLowerCase()
   const out: ResultItem[] = []
 
-  const allActive = studio.allActiveThreads
+  const score = (t: ThreadView) => (t.title?.toLowerCase().includes(q) ? 1 : 0) + (ranked.value.get(t.id)?.score ?? 0)
+  const order = (a: ThreadView, b: ThreadView) => score(b) - score(a)
+  const allActive = q ? [...studio.allActiveThreads].sort(order) : studio.allActiveThreads
   const allArchived = studio.projected.threads
     .filter((t) => Boolean(t.archived))
-    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .sort((a, b) => (q && order(a, b)) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
 
   const matchThread = (t: ThreadView) => {
     if (!q) return true
     const wsName = workspaceNameOf(t.workspaceId).toLowerCase()
-    return (t.title || '').toLowerCase().includes(q) || wsName.includes(q)
+    return (t.title || '').toLowerCase().includes(q) || wsName.includes(q) || ranked.value.has(t.id)
   }
 
   const matchWorkspace = (w: WorkspaceView) => {
     if (!q) return true
     return w.name.toLowerCase().includes(q) || (w.path || '').toLowerCase().includes(q)
+  }
+
+  if (filter.value === 'current') {
+    const current = studio.projected.threads.find(t => t.id === studio.activeThreadId)
+    if (current && matchThread(current)) out.push(toThreadItem(current, tr('当前对话')))
+    return out
   }
 
   if (filter.value === 'workspaces') {
@@ -251,7 +323,15 @@ function selectItem(item: ResultItem, e?: MouseEvent) {
     }
   }
   if (item.kind === 'thread' && item.thread) {
-    void studio.jumpToThread(item.thread.id)
+    void studio.jumpToThread(item.thread.id).then(async () => {
+      if (!item.turnId) return
+      await nextTick()
+      requestAnimationFrame(() => {
+        const turn = document.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(item.turnId!)}"]`)
+        turn?.scrollIntoView({ block: 'center' })
+        turn?.animate?.([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], 1800)
+      })
+    })
     if (studio.isMobile) studio.railOpen = false
   } else if (item.kind === 'workspace' && item.workspace) {
     void studio.setRailFilterWorkspace(item.workspace.id)
@@ -283,7 +363,7 @@ function onKeydown(e: KeyboardEvent) {
     }
     return
   }
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
     const picked = results.value[activeIndex.value]
     if (picked) {
       e.preventDefault()
@@ -295,14 +375,17 @@ function onKeydown(e: KeyboardEvent) {
 function splitHighlight(text: string): { text: string; hit: boolean }[] {
   const q = query.value.trim()
   if (!q) return [{ text, hit: false }]
-  const lower = text.toLowerCase()
-  const qLower = q.toLowerCase()
-  const idx = lower.indexOf(qLower)
-  if (idx < 0) return [{ text, hit: false }]
+  const terms = q.split(/\s+/).map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const pattern = new RegExp(terms.join('|'), 'giu')
   const parts: { text: string; hit: boolean }[] = []
-  if (idx > 0) parts.push({ text: text.slice(0, idx), hit: false })
-  parts.push({ text: text.slice(idx, idx + q.length), hit: true })
-  if (idx + q.length < text.length) parts.push({ text: text.slice(idx + q.length), hit: false })
+  let offset = 0
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0
+    if (index > offset) parts.push({ text: text.slice(offset, index), hit: false })
+    parts.push({ text: match[0], hit: true })
+    offset = index + match[0].length
+  }
+  if (offset < text.length) parts.push({ text: text.slice(offset), hit: false })
   return parts
 }
 
@@ -318,11 +401,16 @@ useModalDialog({
 })
 
 onMounted(() => {
-  void nextTick(() => inputEl.value?.focus())
+  void nextTick(() => {
+    inputEl.value?.focus()
+    if (listEl.value) listEl.value.scrollTop = ui.searchPosition.top
+    activeIndex.value = Math.min(ui.searchPosition.index, Math.max(0, results.value.length - 1))
+  })
   document.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
+  ui.searchPosition = { query: query.value, filter: filter.value, index: activeIndex.value, top: listEl.value?.scrollTop || 0 }
   document.removeEventListener('keydown', onKeydown)
 })
 </script>
@@ -338,7 +426,8 @@ onBeforeUnmount(() => {
           v-model="query"
           type="text"
           class="palette-input"
-          :placeholder="tr('搜索会话或目录…')"
+          :placeholder="tr('搜索会话、正文或目录…')"
+          maxlength="256"
           autocomplete="off"
           spellcheck="false"
         />
@@ -357,6 +446,7 @@ onBeforeUnmount(() => {
       <!-- Island 2: Detached Suspended Results Sheet (10px air gap lets blurred stage breathe through) -->
       <div class="crystal-island palette-sheet">
         <div class="palette-filters" role="tablist">
+          <button type="button" role="tab" :aria-selected="filter === 'current'" class="filter-link" :class="{ active: filter === 'current' }" @click="filter = 'current'">{{ tr("当前对话") }}</button>
           <button type="button" role="tab" :aria-selected="filter === 'all'" class="filter-link" :class="{ active: filter === 'all' }" @click="filter = 'all'"> {{ tr("全部") }} </button>
           <button
             v-if="attentionCount > 0"
@@ -381,6 +471,12 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
+        <div v-if="available || status" class="search-status" role="status">
+          <button v-if="available" type="button" class="filter-link" :disabled="busy" @click="searchBody(true)">
+            {{ tr('语义搜索') }}
+          </button>
+          {{ status || tr('点击将搜索词发送至百炼，按量计费') }}
+        </div>
         <div ref="listEl" class="palette-results">
           <template v-if="groupedSections.length > 0">
             <div v-for="sec in groupedSections" :key="sec.title" class="res-group">
@@ -436,6 +532,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.search-status { padding: 6px 16px; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.search-status button { min-height: 44px; color: var(--accent); }
 /* Full-viewport luminous blur scrim — dissolves background distractions while keeping crystal clarity */
 .search-backdrop {
   position: fixed;

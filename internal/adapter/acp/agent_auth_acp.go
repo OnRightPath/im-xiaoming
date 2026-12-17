@@ -221,6 +221,7 @@ func loginMethods(ag *store.AgentRecord, advertised []sdk.AuthMethod) []acpLogin
 	seen := map[string]bool{}
 	add := func(m acpLoginMethod) {
 		if m.ID != "" && len(m.ID) <= 128 && m.Name != "" && len(m.Name) <= 160 && !seen[m.ID] && len(out) < 24 {
+			m.Kind = m.kind
 			out = append(out, m)
 			seen[m.ID] = true
 		}
@@ -234,7 +235,7 @@ func loginMethods(ag *store.AgentRecord, advertised []sdk.AuthMethod) []acpLogin
 	for _, m := range advertised {
 		switch {
 		case m.Agent != nil:
-			add(acpLoginMethod{AuthMethod: AuthMethod{m.Agent.Id, m.Agent.Name}, kind: "agent"})
+			add(acpLoginMethod{AuthMethod: AuthMethod{ID: m.Agent.Id, Name: m.Agent.Name}, kind: "agent"})
 		case m.Terminal != nil:
 			// A package launcher (npx etc.) must opt in to one exact command
 			// via its registered launch arguments instead of interpreting ACP data.
@@ -242,7 +243,7 @@ func loginMethods(ag *store.AgentRecord, advertised []sdk.AuthMethod) []acpLogin
 			if name == "npx" || name == "npm" || name == "sh" || name == "bash" || len(m.Terminal.Env) > 0 || len(m.Terminal.Args) > 16 {
 				continue
 			}
-			add(acpLoginMethod{AuthMethod: AuthMethod{m.Terminal.Id, m.Terminal.Name}, kind: "terminal", bin: ag.Command, args: append(append([]string{}, ag.Args...), m.Terminal.Args...)})
+			add(acpLoginMethod{AuthMethod: AuthMethod{ID: m.Terminal.Id, Name: m.Terminal.Name}, kind: "terminal", bin: ag.Command, args: append(append([]string{}, ag.Args...), m.Terminal.Args...)})
 		case m.EnvVar != nil:
 			fields := []AuthField{}
 			for _, v := range m.EnvVar.Vars {
@@ -260,7 +261,7 @@ func loginMethods(ag *store.AgentRecord, advertised []sdk.AuthMethod) []acpLogin
 				fields = append(fields, AuthField{v.Name, label})
 			}
 			if len(fields) > 0 && len(fields) <= 8 {
-				add(acpLoginMethod{AuthMethod: AuthMethod{m.EnvVar.Id, m.EnvVar.Name}, kind: "credentials", fields: fields})
+				add(acpLoginMethod{AuthMethod: AuthMethod{ID: m.EnvVar.Id, Name: m.EnvVar.Name}, kind: "credentials", fields: fields})
 			}
 		}
 	}

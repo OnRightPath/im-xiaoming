@@ -60,14 +60,14 @@ var safeIdentRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 // Service is the domain Application Command Service between HTTP transport and the Kernel.
 // Every state mutation passes through validation, PolicyGate authorization, and durable Journal logging.
 type Service struct {
-	cfg           config.Config
-	control       *store.ControlStore
-	journal       *journal.Engine
-	proj          *projection.Engine
-	workspace     *workspace.Manager
-	policy        *policy.Gate
-	actor         *actor.Runtime
-	pricing       *pricing.Syncer
+	cfg             config.Config
+	control         *store.ControlStore
+	journal         *journal.Engine
+	proj            *projection.Engine
+	workspace       *workspace.Manager
+	policy          *policy.Gate
+	actor           *actor.Runtime
+	pricing         *pricing.Syncer
 	privacy         *privacy.Guard
 	sysRuntime      SystemRuntime
 	agentRuntime    AgentRuntimeController
@@ -171,6 +171,28 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.fileWrite(tc, raw)
 	case "workspace.dir.create":
 		return s.dirCreate(tc, raw)
+	case "workspace.file.trash", "workspace.file.restore":
+		var req struct{ WorkspaceID, Path, Token string }
+		if err := decodePayload(raw, &req); err != nil {
+			return nil, err
+		}
+		if (req.Token != "") != (cmdType == "workspace.file.restore") {
+			return nil, policy.ErrInvalidInput
+		}
+		dir, err := s.ResolveWorkspaceDir(tc, req.WorkspaceID)
+		if err != nil {
+			return nil, err
+		}
+		token, err := s.workspace.Trash(tc, dir, req.Path, req.Token)
+		if err != nil {
+			return nil, err
+		}
+		op := "delete"
+		if req.Token != "" {
+			op = "restore"
+		}
+		_, err = s.journal.Append(tc, journal.EventWorkspaceFileMutated, req.WorkspaceID, "", "", tc.Username, map[string]string{"op": op, "path": req.Path})
+		return map[string]any{"token": token, "journalFailed": err != nil}, nil
 	case "workspace.file.delete":
 		return s.fileDelete(tc, raw)
 	case "workspace.git.commit":
@@ -202,10 +224,22 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.threadCancel(tc, raw)
 	case "thread.review":
 		return s.threadReview(tc, raw)
+	case "thread.queue.revise":
+		return s.threadQueueRevise(tc, raw)
 	case "thread.queue.prioritize":
 		return s.threadQueuePrioritize(tc, raw)
 	case "thread.queue.remove":
 		return s.threadQueueRemove(tc, raw)
+	case "thread.queue.undo":
+		var req struct {
+			ThreadID string
+			Seq      uint64
+		}
+		if err := decodePayload(raw, &req); err != nil {
+			return nil, err
+		}
+		items, err := s.actor.UndoClear(tc, req.ThreadID, req.Seq)
+		return map[string]any{"review": items}, err
 	case "thread.queue.clear":
 		return s.threadQueueClear(tc, raw)
 	case "thread.permission.decide":

@@ -79,6 +79,8 @@ func (s *turnStream) onEvent(ev StreamEvent) {
 			s.batcher.Flush()
 			s.write(journal.EventTurnToolEvent, ev.Data)
 		}
+	case "background":
+		s.write(journal.EventTurnBackground, struct{}{})
 	case "context":
 		s.write(journal.EventTurnContextUpdated, ev.Data)
 	case "plan":

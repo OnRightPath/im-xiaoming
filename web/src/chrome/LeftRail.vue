@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import { turnStopLabel } from '@/kernel/turnStatus'
+import { useUiStore } from '@/stores/uiStore'
+import { useScratchStore } from '@/stores/scratchStore'
+const uiState = useUiStore()
+const notices = useScratchStore()
 import { useI18n } from '@/i18n'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -206,10 +211,7 @@ function formatShortTime(ts?: string) {
 function statusLabelOf(t: ThreadView) {
   if (t.running) return tr("运行中")
   if (studio.isThreadUnreviewed(t)) {
-    if (t.lastCompletedStatus === 'error') return tr("异常")
-    if (t.lastCompletedStatus === 'interrupted') return tr("已中断")
-    if (t.lastCompletedStatus === 'cancelled') return tr("已中止")
-    return tr("待验收")
+    return turnStopLabel(t.lastCompletedStatus) || tr("待验收")
   }
   return formatShortTime(t.updatedAt)
 }
@@ -280,8 +282,14 @@ async function setThreadArchived(threadId: string, archived: boolean, e?: MouseE
     const next = new Set(archivingIds.value)
     next.add(threadId)
     archivingIds.value = next
+    const epoch = studio.sessionEpoch
     setTimeout(() => {
-      void studio.setThreadArchived(threadId, true).finally(() => {
+      if (studio.sessionEpoch !== epoch) return
+      void studio.setThreadArchived(threadId, true).then(() => {
+        if (studio.sessionEpoch === epoch && studio.threadById.get(threadId)?.archived) {
+          notices.flash(tr('会话已归档'), () => studio.setThreadArchived(threadId, false))
+        }
+      }).finally(() => {
         const cleaned = new Set(archivingIds.value)
         cleaned.delete(threadId)
         archivingIds.value = cleaned
@@ -746,7 +754,8 @@ onBeforeUnmount(() => {
                   :size="14"
                 />
                 <GitBranch v-if="t.parentThreadId" :size="11" class="branch-ic" :title="tr('分支对话')" />
-                <span class="session-title">{{ t.title }}</span>
+                <span v-if="uiState.pendingThreads.has(t.id)" class="unsent">{{ tr('未发送') }}</span>
+              <span class="session-title">{{ t.title }}</span>
                 <div class="thread-ops">
                   <button
                     v-if="studio.isThreadUnreviewed(t)"
@@ -850,6 +859,7 @@ onBeforeUnmount(() => {
                 :size="14"
               />
               <GitBranch v-if="t.parentThreadId" :size="11" class="branch-ic" :title="tr('分支对话')" />
+              <span v-if="uiState.pendingThreads.has(t.id)" class="unsent">{{ tr('未发送') }}</span>
               <span class="session-title">{{ t.title }}</span>
               <span v-if="!isAllMode && t.updatedAt" class="session-time inline-time">{{ formatShortTime(t.updatedAt) }}</span>
               <div class="thread-ops">
@@ -943,7 +953,8 @@ onBeforeUnmount(() => {
                     :name="findAgent(t.agentId)?.name || t.agentId"
                     :size="14"
                   />
-                  <span class="session-title">{{ t.title }}</span>
+                  <span v-if="uiState.pendingThreads.has(t.id)" class="unsent">{{ tr('未发送') }}</span>
+              <span class="session-title">{{ t.title }}</span>
                   <span v-if="t.updatedAt" class="session-time inline-time">{{ formatShortTime(t.updatedAt) }}</span>
                   <div class="thread-ops">
                     <button
@@ -1026,6 +1037,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.unsent { color: var(--accent-color); font-size: var(--ui-font-meta); white-space: nowrap; }
 .left-rail {
   width: var(--rail-width);
   flex-shrink: 0;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowUpToLine, ChevronDown, ChevronUp, Trash2, X, Zap } from 'lucide-vue-next'
 import type { QueueItem } from '@/kernel/types'
 
@@ -16,17 +16,38 @@ const emit = defineEmits<{
   'update:expanded': [val: boolean]
   prioritize: [itemId: string, interrupt: boolean]
   remove: [itemId: string]
+  revise: [itemId: string, value: string | number, expected: QueueItem[]]
   clear: []
 }>()
 
-const lastItem = computed(() =>
-  props.items.length ? props.items[props.items.length - 1] : null,
+const nextItem = computed(() =>
+  props.items.length ? props.items[0] : null,
 )
+const editing = ref('')
+const text = ref('')
+const snapshot = ref<QueueItem[]>([])
+const dragging = ref('')
+function start(item: QueueItem) {
+  editing.value = item.id
+  text.value = item.content
+  snapshot.value = props.items.map(i => ({ ...i }))
+}
+function save() {
+  if (!text.value.trim()) return
+  emit('revise', editing.value, text.value, snapshot.value)
+}
+watch(() => props.items, items => {
+  if (editing.value && items.some(i => i.id === editing.value && i.content === text.value.trim())) editing.value = ''
+}, { deep: true })
+function drop(index: number) {
+  if (dragging.value) emit('revise', dragging.value, index, snapshot.value)
+  dragging.value = ''
+}
 </script>
 
 <template>
   <div
-    v-if="items.length && lastItem"
+    v-if="items.length && nextItem"
     class="queue-dock"
     :class="{ expanded, 'catch-pulse': catchPulse }"
   >
@@ -57,30 +78,37 @@ const lastItem = computed(() =>
       </div>
 
       <div class="queue-list">
-        <div v-for="(item, idx) in items" :key="item.id" class="queue-item">
+        <div v-for="(item, idx) in items" :key="item.id" class="queue-item" :draggable="!editing" @dragend="dragging = ''"
+          @dragstart="dragging = item.id; snapshot = items.map(i => ({ ...i }))"
+          @dragover.prevent @drop.prevent="drop(idx)">
           <span class="queue-idx" :class="{ next: idx === 0 }">
             {{ idx === 0 ? tr("下一条") : `#${idx + 1}` }}
           </span>
-          <span class="queue-item-text" :title="item.content">{{ item.content }}</span>
+          <div v-if="editing === item.id">
+            <textarea v-model="text" :aria-label="tr('编辑排队消息')" />
+            <button type="button" @click="save">{{ tr('保存') }}</button>
+            <button type="button" @click="editing = ''">{{ tr('取消') }}</button>
+          </div>
+          <button v-else type="button" class="queue-item-text" :title="tr('编辑排队消息')" @click="start(item)">{{ item.content }}</button>
           <span v-if="idx === items.length - 1 && items.length > 1" class="queue-latest-tag"> {{ tr("最新") }} </span>
           <div class="queue-item-ops">
             <button
               v-if="idx > 0"
               type="button"
-              class="queue-act-btn"
+              class="queue-act-btn labeled"
               :title="tr('插队到最前（下一条执行）')"
               @click="emit('prioritize', item.id, false)"
             >
-              <ArrowUpToLine :size="12" />
+              <ArrowUpToLine :size="12" />{{ tr('接着做') }}
             </button>
             <button
               type="button"
-              class="queue-act-btn accent"
+              class="queue-act-btn accent labeled"
               :class="{ 'zap-spark': zapPulseId === item.id }"
               :title="running ? tr('立即插队（打断当前并马上执行）') : tr('置顶优先执行')"
               @click="emit('prioritize', item.id, running)"
             >
-              <Zap :size="12" />
+              <Zap :size="12" />{{ running ? tr('打断执行') : tr('置顶') }}
             </button>
             <button
               type="button"
@@ -95,7 +123,7 @@ const lastItem = computed(() =>
       </div>
     </div>
 
-    <!-- Collapsed Liquid Glass Queue Capsule (defaults to showing the LAST queued item) -->
+
     <div v-else class="queue-strip">
       <button
         type="button"
@@ -105,45 +133,9 @@ const lastItem = computed(() =>
       >
         <span class="queue-dot" />
         <span class="queue-label">{{ tr("排队") }} {{ items.length }}</span>
-        <span class="queue-preview">{{ lastItem.content }}</span>
+        <span>{{ tr("下一条") }}</span><span class="queue-preview">{{ nextItem.content }}</span>
       </button>
 
-      <div class="queue-strip-ops">
-        <button
-          v-if="items.length > 1"
-          type="button"
-          class="queue-act-btn"
-          :title="tr('将最新这条插队到最前（下一条执行）')"
-          @click="emit('prioritize', lastItem.id, false)"
-        >
-          <ArrowUpToLine :size="12" />
-        </button>
-        <button
-          type="button"
-          class="queue-act-btn accent"
-          :class="{ 'zap-spark': zapPulseId === lastItem.id }"
-          :title="running ? tr('立即插队（打断当前并马上执行这条）') : tr('立即优先执行')"
-          @click="emit('prioritize', lastItem.id, running)"
-        >
-          <Zap :size="12" />
-        </button>
-        <button
-          type="button"
-          class="queue-act-btn"
-          :title="items.length > 1 ? tr('展开全部 {0} 条', [items.length]) : tr('展开详情')"
-          @click="emit('update:expanded', true)"
-        >
-          <ChevronUp :size="13" />
-        </button>
-        <button
-          type="button"
-          class="queue-act-btn danger"
-          :title="tr('清空队列')"
-          @click="emit('clear')"
-        >
-          <Trash2 :size="12" />
-        </button>
-      </div>
     </div>
   </div>
 </template>
@@ -391,4 +383,8 @@ const lastItem = computed(() =>
     background: color-mix(in srgb, var(--bg-elevated) 92%, var(--glass-tint));
   }
 }
+.queue-item .labeled { width:auto; padding-inline:6px; gap:4px; font-size:var(--ui-font-control); white-space:nowrap; }
+.queue-item textarea { width:100%; color:var(--ink-primary); background:var(--bg-surface); }
+.queue-item-text { text-align:left; }
+@media(max-width:600px) { .queue-item {flex-wrap:wrap;} .queue-item-ops {margin-left:auto;} .queue-item .queue-act-btn {min-height:40px;} }
 </style>

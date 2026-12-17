@@ -545,6 +545,16 @@ func TestThreadQueueCommands_ViaWorkbenchDispatch(t *testing.T) {
 	_, err = j.Append(tc, journal.EventTurnQueued, "ws1", "th-q", "", "admin", map[string]string{"id": "q2", "content": "two"})
 	require.NoError(t, err)
 
+	change := json.RawMessage(`{"threadId":"th-q","itemId":"q1","expected":[{"id":"q1","content":"one"},{"id":"q2","content":"two"}],"content":"edited"}`)
+	_, err = svc.Dispatch(context.Background(), tc, "thread.queue.revise", change)
+	require.NoError(t, err)
+	_, err = svc.Dispatch(context.Background(), tc, "thread.queue.revise", change)
+	require.Error(t, err)
+	_, err = svc.Dispatch(context.Background(), tc, "thread.queue.revise", json.RawMessage(`{"threadId":"th-q","itemId":"q2","expected":[{"id":"q1","content":"edited"},{"id":"q2","content":"two"}],"position":0}`))
+	require.NoError(t, err)
+	revised, _ := p.StateFor(tc.UserID)
+	moved, _ := revised.GetThread("th-q")
+	require.Equal(t, "edited", moved.Queue[1].Content)
 	// Prioritize q2 -> moves to front.
 	res, err := svc.Dispatch(context.Background(), tc, "thread.queue.prioritize", json.RawMessage(`{"threadId":"th-q","itemId":"q2","interrupt":false}`))
 	require.NoError(t, err)

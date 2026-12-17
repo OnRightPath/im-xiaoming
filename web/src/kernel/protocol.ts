@@ -18,9 +18,10 @@ async function parseResponse<T>(res: Response): Promise<T> {
   }
 }
 
-export async function apiPost<T = any>(path: string, body: unknown): Promise<T> {
+export async function apiPost<T = any>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
+    signal,
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

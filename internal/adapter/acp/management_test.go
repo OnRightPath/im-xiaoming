@@ -186,3 +186,18 @@ func TestAgentAuth_ClonedIsolatedCodexHomeAllowedAndCrossPathRejected(t *testing
 	_, err = s.validateCodexHome(tc, ag)
 	require.ErrorIs(t, err, ErrAuthUnsupported)
 }
+
+func TestMiniMaxCustomLoginAndLegacyModel(t *testing.T) {
+	ag := &store.AgentRecord{Backend: "custom-acp", Command: "/usr/bin/mcode"}
+	methods := loginMethods(ag, nil)
+	require.Len(t, methods, 1)
+	require.Equal(t, []string{"login", "--no-browser"}, methods[0].args)
+	require.Equal(t, "terminal", methods[0].Kind)
+	const legacy = "m:minimax:MiniMax-M4:v:thinking"
+	const current = "minimax/MiniMax-M4"
+	meta := &actor.AgentMeta{ConfigOptions: []actor.ConfigOption{{ID: "model", CurrentValue: current}}}
+	require.Equal(t, current, resolveMiniMaxModel(ag, meta, legacy))
+	meta.ConfigOptions[0].Options = []actor.OptionChoice{{Value: legacy}}
+	require.Equal(t, legacy, resolveMiniMaxModel(ag, meta, legacy))
+	require.Equal(t, legacy, resolveMiniMaxModel(ag, nil, legacy))
+}

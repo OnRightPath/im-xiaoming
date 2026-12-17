@@ -23,6 +23,7 @@ const (
 	// Turn execution stream (user, direct agent, group agent, or subagent)
 	EventTurnUserMessage       EventKind = "turn.user_message"
 	EventTurnStarted           EventKind = "turn.started"
+	EventTurnBackground        EventKind = "turn.background"
 	EventTurnTextDelta         EventKind = "turn.text_delta"
 	EventTurnThoughtDelta      EventKind = "turn.thought_delta"
 	EventTurnToolEvent         EventKind = "turn.tool"
@@ -35,6 +36,7 @@ const (
 	EventTurnDeleted           EventKind = "turn.deleted"
 	EventTurnQueued            EventKind = "turn.queued"
 	EventTurnQueuePopped       EventKind = "turn.queue_popped"
+	EventTurnQueueRevised      EventKind = "turn.queue_revised"
 	EventTurnQueuePrioritized  EventKind = "turn.queue_prioritized"
 	EventTurnQueueCleared      EventKind = "turn.queue_cleared"
 

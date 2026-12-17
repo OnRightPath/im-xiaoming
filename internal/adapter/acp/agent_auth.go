@@ -37,6 +37,7 @@ type AuthField struct {
 }
 
 type AuthMethod struct {
+	Kind string `json:"kind,omitempty"`
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
@@ -376,7 +377,7 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 		if hasExtraSecrets || hasEnvKey {
 			return "configured", "", canManage
 		}
-		if hasLiveMeta && desc.ID != "kimi" {
+		if hasLiveMeta && desc.ID != "kimi" && desc.ID != "minimax" {
 			return "connected", "", canManage
 		}
 		return "signedOut", "", canManage
@@ -614,13 +615,13 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 				status.ActiveRelay = relay
 				status.State = "configured"
 				if s.writable(tc) {
-					status.Methods = []AuthMethod{{"chatgptDeviceCode", "ChatGPT 设备码"}, {"apiKey", "OpenAI API 密钥"}}
+					status.Methods = []AuthMethod{{Kind: "deviceCode", ID: "chatgptDeviceCode", Name: "ChatGPT 设备码"}, {Kind: "credentials", ID: "apiKey", Name: "OpenAI API 密钥"}}
 					status.CanLogout = true
 				}
 			} else {
 				status.State, _ = s.codexStatus(ctx, tc, ag)
 				if s.writable(tc) {
-					status.Methods = []AuthMethod{{"chatgptDeviceCode", "ChatGPT 设备码"}, {"apiKey", "OpenAI API 密钥"}}
+					status.Methods = []AuthMethod{{Kind: "deviceCode", ID: "chatgptDeviceCode", Name: "ChatGPT 设备码"}, {Kind: "credentials", ID: "apiKey", Name: "OpenAI API 密钥"}}
 					status.CanLogout = status.State == "connected" || status.State == "configured"
 				}
 			}
@@ -628,7 +629,7 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 	} else {
 		status.State, status.Methods, status.CanLogout = s.acpStatus(ctx, tc, ag)
 	}
-	if d := LookupProvider(ag); d != nil && d.ID == "kimi" {
+	if d := LookupProvider(ag); d != nil && (d.ID == "kimi" || d.ID == "minimax") {
 		if st, _, _ := s.QuickState(tc, ag); st == "signedOut" {
 			status.State = st
 			status.CanLogout = false

@@ -12,6 +12,8 @@ const props = defineProps<{
 }>()
 
 const showInput = ref(false)
+const pending = ref(false)
+const error = ref('')
 const formattedInput = computed(() => {
   const raw = props.permission.rawInput
   if (raw === undefined || raw === null) return ''
@@ -24,12 +26,20 @@ const formattedInput = computed(() => {
 })
 
 async function decide(optionId: string) {
-  await dispatchCommand('thread.permission.decide', {
-    threadId: props.threadId,
-    turnId: props.turnId,
-    requestId: props.permission.requestId,
-    optionId,
-  })
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    await dispatchCommand('thread.permission.decide', {
+      threadId: props.threadId,
+      turnId: props.turnId,
+      requestId: props.permission.requestId,
+      optionId,
+    })
+  } catch {
+    error.value = tr('审批提交失败，请重试')
+    pending.value = false
+  }
 }
 </script>
 
@@ -54,11 +64,15 @@ async function decide(optionId: string) {
         {{ permission.status === 'pending' ? tr("待裁决") : permission.status === 'approved' ? tr("已放行") : tr("已拦截") }}
       </span>
     </div>
+    <p v-if="permission.status === 'pending'" class="perm-summary">{{ tr("请确认操作范围及影响，再选择是否允许。") }}</p>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="pending && permission.status === 'pending'" role="status">{{ tr("正在提交…") }}</p>
     <pre v-if="showInput && formattedInput" class="perm-raw mono">{{ formattedInput }}</pre>
     <div v-if="permission.status === 'pending'" class="perm-actions">
       <button
         v-for="opt in permission.options"
         :key="opt.optionId"
+        :disabled="pending"
         type="button"
         class="btn btn-sm"
         :class="opt.optionId.startsWith('reject') ? 'btn-danger' : 'btn-primary'"

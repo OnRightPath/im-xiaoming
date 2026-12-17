@@ -21,7 +21,7 @@ describe('SettingsAgentsPane & SettingsAgentAuth', () => {
     apiGet.mockResolvedValue({
       state: 'signedOut',
       supportsRelay: true,
-      methods: [{ id: 'chatgptDeviceCode', name: 'ChatGPT 设备码' }],
+      methods: [{ id: 'chatgptDeviceCode', name: 'ChatGPT 设备码', kind: 'deviceCode' }],
       relayProfiles: [],
     })
     apiPost.mockResolvedValue({
@@ -44,6 +44,7 @@ describe('SettingsAgentsPane & SettingsAgentAuth', () => {
     await flushPromises()
     expect(apiGet).toHaveBeenCalledWith('/api/agent-auth/team-1')
     expect(view.text()).toContain('官方登录')
+    expect(view.text()).toContain('用 ChatGPT 账号登录')
     expect(view.text()).toContain('中转站连接')
     await view.findAll('button').find((button) => button.text().includes('ChatGPT 设备码'))!.trigger('click')
     await flushPromises()
@@ -64,7 +65,7 @@ describe('SettingsAgentsPane & SettingsAgentAuth', () => {
       supportsRelay: true,
       activeRelay: { profileId: 'relay-a', name: 'Primary Relay', baseUrl: 'https://relay.example.com/v1', hasKey: true },
       relayProfiles: relays,
-      methods: [{ id: 'chatgptDeviceCode', name: 'ChatGPT 设备码' }],
+      methods: [{ id: 'chatgptDeviceCode', name: 'ChatGPT 设备码', kind: 'deviceCode' }],
     })
     apiPost.mockResolvedValue({
       state: 'configured',
@@ -72,7 +73,7 @@ describe('SettingsAgentsPane & SettingsAgentAuth', () => {
       supportsRelay: true,
       activeRelay: { profileId: 'relay-b', name: 'Relay B', baseUrl: 'https://relay-b.example/v1', hasKey: true },
       relayProfiles: relays,
-      methods: [{ id: 'chatgptDeviceCode', name: 'ChatGPT 设备码' }],
+      methods: [{ id: 'chatgptDeviceCode', name: 'ChatGPT 设备码', kind: 'deviceCode' }],
     })
 
     const view = mount(SettingsAgentsPane, {

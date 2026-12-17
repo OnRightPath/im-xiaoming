@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { turnStopLabel } from '@/kernel/turnStatus'
+import { useUiStore } from '@/stores/uiStore'
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
 import { Check, Copy, GitBranch, Loader2, Quote, RotateCw, Trash2 } from 'lucide-vue-next'
@@ -28,6 +30,30 @@ const props = defineProps<{
 }>()
 const studio = useStudioStore()
 const copied = ref(false)
+const editing = ref(false)
+const editedText = ref('')
+const editBusy = ref(false)
+function editMessage() {
+  editedText.value = props.turn.content || ''
+  editing.value = true
+}
+async function sendEdited() {
+  const content = editedText.value.trim()
+  if (!content || editBusy.value) return
+  editBusy.value = true
+  let target = ''
+  try {
+    target = await studio.forkThread(props.turn.id, true)
+    if (!target) return
+    await studio.sendMessage(content)
+    editing.value = false
+  } catch {
+    if (target) useUiStore().editRecovery = { threadId: target, content }
+    studio.setError(tr('发送失败，修改内容仍保留'))
+  } finally {
+    editBusy.value = false
+  }
+}
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 
@@ -96,6 +122,16 @@ const visiblePermissions = computed(() =>
   layout.value.structured ? layout.value.pendingPermissions : props.turn.permissions || [],
 )
 
+const activityLabel = computed(() => {
+  const turn = props.turn
+  if (turn.status === 'streaming') {
+    if (turn.permissions?.some(p => p.status === 'pending')) return tr('等待审批')
+    return turn.background ? tr('后台执行中') : tr('执行中')
+  }
+  if (turn.status === 'done' && props.isLast && !props.askAnswered && effectiveAskCards.value.length) return tr('等待回复')
+  return turnStopLabel(turn.status)
+})
+
 const displayDeliverableContent = computed(() =>
   layout.value.deliverableTexts.join('\n\n'),
 )
@@ -117,7 +153,7 @@ const renderedSegments = computed<RenderedSegment[]>(() => {
 })
 
 const showStreamingPlaceholder = computed(() => {
-  if (props.turn.status !== 'streaming') return false
+  if (props.turn.status !== 'streaming' || props.turn.background) return false
   if (renderedSegments.value.length > 0) return false
   if (effectiveAskCards.value.length > 0) return false
   if (layout.value.promotedWhiteboards.length > 0) return false
@@ -162,7 +198,7 @@ function quoteTurnContent() {
     props.whiteboardAskHandler(quoted)
     return
   }
-  studio.insertQuote(content)
+  studio.insertQuote(content, props.turn.id)
 }
 
 async function copyAll() {
@@ -204,6 +240,7 @@ function captureTextSelection() {
     quote: quote.slice(0, 2400),
     fullText: raw,
     surroundingContext: extractSurroundingContext(props.turn.content || '', quote, 1800),
+    turnId: props.turn.id,
     artifactId: `thread:${props.turn.threadId}`,
     sourceLabel: studio.activeThread?.title || tr("对话片段"),
     sourceKind: 'thread',
@@ -258,11 +295,17 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- User Message: Original im 小明 Directional Frosted Glass Bubble (20px 20px 12px 20px) -->
-  <article v-if="turn.role === 'user'" class="turn-user" :class="{ 'turn-historical': isHistorical }">
+  <article :data-turn-id="turn.id" v-if="turn.role === 'user'" class="turn-user" :class="{ 'turn-historical': isHistorical }">
     <div class="user-wrap">
-      <div v-if="userHasMath" class="msg-card user-bubble math-text" v-html="renderedUserHtml" />
-      <div v-else class="msg-card user-bubble">{{ displayUserText }}</div>
+      <div v-if="editing" class="user-edit">
+        <textarea v-model="editedText" :aria-label="tr('编辑消息')" :disabled="editBusy" />
+        <button type="button" :disabled="editBusy || !editedText.trim()" @click="sendEdited">{{ tr('从这里分支并发送') }}</button>
+        <button type="button" :disabled="editBusy" @click="editing = false">{{ tr('取消') }}</button>
+      </div>
+      <div v-else-if="userHasMath" class="msg-card user-bubble math-text" v-html="renderedUserHtml" />
+      <button v-else type="button" class="msg-card user-bubble" @click="editMessage">{{ displayUserText }}</button>
       <div class="chat-meta-bar user-meta">
+        <button type="button" class="act-btn" :title="tr('编辑消息')" @click="editMessage">✎</button>
         <button type="button" class="act-btn" :class="{ copied }" :title="tr('复制')" @click="copyAll">
           <Check v-if="copied" :size="12" class="check-pop" />
           <Copy v-else :size="12" />
@@ -280,6 +323,7 @@ onBeforeUnmount(() => {
   <!-- Assistant Message: Original im 小明 Directional Frosted Glass Card (12px 20px 20px 20px) -->
   <article
     v-else
+    :data-turn-id="turn.id"
     class="turn-assistant" tabindex="0"
     :class="{ 'turn-historical': isHistorical }"
     @mouseup="onTextMouseUp"
@@ -299,13 +343,10 @@ onBeforeUnmount(() => {
           <span>{{ turn.actorName || actorAgent?.name || turn.actorId }}</span>
         </span>
         <span v-if="turn.model" class="meta-model mono">{{ turn.model }}</span>
-        <span v-if="turn.status === 'streaming'" class="streaming-tag">
-          <span class="status-dot running" />
-          <span>{{ tr("执行中") }}</span>
+        <span v-if="activityLabel" :class="['error', 'cancelled', 'interrupted'].includes(turn.status) ? 'err-tag' : 'streaming-tag'">
+          <span v-if="turn.status === 'streaming'" class="status-dot running" />
+          <span>{{ activityLabel }}</span>
         </span>
-        <span v-else-if="turn.status === 'interrupted'" class="err-tag">{{ tr("已中断") }}</span>
-        <span v-else-if="turn.status === 'cancelled'" class="err-tag">{{ tr("已中止") }}</span>
-        <span v-else-if="turn.status === 'error'" class="err-tag">{{ tr("异常") }}</span>
       </div>
 
       <PlanStrip v-if="turn.plan?.length" :steps="turn.plan" />
@@ -418,6 +459,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.user-edit { display: grid; gap: 8px; width: min(100%, 600px); }
+.user-edit textarea { min-height: 100px; color: var(--ink-primary); background: var(--glass-bg-dialog); border: 1px solid var(--glass-border); border-radius: 12px; padding: 10px; }
 /* Shared directional liquid glass plate contract — zero per-bubble backdrop-filter
    readbacks so 50+ scrolling messages stay locked at 60/120fps over the living sky */
 .msg-card {

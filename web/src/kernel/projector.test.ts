@@ -3,6 +3,25 @@ import { createEmptyState, recomputeUsageWindows, reduceEvent } from './projecto
 import { renderMarkdown } from './markdown'
 
 describe('Event-Sourced Client Projector', () => {
+  it('keeps background output live until completion and ignores stale activity', () => {
+    const state = createEmptyState()
+    let seq = 0
+    function emit(kind: string, payload = {}) {
+      reduceEvent(state, { kind, payload, seq: ++seq, id: String(seq), threadId: 'th', turnId: 'reply', actorId: 'agent', ts: '2026-12-16T00:00:00Z' })
+    }
+    emit('thread.created', { id: 'th', workspaceId: 'ws', kind: 'direct', agentId: 'agent', queue: [] })
+    emit('turn.started')
+    emit('turn.background')
+    emit('turn.text_delta', { text: 'late' })
+    const turn = state.turnsByThread.th[0]
+    expect(turn).toMatchObject({ background: true, status: 'streaming', content: 'late' })
+    expect(state.threads[0].running).toBe(true)
+    emit('turn.completed', { status: 'paused' })
+    emit('turn.background')
+    expect(turn).toMatchObject({ background: false, status: 'paused' })
+    expect(state.threads[0]).toMatchObject({ running: false, lastCompletedStatus: 'paused' })
+  })
+
   it('keeps the latest context reading when a reply is interrupted', () => {
     const state = createEmptyState()
     const base = { threadId: 'thread', turnId: 'reply', actorId: 'agent', ts: new Date().toISOString() }

@@ -185,7 +185,51 @@ func (r *Runtime) ClearQueuedMessages(tc *tenant.Context, threadID string) (uint
 	if err != nil {
 		return 0, 0, err
 	}
+	undo := &clearedQueue{seq: ev.Seq, items: th.Queue, workspace: th.WorkspaceID}
+	r.queueUndo.Store(key, undo)
+	time.AfterFunc(30*time.Second, func() { r.queueUndo.CompareAndDelete(key, undo) })
 	return ev.Seq, cleared, nil
+}
+
+type clearedQueue struct {
+	seq       uint64
+	items     []projection.QueueItem
+	workspace string
+}
+
+// Restore while the queue worker is still running. Once idle, hand the text
+// back for review instead of starting an unexpected new run.
+func (r *Runtime) UndoClear(tc *tenant.Context, threadID string, seq uint64) ([]projection.QueueItem, error) {
+	key := runKey(tc.UserID, threadID)
+	unlock := r.lockThreadQueue(key)
+	defer unlock()
+	value, ok := r.queueUndo.Load(key)
+	if !ok || value.(*clearedQueue).seq != seq {
+		return nil, fmt.Errorf("%w: expired undo", policy.ErrInvalidInput)
+	}
+	old := value.(*clearedQueue)
+	st, err := r.proj.StateFor(tc.UserID)
+	if err != nil {
+		return nil, err
+	}
+	th, ok := st.GetThread(threadID)
+	if !ok || th.WorkspaceID != old.workspace {
+		return nil, policy.ErrNotFound
+	}
+	if !r.queueUndo.CompareAndDelete(key, old) {
+		return nil, policy.ErrInvalidInput
+	}
+	if !r.IsThreadActive(tc.UserID, threadID) || len(th.Queue) != 0 || th.Archived {
+		return old.items, nil
+	}
+	var batch []journal.BatchEvent
+	for _, it := range old.items {
+		batch = append(batch, journal.BatchEvent{Kind: journal.EventTurnQueued, WorkspaceID: th.WorkspaceID, ThreadID: threadID, ActorID: tc.Username, Payload: it})
+	}
+	if _, err = r.journal.AppendBatchForUser(tc.UserID, batch); err != nil {
+		return old.items, nil
+	}
+	return nil, nil
 }
 
 var errClientIDConflict = fmt.Errorf("%w: clientId already used for a different message", policy.ErrInvalidInput)
