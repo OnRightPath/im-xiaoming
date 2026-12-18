@@ -178,11 +178,8 @@ func TestThreadFork_PreservesCompactToolsPlanAndSnapshot(t *testing.T) {
 	assistant := turns[1]
 	require.Len(t, assistant.Tools, 1)
 	require.Equal(t, "edit_file", assistant.Tools[0].Title)
-	require.Nil(t, assistant.Tools[0].RawOutput, "fork must drop heavy rawOutput")
-	rawMap, ok := assistant.Tools[0].RawInput.(map[string]any)
-	require.True(t, ok, "fork must preserve path metadata in rawInput")
-	require.Equal(t, "/abs/repo/config.go", rawMap["file_path"])
-	require.NotContains(t, rawMap, "content", "fork must strip heavy file content from rawInput")
+	require.NotNil(t, assistant.Tools[0].ActionContext)
+	require.Contains(t, assistant.Tools[0].ActionContext.Paths, projection.ToolActionPath{Path: "/abs/repo/config.go", Explicit: true})
 	require.Len(t, assistant.Plan, 1)
 	require.Equal(t, "更新配置", assistant.Plan[0].Content)
 	require.NotNil(t, assistant.Snapshot)

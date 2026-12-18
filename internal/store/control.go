@@ -210,6 +210,11 @@ type UserRecord struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
+// IsIsolated is deliberately fail-closed across profile/configuration changes.
+func (a *AgentRecord) IsIsolated() bool {
+	return a != nil && (a.Backend == "isolated" || strings.HasPrefix(a.ID, "isolated-") || strings.HasPrefix(a.Command, "isolated:"))
+}
+
 type AgentRecord struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`

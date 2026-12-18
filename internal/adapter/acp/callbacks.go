@@ -28,6 +28,15 @@ func (c *connClient) emit(ev actor.StreamEvent) {
 	}
 }
 
+func (c *connClient) emitMessageText(t *turnTrack, txt string) {
+	if t.textUnmasker != nil {
+		txt = t.textUnmasker.Write(txt)
+	}
+	if txt != "" {
+		c.emit(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": txt}})
+	}
+}
+
 func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification) error {
 	u := n.Update
 	c.stateMu.RLock()
@@ -38,16 +47,27 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		return nil
 	}
 	switch {
-	case u.SessionInfoUpdate != nil && curTurn != nil:
-		curTurn.lifecycle.observe(u.SessionInfoUpdate.Meta)
+	case u.SessionInfoUpdate != nil:
+		c.stateMu.Lock()
+		c.sessionWork.apply(u.SessionInfoUpdate.Meta)
+		curTurn = c.turn
+		c.stateMu.Unlock()
+		if curTurn != nil {
+			curTurn.lifecycle.observe(u.SessionInfoUpdate.Meta)
+		}
 	case u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil:
 		txt := u.AgentMessageChunk.Content.Text.Text
-		if curTurn != nil && curTurn.textUnmasker != nil {
-			txt = curTurn.textUnmasker.Write(txt)
+		if curTurn == nil {
+			return nil
 		}
-		if txt != "" {
-			c.emit(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": txt}})
+		if curTurn.codexPlan != nil {
+			var entries []sdk.PlanEntry
+			txt, entries = curTurn.codexPlan.consume(u.AgentMessageChunk)
+			if entries != nil {
+				c.publishPlan(curTurn, entries)
+			}
 		}
+		c.emitMessageText(curTurn, txt)
 	case u.AgentThoughtChunk != nil && u.AgentThoughtChunk.Content.Text != nil:
 		txt := u.AgentThoughtChunk.Content.Text.Text
 		if curTurn != nil && curTurn.thoughtUnmasker != nil {
@@ -57,19 +77,19 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 			c.emit(actor.StreamEvent{Type: "thought_delta", Data: map[string]string{"text": txt}})
 		}
 	case u.ToolCall != nil:
-		c.flushStreamUnmaskers()
+		c.flushStream()
 		tc := u.ToolCall
 		title := tc.Title
 		if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
 			title = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, title)
 		}
-		c.emitToolPlan(string(tc.ToolCallId), title, tc.RawInput)
+		c.emitToolPlan(curTurn, string(tc.ToolCallId), title, tc.RawInput)
 		c.emit(actor.StreamEvent{Type: "tool_call", Data: map[string]any{
 			"toolCallId": string(tc.ToolCallId), "title": title, "kind": string(tc.Kind),
 			"status": string(tc.Status), "rawInput": tc.RawInput, "rawOutput": tc.RawOutput,
 		}})
 	case u.ToolCallUpdate != nil:
-		c.flushStreamUnmaskers()
+		c.flushStream()
 		tc := u.ToolCallUpdate
 		m := map[string]any{"toolCallId": string(tc.ToolCallId)}
 		if tc.RawInput != nil {
@@ -84,9 +104,9 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 				title = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, title)
 			}
 			m["title"] = title
-			c.emitToolPlan(string(tc.ToolCallId), title, tc.RawInput)
+			c.emitToolPlan(curTurn, string(tc.ToolCallId), title, tc.RawInput)
 		} else {
-			c.emitToolPlan(string(tc.ToolCallId), "", tc.RawInput)
+			c.emitToolPlan(curTurn, string(tc.ToolCallId), "", tc.RawInput)
 		}
 		if tc.Kind != nil {
 			m["kind"] = string(*tc.Kind)
@@ -96,22 +116,22 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		}
 		c.emit(actor.StreamEvent{Type: "tool_update", Data: m})
 	case u.Plan != nil:
-		c.flushStreamUnmaskers()
-		c.emitPlanEntries(u.Plan.Entries)
+		c.flushStream()
+		c.emitPlanEntries(curTurn, u.Plan.Entries)
 	case u.PlanUpdate != nil:
-		c.flushStreamUnmaskers()
+		c.flushStream()
 		plan := u.PlanUpdate.Plan
 		switch {
 		case plan.Items != nil:
-			c.emitPlanEntries(plan.Items.Entries)
+			c.emitPlanEntries(curTurn, plan.Items.Entries)
 		case plan.Markdown != nil:
-			c.emitPlanEntries(markdownPlanEntries(plan.Markdown.Content))
+			c.emitPlanEntries(curTurn, markdownPlanEntries(plan.Markdown.Content))
 		default:
-			c.emitPlanEntries(nil)
+			c.emitPlanEntries(curTurn, nil)
 		}
 	case u.PlanRemoved != nil:
-		c.flushStreamUnmaskers()
-		c.emitPlanEntries(nil)
+		c.flushStream()
+		c.emitPlanEntries(curTurn, nil)
 	case u.AvailableCommandsUpdate != nil:
 		cmds := make([]actor.SlashCommand, 0, len(u.AvailableCommandsUpdate.AvailableCommands))
 		for _, cmd := range u.AvailableCommandsUpdate.AvailableCommands {
@@ -203,6 +223,9 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	c.stateMu.RLock()
 	t := c.turn
 	c.stateMu.RUnlock()
+	if c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat) {
+		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
+	}
 	if t != nil && t.req.AutoApprove {
 		for _, opt := range req.Options {
 			if opt.Kind == sdk.PermissionOptionKindAllowOnce || opt.Kind == sdk.PermissionOptionKindAllowAlways {
@@ -247,6 +270,9 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 }
 
 func (c *connClient) ReadTextFile(ctx context.Context, req sdk.ReadTextFileRequest) (sdk.ReadTextFileResponse, error) {
+	if c.agent.IsIsolated() {
+		return sdk.ReadTextFileResponse{}, tenant.ErrForbidden
+	}
 	target := req.Path
 	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
 		target = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, target)
@@ -436,6 +462,9 @@ func readBoundedTextLinesFromFile(f *os.File, linePtr, limitPtr *int, maxBytes i
 }
 
 func (c *connClient) WriteTextFile(_ context.Context, req sdk.WriteTextFileRequest) (sdk.WriteTextFileResponse, error) {
+	if c.agent.IsIsolated() {
+		return sdk.WriteTextFileResponse{}, tenant.ErrForbidden
+	}
 	target := req.Path
 	content := req.Content
 	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {

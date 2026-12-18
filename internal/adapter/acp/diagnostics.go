@@ -129,6 +129,13 @@ func (a *Adapter) EvictAgent(agentID string, includeInFlight bool) int {
 	}
 	target := strings.TrimSpace(agentID)
 	a.mu.Lock()
+	if includeInFlight {
+		for run := range a.guestRuns {
+			if run.agentID == target {
+				run.cancel()
+			}
+		}
+	}
 	var evicted []*connClient
 	for k, c := range a.conns {
 		if k.agentID != target {
@@ -227,6 +234,10 @@ func (a *Adapter) TestAgent(ctx context.Context, tc *tenant.Context, ag *store.A
 		return res
 	}
 	resolved, found := ResolveExecutable(ag.Command)
+	if ag.IsIsolated() {
+		_, found = a.isolatedProfile(ag.ID)
+		resolved = ag.Command
+	}
 	res.CommandFound = found
 	res.ResolvedCommand = resolved
 	if !found {

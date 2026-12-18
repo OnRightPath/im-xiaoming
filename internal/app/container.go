@@ -202,6 +202,10 @@ func Build(cfg config.Config) (*Container, error) {
 
 	// Production seeds ONLY real verified host ACP agents; studio-agent is only seeded in tests.
 	acp.SeedAgents(ctrl, cfg.StudioAgentBin, cfg.ManagedCodexAccountsDir)
+	if err := acpAdapter.RegisterIsolated(filepath.Join(cfg.DataDir, "isolated-agents.json")); err != nil {
+		slog.Error("isolated profiles unavailable", "err", err)
+	}
+	rt.SetPatchDir(filepath.Join(cfg.DataDir, "private-patches"))
 	acp.SeedRelayProfilesFromAgents(ctrl)
 	if cfg.StudioAgentBin == "" {
 		acp.SeedDefaultMCPServers(ctrl)

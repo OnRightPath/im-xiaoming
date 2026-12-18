@@ -224,6 +224,10 @@ func (r *Runtime) UndoClear(tc *tenant.Context, threadID string, seq uint64) ([]
 	}
 	var batch []journal.BatchEvent
 	for _, it := range old.items {
+		// An unbound legacy edit cannot safely be replayed as a new enqueue.
+		if it.IsolatedTargets == nil {
+			return old.items, nil
+		}
 		batch = append(batch, journal.BatchEvent{Kind: journal.EventTurnQueued, WorkspaceID: th.WorkspaceID, ThreadID: threadID, ActorID: tc.Username, Payload: it})
 	}
 	if _, err = r.journal.AppendBatchForUser(tc.UserID, batch); err != nil {
@@ -253,15 +257,15 @@ func (r *Runtime) commitSend(userID int64, id, content string, events []journal.
 	return SendResult{TurnID: id, Duplicate: previous != nil}, nil
 }
 
-func (r *Runtime) enqueue(tc *tenant.Context, th *projection.ThreadView, id, content string, interrupt bool) (SendResult, error) {
+func (r *Runtime) enqueue(tc *tenant.Context, th *projection.ThreadView, item projection.QueueItem, interrupt bool) (SendResult, error) {
 	events := []journal.BatchEvent{{
 		Kind: journal.EventTurnQueued, WorkspaceID: th.WorkspaceID, ThreadID: th.ID,
-		ActorID: tc.Username, Payload: map[string]string{"id": id, "content": content},
+		ActorID: tc.Username, Payload: item,
 	}}
 	if interrupt {
 		events = append(events, journal.BatchEvent{
 			Kind: journal.EventTurnQueuePrioritized, WorkspaceID: th.WorkspaceID, ThreadID: th.ID,
-			ActorID: tc.Username, Payload: map[string]string{"id": id},
+			ActorID: tc.Username, Payload: map[string]string{"id": item.ID},
 		})
 	}
 	if th.Archived {
@@ -270,13 +274,12 @@ func (r *Runtime) enqueue(tc *tenant.Context, th *projection.ThreadView, id, con
 			ActorID: tc.Username, Payload: map[string]bool{"archived": false},
 		})
 	}
-	return r.commitSend(tc.UserID, id, content, events)
+	return r.commitSend(tc.UserID, item.ID, item.Content, events)
 }
 
 type queuedTurn struct {
-	userTurnID string
-	prompt     string
-	agentID    string
+	projection.QueueItem
+	agentID string
 }
 
 func (r *Runtime) retireActiveLocked(key string) {
@@ -383,7 +386,7 @@ func (r *Runtime) dequeue(tc *tenant.Context, threadID string) (queuedTurn, bool
 		{Kind: journal.EventTurnQueuePopped, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
 			ActorID: tc.Username, Payload: map[string]string{"id": next.ID}},
 		{Kind: journal.EventTurnUserMessage, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
-			TurnID: next.ID, ActorID: tc.Username, Payload: map[string]any{"content": next.Content, "awaitingStart": true}},
+			TurnID: next.ID, ActorID: tc.Username, Payload: next.UserMessage()},
 	}
 	if th.Archived {
 		events = append(events, journal.BatchEvent{
@@ -395,7 +398,7 @@ func (r *Runtime) dequeue(tc *tenant.Context, threadID string) (queuedTurn, bool
 	if err != nil {
 		return queuedTurn{}, false, err
 	}
-	return queuedTurn{userTurnID: next.ID, prompt: next.Content, agentID: th.AgentID}, true, nil
+	return queuedTurn{QueueItem: next, agentID: th.AgentID}, true, nil
 }
 
 // kickStrandedQueueLocked starts a draining worker if th has persisted unpromoted
@@ -415,7 +418,7 @@ func (r *Runtime) kickStrandedQueueLocked(tc *tenant.Context, th *projection.Thr
 	r.wg.Add(1)
 	r.mu.Unlock()
 
-	go r.runThreadLoop(ctx, tc, th.ID, "", "")
+	go r.runThreadLoop(ctx, tc, th.ID, projection.QueueItem{})
 	return true
 }
 

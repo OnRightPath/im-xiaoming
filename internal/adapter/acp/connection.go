@@ -16,6 +16,7 @@ import (
 
 	sdk "github.com/coder/acp-go-sdk"
 
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/privacyfs"
@@ -27,6 +28,9 @@ type turnTrack struct {
 	lifecycle        turnLifecycle
 	mu               sync.Mutex
 	req              actor.RunRequest
+	planToolCalls    map[string]string
+	lastPlan         []sdk.PlanEntry
+	codexPlan        *codexPlanStream
 	contextUsed      int64
 	contextSize      int64
 	costUSD          float64
@@ -51,6 +55,8 @@ func (t *turnTrack) snapshot() *actor.RunResult {
 }
 
 type connClient struct {
+	guest                 *isolated.Session
+	releaseGuest          func()
 	closeOnce             sync.Once
 	authBinding           string
 	configHash            string
@@ -97,9 +103,9 @@ type connClient struct {
 	sessionCachedTokens  int64
 	sessionTokensMissing bool
 	turn                 *turnTrack
+	sessionWork          sessionWork
 	meta                 *actor.AgentMeta
 	commandsReady        chan struct{}
-	planToolCalls        map[string]string
 
 	termMu                   sync.Mutex
 	termClosed               bool
@@ -199,6 +205,9 @@ func (c *connClient) snapshotMeta() *actor.AgentMeta {
 
 func (c *connClient) beginTurn(req actor.RunRequest) *turnTrack {
 	t := &turnTrack{req: req}
+	if useCodexPlan(req) {
+		t.codexPlan = &codexPlanStream{}
+	}
 	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
 		t.textUnmasker = c.adapter.privacy.NewStreamUnmasker(req.Tenant.UserID, req.ThreadID)
 		t.thoughtUnmasker = c.adapter.privacy.NewStreamUnmasker(req.Tenant.UserID, req.ThreadID)
@@ -212,17 +221,21 @@ func (c *connClient) beginTurn(req actor.RunRequest) *turnTrack {
 	t.tokenBaseMissing = c.sessionTokensMissing
 	c.sessionCostMissing = true
 	c.sessionTokensMissing = true
+	t.lifecycle.work = c.sessionWork.goalSnapshot()
 	c.turn = t
 	c.stateMu.Unlock()
 	return t
 }
 
-func (c *connClient) flushStreamUnmaskers() {
+func (c *connClient) flushStream() {
 	c.stateMu.RLock()
 	t := c.turn
 	c.stateMu.RUnlock()
 	if t == nil {
 		return
+	}
+	if t.codexPlan != nil {
+		c.emitMessageText(t, t.codexPlan.flush())
 	}
 	if t.thoughtUnmasker != nil {
 		if tail := t.thoughtUnmasker.Flush(); tail != "" {
@@ -284,6 +297,7 @@ func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState,
 	c.meta.CurrentMode = ""
 	c.meta.ConfigOptions = nil
 	c.acpSessionID = sid
+	c.sessionWork = sessionWork{}
 	c.appliedMode = ""
 	c.appliedModel = ""
 	c.appliedEffort = ""
@@ -369,6 +383,9 @@ func extractConfigOptions(opts []sdk.SessionConfigOption) []actor.ConfigOption {
 }
 
 func (c *connClient) sessionMCPServers() []sdk.McpServer {
+	if c != nil && c.agent.IsIsolated() {
+		return []sdk.McpServer{}
+	}
 	var servers []sdk.McpServer
 	if c != nil && c.adapter != nil && c.adapter.controlStore() != nil {
 		agentID := ""
@@ -548,6 +565,9 @@ func (c *connClient) close() { c.closeOnce.Do(c.shutdown) }
 func (c *connClient) shutdown() {
 	c.alive.Store(false)
 	c.closePipes()
+	if c.releaseGuest != nil {
+		c.releaseGuest()
+	}
 
 	c.termMu.Lock()
 	c.termClosed = true

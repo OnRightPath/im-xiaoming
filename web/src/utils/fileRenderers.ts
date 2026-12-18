@@ -6,6 +6,11 @@ export function formatFileBytes(n = 0): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+export function fileDownloadUrl(workspaceId: string, path: string): string {
+  const params = new URLSearchParams({ workspaceId, path, download: '1' })
+  return `/api/query/file/raw?${params.toString()}`
+}
+
 export function colIndexToLabel(idx: number): string {
   let n = idx + 1
   let label = ''

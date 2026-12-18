@@ -9,6 +9,7 @@ import {
   Check,
   Crosshair,
   ChevronDown,
+  Download,
   FilePlus2,
   FileText,
   Folder,
@@ -36,11 +37,15 @@ import { usePointing } from '@/pointing/usePointing'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
-import { handleEnterKey, isImeComposingEvent } from '@/utils/imeGuard'
+import { handleEnterKey } from '@/utils/imeGuard'
+import { registerCommand } from '@/shortcuts/registry'
+import { runLocalShortcut } from '@/shortcuts/registry'
+import { fileDownloadUrl } from '@/utils/fileRenderers'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import CanvasMore from './CanvasMore.vue'
 import { deleteDirectTextTarget } from './directDelete'
 const ArchiveSurface = defineAsyncComponent(() => import('./ArchiveSurface.vue'))
+const PatchSurface = defineAsyncComponent(() => import('./PatchSurface.vue'))
 const DiffSurface = defineAsyncComponent(() => import('./DiffSurface.vue'))
 const DocSurface = defineAsyncComponent(() => import('./DocSurface.vue'))
 const DocxSurface = defineAsyncComponent(() => import('./DocxSurface.vue'))
@@ -51,6 +56,9 @@ const TerminalSurface = defineAsyncComponent(() => import('./TerminalSurface.vue
 const WebSurface = defineAsyncComponent(() => import('./WebSurface.vue'))
 
 const studio = useStudioStore()
+const patchTurn = computed(() => studio.activePatchId
+  ? studio.activeTurns.find(turn => turn.patch?.id === studio.activePatchId)
+  : undefined)
 const stage = useStageStore()
 const scratch = useScratchStore()
 
@@ -114,6 +122,7 @@ const activeFileName = computed(() => {
   return parts[parts.length - 1] || studio.activeFilePath
 })
 const quickFiles = computed(() => entries.value.filter((e) => !e.isDir).slice(0, 4))
+const fileDownloadHref = (path: string) => fileDownloadUrl(studio.activeWorkspace?.id || '', path)
 
 const pointing = usePointing(
   () => studio.activeFilePath,
@@ -474,16 +483,6 @@ async function removeFile(item: FileNode) {
   await loadDir(currentDir.value)
 }
 
-function onGlobalKeydown(ev: KeyboardEvent) {
-  if (stage.activeSpoke !== 'canvas' || stage.canvasLens !== 'files') return
-  if (!((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter')) return
-  if (isImeComposingEvent(ev)) return
-  if (pointing.openAnchors.value.length && !pointing.activePick.value) {
-    ev.preventDefault()
-    void pointing.applyOpenBatch()
-  }
-}
-
 watch(
   [() => studio.activeWorkspace?.id, () => studio.sessionEpoch],
   () => {
@@ -570,6 +569,7 @@ watch(
     if (!latest) return
     if (
       latest.kind === 'workspace.file_mutated' ||
+      latest.kind === 'turn.patch' ||
       latest.kind === 'snapshot.created' ||
       latest.kind === 'snapshot.restored'
     ) {
@@ -581,7 +581,6 @@ watch(
 )
 
 let drawerDismissBound = false
-let filesKeydownBound = false
 
 function onDocPointerDown(ev: Event) {
   if (drawerMenuOpen.value && drawerMenuAnchorEl.value && !drawerMenuAnchorEl.value.contains(ev.target as Node)) {
@@ -596,24 +595,9 @@ function setDrawerDismissListener(active: boolean) {
   else document.removeEventListener('pointerdown', onDocPointerDown)
 }
 
-function setFilesKeydownListener(active: boolean) {
-  if (active === filesKeydownBound || typeof window === 'undefined') return
-  filesKeydownBound = active
-  if (active) window.addEventListener('keydown', onGlobalKeydown)
-  else window.removeEventListener('keydown', onGlobalKeydown)
-}
-
 watch(drawerMenuOpen, (open) => {
   setDrawerDismissListener(open)
 })
-
-watch(
-  () => stage.canvasLens === 'files',
-  (isFiles) => {
-    setFilesKeydownListener(isFiles)
-  },
-  { immediate: true },
-)
 
 function startCreateFromMenu(mode: 'file' | 'dir') {
   drawerMenuOpen.value = false
@@ -631,8 +615,15 @@ function refreshDirFromMenu() {
 }
 
 let unregisterSurfaceCloser: (() => void) | null = null
+let unregisterApplyShortcut: (() => void) | null = null
 
 onMounted(() => {
+  unregisterApplyShortcut = registerCommand('canvas.apply', () => {
+    if (stage.activeSpoke === 'canvas' && stage.canvasLens === 'files'
+      && pointing.openAnchors.value.length && !pointing.activePick.value) {
+      void pointing.applyOpenBatch()
+    }
+  })
   unregisterSurfaceCloser = registerNativeOverlayCloser(() => {
     if (drawerMenuOpen.value) {
       drawerMenuOpen.value = false
@@ -657,7 +648,8 @@ onBeforeUnmount(() => {
   fileVersion++
   uploadAbortCtrl?.abort()
   uploadAbortCtrl = null
-  setFilesKeydownListener(false)
+  unregisterApplyShortcut?.()
+  unregisterApplyShortcut = null
   setDrawerDismissListener(false)
   if (unregisterSurfaceCloser) {
     unregisterSurfaceCloser()
@@ -674,7 +666,7 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- Preserve .live-canvas & .canvas-ops button[title="关闭画布"] for macOS & Android native client contracts -->
-  <section class="live-canvas surface-host" @pointerdown="pointing.activePick.value = null">
+  <section class="live-canvas surface-host" @pointerdown="pointing.activePick.value = null" @keydown="runLocalShortcut($event)">
     <div class="canvas-header">
       <div class="header-left">
         <button v-if="stage.canvasLens === 'files'" type="button"
@@ -823,6 +815,17 @@ onBeforeUnmount(() => {
               <Folder v-if="item.isDir" :size="13.5" class="ic-dir" />
               <FileText v-else :size="13.5" class="ic-file" />
               <span class="entry-name">{{ item.name }}</span>
+              <a
+                v-if="!item.isDir"
+                :href="fileDownloadHref(item.path)"
+                class="entry-download"
+                :title="tr('下载')"
+                :aria-label="tr('下载 {0}', [item.name])"
+                download
+                @click.stop
+              >
+                <Download :size="12" />
+              </a>
               <button type="button" class="entry-del" :title="tr('删除')" :aria-label="tr('删除')" @click.stop="removeFile(item)">
                 <Trash2 :size="11.5" />
               </button>
@@ -1002,6 +1005,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <PatchSurface
+        v-else-if="stage.canvasLens === 'diff' && patchTurn?.patch && studio.activeWorkspace"
+        :key="patchTurn.patch.id"
+        :review="patchTurn.patch"
+        :turn-id="patchTurn.id"
+        :thread-id="patchTurn.threadId"
+        :workspace-id="studio.activeWorkspace.id"
+        @close="studio.activePatchId = ''"
+      />
       <DiffSurface v-else-if="stage.canvasLens === 'diff'" />
       <TerminalSurface v-else-if="stage.canvasLens === 'terminal'" />
       <MonitorSurface v-else-if="stage.canvasLens === 'monitor'" />
@@ -1334,8 +1346,26 @@ onBeforeUnmount(() => {
   transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
 }
 .entry-row:hover .entry-del,
-.entry-row:focus-within .entry-del {
+.entry-row:focus-within .entry-del,
+.entry-row:hover .entry-download,
+.entry-row:focus-within .entry-download {
   opacity: 0.78;
+}
+.entry-download {
+  opacity: 0;
+  color: var(--vibrancy-text-muted, var(--ink-muted));
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.entry-download:hover {
+  opacity: 1 !important;
+  color: var(--accent-color);
+  background: var(--accent-soft);
 }
 .entry-del:hover {
   opacity: 1 !important;

@@ -15,6 +15,7 @@ import (
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/grouprouting"
+	"im-xiaoming/internal/pkg/runner"
 )
 
 const (
@@ -136,8 +137,14 @@ func (r *Runtime) popPendingAutoTitle(userID int64, threadID string) (string, bo
 	return v, ok
 }
 
+// Auto titles are bound to the completed invocation even if another message
+// arrives or the thread switches agents while the title is queued.
+type titleSource struct {
+	agentID, turnID, revision string
+}
+
 // triggerAutoTitleAsync generates a concise semantic title in the background without delaying the main turn.
-func (r *Runtime) triggerAutoTitleAsync(tc *tenant.Context, threadID, expectedCurrentTitle string) {
+func (r *Runtime) triggerAutoTitleAsync(tc *tenant.Context, threadID, expectedCurrentTitle string, source titleSource) {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -154,7 +161,7 @@ func (r *Runtime) triggerAutoTitleAsync(tc *tenant.Context, threadID, expectedCu
 		defer r.wg.Done()
 		ctx, cancel := context.WithTimeout(baseCtx, autoTitleTimeout)
 		defer cancel()
-		_, _ = r.generateThreadTitleInternal(ctx, tc, threadID, expectedCurrentTitle, true)
+		_, _ = r.generateThreadTitleInternal(ctx, tc, threadID, expectedCurrentTitle, &source)
 	}()
 }
 
@@ -162,10 +169,15 @@ func (r *Runtime) triggerAutoTitleAsync(tc *tenant.Context, threadID, expectedCu
 func (r *Runtime) GenerateThreadTitle(ctx context.Context, tc *tenant.Context, threadID string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, autoTitleTimeout)
 	defer cancel()
-	return r.generateThreadTitleInternal(runCtx, tc, threadID, "", false)
+	return r.generateThreadTitleInternal(runCtx, tc, threadID, "", nil)
 }
 
-func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Context, threadID, expectedTitle string, onlyIfUnchanged bool) (string, error) {
+func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Context, threadID, expectedTitle string, source *titleSource) (string, error) {
+	onlyIfUnchanged := source != nil
+	tc, err := r.refreshTenantContext(tc)
+	if err != nil {
+		return "", err
+	}
 	st, err := r.proj.StateFor(tc.UserID)
 	if err != nil {
 		return "", err
@@ -179,11 +191,59 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 		return th.Title, errors.New("no messages in thread")
 	}
 
+	agentID := th.AgentID
+	if source != nil {
+		agentID = source.agentID
+	}
+	ag := r.pickAgent(tc, agentID)
+	if ag == nil {
+		return "", errors.New("no enabled agent available")
+	}
+	if err := r.policy.AuthorizeTurn(tc, ag.ID, ag.DefaultModel); err != nil {
+		return "", err
+	}
+	cwd, err := r.resolveWorkspaceCWD(tc, th.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	profile := ProfileReview
+	revision := ""
+	if ag.IsIsolated() {
+		replyID := ""
+		if source != nil {
+			replyID, revision = source.turnID, source.revision
+		}
+		turns = approvedExchanges(turns, ag.ID, replyID)
+		if len(turns) == 0 {
+			return th.Title, errors.New("没有该隔离代理获准的对话内容")
+		}
+		if source == nil {
+			target, err := r.isolationTarget(ctx, tc, ag)
+			revision = target.Revision
+			if err != nil {
+				return "", err
+			}
+		}
+		if revision == "" {
+			return "", tenant.ErrForbidden
+		}
+		profile = ProfileTitle
+	} else {
+		// Never feed a private exchange to a native title task, including after
+		// changing the primary agent or manually regenerating the title.
+		if source != nil && source.revision != "" {
+			return "", tenant.ErrForbidden
+		}
+		turns = nativeHistory(turns)
+	}
 	var excerptParts []string
 	var firstUserMsg string
 	runeBudget := maxTitleExcerptRunes
 	for _, t := range turns {
 		body := strings.TrimSpace(t.Content)
+		if ag.IsIsolated() {
+			body = isolatedText(body, cwd)
+		}
 		if th.Kind == "group" && t.Role != "user" {
 			body = grouprouting.StripProtocolTags(body)
 		}
@@ -215,19 +275,9 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 		return th.Title, errors.New("no text content to title")
 	}
 
-	ag := r.pickAgent(tc, th.AgentID)
-	if ag == nil {
-		return "", errors.New("no enabled agent available")
+	if ag.IsIsolated() {
+		cwd = runner.Workdir
 	}
-	if err := r.policy.AuthorizeTurn(tc, ag.ID, ag.DefaultModel); err != nil {
-		return "", err
-	}
-
-	cwd, err := r.resolveWorkspaceCWD(tc, th.WorkspaceID)
-	if err != nil {
-		return "", err
-	}
-
 	ephemeralThreadID := "title-" + threadID + "-" + uuid.NewString()[:8]
 	defer r.transport.ResetThread(tc.UserID, ephemeralThreadID)
 
@@ -239,14 +289,15 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 
 	var out lockedBuilder
 	_, runErr := r.transport.RunTurn(ctx, RunRequest{
-		Tenant:      tc,
-		ThreadID:    ephemeralThreadID,
-		Agent:       ag,
-		CWD:         cwd,
-		Profile:     ProfileReview,
-		Prompt:      prompt,
-		AutoApprove: false,
-		Model:       ag.DefaultModel,
+		IsolationRevision: revision,
+		Tenant:            tc,
+		ThreadID:          ephemeralThreadID,
+		Agent:             ag,
+		CWD:               cwd,
+		Profile:           profile,
+		Prompt:            prompt,
+		AutoApprove:       false,
+		Model:             ag.DefaultModel,
 		OnEvent: func(ev StreamEvent) {
 			if ev.Type == "text_delta" {
 				if m, ok := ev.Data.(map[string]string); ok {

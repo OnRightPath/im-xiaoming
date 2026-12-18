@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Code2, Eye, GitCompare, Save } from 'lucide-vue-next'
 import { renderMarkdown } from '@/kernel/markdown'
 import type { AnchorView } from '@/kernel/types'
@@ -9,6 +9,7 @@ import { highlightHtmlAnchors } from '@/utils/highlightHtmlAnchors'
 import { highlightCodeToLinesAsync } from '@/utils/codeHighlight'
 import { computeLineDiff } from '@/pointing/inlineDiff'
 import type { PointPick, SymbolAction } from '@/pointing/types'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
 const props = defineProps<{
   filePath: string
@@ -33,6 +34,8 @@ const editMode = ref(false)
 const showCode = ref(false)
 const draft = ref(props.content)
 const readerEl = ref<HTMLElement | null>(null)
+const surfaceEl = ref<HTMLElement | null>(null)
+let unregisterSaveShortcut: (() => void) | null = null
 
 watch(
   [() => props.filePath, () => props.content, () => props.readOnly],
@@ -89,11 +92,16 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  unregisterSaveShortcut?.()
   highlightSeq++
   if (touchSelTimer !== null) {
     clearTimeout(touchSelTimer)
     touchSelTimer = null
   }
+})
+
+onMounted(() => {
+  unregisterSaveShortcut = registerCommand('file.save', saveDirect, surfaceEl.value)
 })
 
 const inlineDiff = computed(() => {
@@ -299,15 +307,12 @@ function saveDirect() {
 }
 
 function onTextareaKeydown(ev: KeyboardEvent) {
-  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
-    ev.preventDefault()
-    saveDirect()
-  }
+  runLocalShortcut(ev, 'file')
 }
 </script>
 
 <template>
-  <div class="doc-surface">
+  <div ref="surfaceEl" class="doc-surface">
     <div v-if="inlineDiff?.changed || isMarkdown || !readOnly" class="doc-float-bar">
       <div class="sub-left">
         <span v-if="inlineDiff?.changed" class="diff-pill">

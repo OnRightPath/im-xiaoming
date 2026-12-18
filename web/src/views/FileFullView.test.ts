@@ -49,6 +49,21 @@ describe('FileFullView guards', () => {
     }
   })
 
+  it('offers direct downloads from a standalone directory listing', async () => {
+    window.history.replaceState(null, '', '/?view=file&workspaceId=ws-1&path=.')
+    apiGetMock.mockImplementation((url: string) => url.startsWith('/api/query/file?')
+      ? Promise.resolve({ path: '.', kind: 'dir' })
+      : Promise.resolve({ entries: [{ name: 'bundle.zip', path: 'archives/bundle.zip', isDir: false, size: 12 }] }))
+
+    const wrapper = mount(FileFullView)
+    await flushPromises()
+
+    expect(wrapper.get('.ff-dir-download').attributes('href')).toBe(
+      '/api/query/file/raw?workspaceId=ws-1&path=archives%2Fbundle.zip&download=1',
+    )
+    wrapper.unmount()
+  })
+
   it('keeps edits made during save dirty and allows retry after a failed write', async () => {
     window.history.replaceState(null, '', '/?view=file&workspaceId=ws-1&path=test.txt')
     apiGetMock.mockResolvedValue({ kind: 'text', content: 'start' })

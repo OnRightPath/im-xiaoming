@@ -79,15 +79,20 @@ export function registerNativeOverlayCloser(closer: OverlayCloser): () => void {
   }
 }
 
-function closeTopOverlayImpl(): 'handled' | 'none' {
+export function closeRegisteredOverlay(): boolean {
   // LIFO order: most recently mounted/local popovers close before global shell modals/drawers.
   for (let i = overlayClosers.length - 1; i >= 0; i--) {
     try {
-      if (overlayClosers[i]()) return 'handled'
+      if (overlayClosers[i]()) return true
     } catch {
       // continue checking remaining closers
     }
   }
+  return false
+}
+
+function closeTopOverlayImpl(): 'handled' | 'none' {
+  if (closeRegisteredOverlay()) return 'handled'
   if (typeof document !== 'undefined') {
     const overlay = document.querySelector('[role="dialog"], [data-native-overlay="true"]')
     if (overlay) {

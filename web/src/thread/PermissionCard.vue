@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, ShieldAlert, ShieldCheck, ShieldOff } from 'lucide-vue-next'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { PermissionView } from '@/kernel/types'
@@ -14,7 +14,27 @@ const props = defineProps<{
 const showInput = ref(false)
 const pending = ref(false)
 const error = ref('')
+const files = ref<string[]>([])
+const history = ref(false)
+const query = ref('')
+const project = computed(() => {
+  const { kind, toolCallId, rawInput } = props.permission
+  if (kind !== 'project.export' || toolCallId || !rawInput || typeof rawInput !== 'object') return
+  const input = rawInput as { files?: string[], historyPairs?: number, target?: { remote?: string, image: string, hosts?: string[] } }
+  if (Array.isArray(input.files)) return { files: input.files, pairs: input.historyPairs || 0, target: input.target }
+})
+const matches = computed(() => {
+  const search = query.value.trim().toLowerCase()
+  return (project.value?.files || []).filter(name => name.toLowerCase().includes(search))
+})
+watch(() => props.permission.requestId, () => {
+  files.value = []
+  history.value = pending.value = false
+  query.value = error.value = ''
+  showInput.value = false
+})
 const formattedInput = computed(() => {
+  if (project.value) return props.permission.project ? JSON.stringify(props.permission.project, null, 2) : ''
   const raw = props.permission.rawInput
   if (raw === undefined || raw === null) return ''
   if (typeof raw === 'string') return raw
@@ -35,6 +55,9 @@ async function decide(optionId: string) {
       turnId: props.turnId,
       requestId: props.permission.requestId,
       optionId,
+      ...(project.value && optionId === 'allow_once'
+        ? { project: { files: [...files.value], history: history.value } }
+        : {}),
     })
   } catch {
     error.value = tr('审批提交失败，请重试')
@@ -44,7 +67,12 @@ async function decide(optionId: string) {
 </script>
 
 <template>
-  <div class="perm-card" :class="permission.status">
+  <div
+    class="perm-card"
+    :class="permission.status"
+    :data-shortcut-pending="permission.status === 'pending' ? '' : undefined"
+    :tabindex="permission.status === 'pending' ? -1 : undefined"
+  >
     <div class="perm-head">
       <ShieldAlert v-if="permission.status === 'pending'" :size="15" class="ic-warn" />
       <ShieldCheck v-else-if="permission.status === 'approved'" :size="15" class="ic-ok" />
@@ -64,7 +92,33 @@ async function decide(optionId: string) {
         {{ permission.status === 'pending' ? tr("待裁决") : permission.status === 'approved' ? tr("已放行") : tr("已拦截") }}
       </span>
     </div>
-    <p v-if="permission.status === 'pending'" class="perm-summary">{{ tr("请确认操作范围及影响，再选择是否允许。") }}</p>
+    <fieldset v-if="project && permission.status === 'pending'" class="project-export" :disabled="pending">
+      <legend>{{ tr("默认只发送当前消息。勾选后才会附带文件和历史。") }}</legend>
+      <div v-if="project.target" class="project-target">
+        {{ project.target.remote ? tr('远程 · {0}', [project.target.remote]) : tr('本机容器') }}
+        · {{ project.target.hosts?.join(' · ') || tr('已断网') }}
+        · {{ tr('镜像') }} <code>{{ project.target.image.replace(/^sha256:/, '').slice(0, 12) }}</code>
+      </div>
+      <label v-if="project.pairs">
+        <input v-model="history" type="checkbox">
+        {{ tr("附带该代理获准的最近对话") }} ({{ project.pairs }})
+      </label>
+      <details v-if="project.files.length">
+        <summary>{{ tr("选择文件") }} · {{ files.length }} / {{ project.files.length }}</summary>
+        <div class="project-filter">
+          <input v-model="query" type="search" class="field" :aria-label="tr('筛选文件')" :placeholder="tr('筛选文件')">
+          <button type="button" class="btn btn-sm" @click="files = [...new Set([...files, ...matches])]">{{ tr("全选匹配项") }}</button>
+          <button type="button" class="btn btn-sm" @click="files = []">{{ tr("清空") }}</button>
+        </div>
+        <div class="project-files mono">
+          <label v-for="name in matches" :key="name">
+            <input v-model="files" type="checkbox" :value="name">
+            <bdi>{{ name }}</bdi>
+          </label>
+        </div>
+      </details>
+    </fieldset>
+    <p v-else-if="permission.status === 'pending'" class="perm-summary">{{ tr("请确认操作范围及影响，再选择是否允许。") }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="pending && permission.status === 'pending'" role="status">{{ tr("正在提交…") }}</p>
     <pre v-if="showInput && formattedInput" class="perm-raw mono">{{ formattedInput }}</pre>
@@ -85,6 +139,31 @@ async function decide(optionId: string) {
 </template>
 
 <style scoped>
+.project-export {
+  min-width: 0;
+  margin: 8px 0;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+}
+.project-export legend { color: var(--ink-muted); margin-bottom: 6px; }
+.project-target { overflow-wrap: anywhere; line-height: 1.6; margin: 2px 0 6px; }
+.project-export summary { cursor: pointer; padding: 6px 0; }
+.project-filter, .project-export label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.project-filter { flex-wrap: wrap; }
+.project-filter input { flex: 1; min-width: 90px; }
+.project-files { max-height: 180px; overflow: auto; }
+.project-files input { flex-shrink: 0; }
+@media (pointer: coarse) {
+  .project-export label, .project-export summary, .project-filter .btn { min-height: 44px; }
+  .project-export summary { line-height: 32px; }
+}
 .perm-card {
   margin: 10px 0;
   padding: 11px 14px;

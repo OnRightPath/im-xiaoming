@@ -10,7 +10,9 @@ import (
 )
 
 const (
-	checkpointSchemaVersion = 6
+	// Version 8 adds bounded tool-action summaries. Older checkpoints replay from the
+	// journal so both these summaries and queued isolation targets are reconstructed.
+	checkpointSchemaVersion = 8
 	checkpointEventInterval = 2000
 	checkpointTurnThreshold = 50
 	checkpointMinInterval   = 60 * time.Second
@@ -33,9 +35,9 @@ type tenantEntry struct {
 type Engine struct {
 	journal *journal.Engine
 
-	mu        sync.RWMutex
-	entries   map[int64]*tenantEntry
-	recovered map[int64]bool
+	mu         sync.RWMutex
+	entries    map[int64]*tenantEntry
+	recovered  map[int64]bool
 	maxTenants int
 
 	// beforeReplayHook is an optional test-only barrier invoked during cold load before replay.
@@ -275,19 +277,19 @@ func (e *Engine) StateFor(userID int64) (*TenantState, error) {
 		}
 	}
 
-	for {
-		batch, err := e.journal.Replay(userID, cursor, 2000)
-		if err != nil {
-			abortLoad(err)
-			return nil, err
-		}
-		for _, ev := range batch {
-			ent.st.applyEventLocked(ev)
-			cursor = ev.Seq
-		}
-		if len(batch) < 2000 {
-			break
-		}
+	maxSeq, err := e.journal.LatestSeq(userID)
+	if err != nil {
+		abortLoad(err)
+		return nil, err
+	}
+	err = e.journal.ReplayRangeEach(userID, cursor, maxSeq, func(ev journal.Event) error {
+		ent.st.applyEventLocked(ev)
+		cursor = ev.Seq
+		return nil
+	})
+	if err != nil {
+		abortLoad(err)
+		return nil, err
 	}
 
 	// Capture pre-restart orphans and accepted-but-unstarted user turns strictly BEFORE closing

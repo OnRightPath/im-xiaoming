@@ -3,6 +3,7 @@ import { t as tr } from '@/i18n'
 import { computed, ref, watch } from 'vue'
 import { ArrowUpToLine, ChevronDown, ChevronUp, Trash2, X, Zap } from 'lucide-vue-next'
 import type { QueueItem } from '@/kernel/types'
+import { shortcutTitle } from '@/shortcuts/preferences'
 
 const props = defineProps<{
   items: QueueItem[]
@@ -128,7 +129,7 @@ function drop(index: number) {
       <button
         type="button"
         class="queue-summary-btn"
-        :title="items.length > 1 ? tr('点击展开全部排队消息') : tr('点击查看完整排队消息')"
+        :title="shortcutTitle('composer.queue', items.length > 1 ? tr('点击展开全部排队消息') : tr('点击查看完整排队消息'))"
         @click="emit('update:expanded', true)"
       >
         <span class="queue-dot" />

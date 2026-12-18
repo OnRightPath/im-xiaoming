@@ -1,0 +1,11 @@
+[
+  {
+    "id": "isolated-claude",
+    "name": "Claude · 隔离",
+    "image": "local/im-claude:1.2.0",
+    "command": ["claude-agent-acp"],
+    "credential": "ANTHROPIC_API_KEY",
+    "socks": "127.0.0.1:1085",
+    "hosts": ["api.anthropic.com"]
+  }
+]

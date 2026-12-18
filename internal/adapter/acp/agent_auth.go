@@ -257,6 +257,10 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 	if s == nil || tc == nil || ag == nil {
 		return "unknown", "", false
 	}
+	if ag.IsIsolated() {
+		state, _, manage := s.isolatedState(tc, ag)
+		return state, "", manage
+	}
 	canManage := s.writable(tc)
 	if !ag.Enabled && !tc.IsAdmin() {
 		return "unknown", "", canManage
@@ -504,6 +508,9 @@ func canonicalAuthPath(path string) string {
 }
 
 func (s *AgentAuth) binding(tc *tenant.Context, ag *store.AgentRecord) string {
+	if ag.IsIsolated() {
+		return fmt.Sprintf("isolated:%d:%s", tc.UserID, ag.ID)
+	}
 	if ag.Backend == "codex" {
 		if !tc.IsAdmin() && s.adapter.NonAdminAuthPolicy() == AuthPolicySharedRO {
 			admin := *tc
@@ -594,6 +601,14 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 		if snapshot.Phase == "starting" || snapshot.Phase == "waiting" || snapshot.Phase == "verifying" {
 			return status
 		}
+	}
+	if ag.IsIsolated() {
+		state, hint, manage := s.isolatedState(tc, ag)
+		status.State, status.Hint, status.CanLogout = state, hint, state == "configured"
+		if manage {
+			status.Methods = []AuthMethod{{ID: "isolated", Name: "保存隔离代理专用凭据", Kind: "credentials"}}
+		}
+		return status
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -691,6 +706,12 @@ func (s *AgentAuth) Cancel(tc *tenant.Context, ag *store.AgentRecord, id string)
 }
 
 func (s *AgentAuth) Start(tc *tenant.Context, ag *store.AgentRecord, method string) (AuthFlowState, error) {
+	if ag.IsIsolated() {
+		if method != "isolated" {
+			return AuthFlowState{}, ErrAuthUnsupported
+		}
+		return s.isolatedAuth(tc, ag, false)
+	}
 	if !s.writable(tc) || method == "" || len(method) > 128 {
 		return AuthFlowState{}, ErrAuthUnsupported
 	}
@@ -708,6 +729,9 @@ func (s *AgentAuth) Start(tc *tenant.Context, ag *store.AgentRecord, method stri
 }
 
 func (s *AgentAuth) Logout(tc *tenant.Context, ag *store.AgentRecord) (AuthFlowState, error) {
+	if ag.IsIsolated() {
+		return s.isolatedAuth(tc, ag, true)
+	}
 	if !s.writable(tc) {
 		return AuthFlowState{}, ErrAuthUnsupported
 	}
@@ -787,7 +811,7 @@ var authEnvName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,62}_(API_KEY|AUTH_TOKEN|
 
 func (s *AgentAuth) credentialsPath(tc *tenant.Context, ag *store.AgentRecord) string {
 	user := tc.UserID
-	if tc.IsAdmin() {
+	if tc.IsAdmin() && !ag.IsIsolated() {
 		user = 0 // Admins who manage the same instance share its credential source.
 	}
 	key := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", user, ag.Backend, ag.ID)))
@@ -849,6 +873,11 @@ func (a *Adapter) beginAuthChange(binding, agentID string) (func(), error) {
 	}
 	a.authChanging[binding] = true
 	a.authEpoch[binding]++
+	for run := range a.guestRuns {
+		if run.binding == binding {
+			run.cancel()
+		}
+	}
 	affected := map[string]bool{agentID: true}
 	var retired []*connClient
 	for key, conn := range a.conns {

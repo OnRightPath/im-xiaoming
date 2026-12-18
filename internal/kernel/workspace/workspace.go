@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/gitignore"
@@ -88,9 +89,13 @@ type TurnSnapshotResult struct {
 // Manager provides PolicyGate + kernel os.Root enforced filesystem operations and
 // OS-sandboxed native Git snapshots.
 type Manager struct {
-	policy  *policy.Gate
-	sandbox *sandbox.Engine
-	ignore  *gitignore.Cache
+	writeMu   sync.Mutex
+	writes    map[string]chan struct{}
+	scanner   projectbroker.Scanner
+	scanSlots chan struct{}
+	policy    *policy.Gate
+	sandbox   *sandbox.Engine
+	ignore    *gitignore.Cache
 
 	gitExecMu sync.RWMutex
 	gitExecFn func(ctx context.Context, tc *tenant.Context, dir string, extraEnv map[string]string, stdin string, args ...string) (string, error)
@@ -102,6 +107,8 @@ type Manager struct {
 func NewManager(gate *policy.Gate, sb *sandbox.Engine) *Manager {
 	return &Manager{
 		policy:        gate,
+		writes:        make(map[string]chan struct{}),
+		scanSlots:     make(chan struct{}, 2),
 		sandbox:       sb,
 		ignore:        gitignore.NewCache(),
 		pruningByRoot: make(map[string]bool),
@@ -207,6 +214,7 @@ func (m *Manager) WriteFile(tc *tenant.Context, rootPath, relPath, content strin
 	if err != nil {
 		return err
 	}
+	defer m.LockWrites(safeRoot)()
 	rel, err := relInsideRoot(safeRoot, target)
 	if err != nil || rel == "." {
 		return tenant.ErrPathEscape
@@ -219,6 +227,7 @@ func (m *Manager) WriteFileStream(tc *tenant.Context, rootPath, relPath string, 
 	if err != nil {
 		return 0, err
 	}
+	defer m.LockWrites(safeRoot)()
 	rel, err := relInsideRoot(safeRoot, target)
 	if err != nil || rel == "." {
 		return 0, tenant.ErrPathEscape
@@ -231,6 +240,7 @@ func (m *Manager) MakeDir(tc *tenant.Context, rootPath, relPath string) error {
 	if err != nil {
 		return err
 	}
+	defer m.LockWrites(safeRoot)()
 	rel, err := relInsideRoot(safeRoot, target)
 	if err != nil || rel == "." {
 		return tenant.ErrPathEscape
@@ -248,6 +258,7 @@ func (m *Manager) DeletePath(tc *tenant.Context, rootPath, relPath string) error
 	if err != nil {
 		return err
 	}
+	defer m.LockWrites(safeRoot)()
 	rel, err := relInsideRoot(safeRoot, target)
 	if err != nil || rel == "." {
 		return errors.New("cannot delete workspace root")
@@ -733,6 +744,7 @@ func (m *Manager) RestoreSnapshot(ctx context.Context, tc *tenant.Context, rootP
 	if err != nil {
 		return err
 	}
+	defer m.LockWrites(safeRoot)()
 	if err := validateOID(strings.TrimSpace(targetOID)); err != nil {
 		return err
 	}
@@ -763,6 +775,7 @@ func (m *Manager) GitCommit(ctx context.Context, tc *tenant.Context, rootPath, m
 	if err != nil {
 		return "", err
 	}
+	defer m.LockWrites(safeRoot)()
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("commit message is required")
 	}

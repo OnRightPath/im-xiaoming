@@ -61,6 +61,7 @@ export const useUiStore = defineStore('ui', () => {
 
   const activeFilePath = ref('')
   const fileOpenRequest = shallowRef<FileOpenRequest | null>(null)
+  const activePatchId = ref('')
   const activeSnapshot = shallowRef<SnapshotView | null>(null)
   const activeAnchorId = ref('')
   const activeTopicId = ref('')
@@ -70,6 +71,7 @@ export const useUiStore = defineStore('ui', () => {
   const createGroupOpen = ref(false)
   const workspaceModalOpen = ref(false)
   const workspaceModalTab = ref<'create' | 'mount' | 'manage'>('create')
+  const settingsSection = ref('account')
   const selectionDraft = shallowRef<SelectionDraft | null>(null)
   const threadSwitchOrigin = shallowRef<ThreadSwitchOrigin | null>(null)
 
@@ -168,7 +170,14 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
+  function inspectPatch(id: string) {
+    activeSnapshot.value = null
+    activePatchId.value = id
+    openCanvas('diff')
+  }
+
   function inspectSnapshot(snap: SnapshotView) {
+    activePatchId.value = ''
     activeSnapshot.value = snap
     openCanvas('diff')
   }
@@ -232,12 +241,14 @@ export const useUiStore = defineStore('ui', () => {
     activeFilePath.value = ''
     fileOpenRequest.value = null
     activeSnapshot.value = null
+    activePatchId.value = ''
     activeAnchorId.value = ''
     activeTopicId.value = ''
     settingsOpen.value = false
     searchOpen.value = false
     createGroupOpen.value = false
     workspaceModalOpen.value = false
+    settingsSection.value = 'account'
     selectionDraft.value = null
     threadSwitchOrigin.value = null
     stage.reset()
@@ -255,6 +266,8 @@ export const useUiStore = defineStore('ui', () => {
     activeFilePath,
     fileOpenRequest,
     activeSnapshot,
+    activePatchId,
+    inspectPatch,
     activeAnchorId,
     activeTopicId,
     settingsOpen,
@@ -262,6 +275,7 @@ export const useUiStore = defineStore('ui', () => {
     createGroupOpen,
     workspaceModalOpen,
     workspaceModalTab,
+    settingsSection,
     selectionDraft,
     threadSwitchOrigin,
     hydrateLayoutPrefs,

@@ -32,9 +32,9 @@ func TestDequeueRollsBackWhenHistoryWriteFails(t *testing.T) {
 	th := &projection.ThreadView{ID: "thread", WorkspaceID: "ws"}
 	_, err := j.Append(tc, journal.EventThreadCreated, th.WorkspaceID, th.ID, "", tc.Username, th)
 	require.NoError(t, err)
-	_, err = r.enqueue(tc, th, "first", "one", false)
+	_, err = r.enqueue(tc, th, projection.QueueItem{ID: "first", Content: "one"}, false)
 	require.NoError(t, err)
-	_, err = r.enqueue(tc, th, "urgent", "two", true)
+	_, err = r.enqueue(tc, th, projection.QueueItem{ID: "urgent", Content: "two"}, true)
 	require.NoError(t, err)
 
 	db, err := sql.Open("sqlite", filepath.Join(dir, "tenants", "u1", "journal.db"))
@@ -59,7 +59,7 @@ func TestDequeueRollsBackWhenHistoryWriteFails(t *testing.T) {
 		next, ok, err := r.dequeue(tc, th.ID)
 		require.NoError(t, err)
 		require.True(t, ok)
-		require.Equal(t, want, next.prompt)
+		require.Equal(t, want, next.Content)
 	}
 	_, ok, err = r.dequeue(tc, th.ID)
 	require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestWorkerWaitsForInFlightEnqueueBeforeRetiring(t *testing.T) {
 	claimed := make(chan string, 1)
 	go func() {
 		_, next := r.nextQueuedPrompt(tc, th.ID)
-		claimed <- next.prompt
+		claimed <- next.Content
 	}()
 	require.Eventually(t, func() bool {
 		r.mu.Lock()
@@ -160,8 +160,8 @@ func TestQueuedRetryNeverInterruptsOrResurrects(t *testing.T) {
 	next, ok, err := r.dequeue(tc, th.ID)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, "message", next.prompt)
-	require.Equal(t, "id-a", next.userTurnID)
+	require.Equal(t, "message", next.Content)
+	require.Equal(t, "id-a", next.ID)
 	retry(false)
 	_, err = j.Append(tc, journal.EventTurnDeleted, "ws", "th", "id-a", "user", nil)
 	require.NoError(t, err)
@@ -280,7 +280,7 @@ func TestQueueRemoveAndClearSerializeWithDequeue(t *testing.T) {
 
 		close(release)
 		got := <-nextCh
-		require.Equal(t, "item-a", got.userTurnID)
+		require.Equal(t, "item-a", got.ID)
 		require.False(t, <-remDone, "item already selected for promotion must not report removed=true")
 
 		// Conversely, when remove wins the lock first, dequeue must NOT promote or execute it.
@@ -294,7 +294,7 @@ func TestQueueRemoveAndClearSerializeWithDequeue(t *testing.T) {
 
 		ctx, next := r.nextQueuedPrompt(tc, "th")
 		require.Nil(t, ctx)
-		require.Empty(t, next.userTurnID)
+		require.Empty(t, next.ID)
 
 		st, err := p.StateFor(tc.UserID)
 		require.NoError(t, err)
@@ -458,7 +458,7 @@ func TestQueuePrioritizeNeverCancelsNewlyPromotedMessage(t *testing.T) {
 
 		ctxB, next := r.nextQueuedPrompt(tc, "th")
 		require.NotNil(t, ctxB)
-		require.Equal(t, "id-b", next.userTurnID)
+		require.Equal(t, "id-b", next.ID)
 
 		// Attempting to cancel using A's captured *activeRun pointer must NOT cancel B.
 		r.cancelRunIfActive(tc.UserID, "th", runA)
@@ -975,7 +975,7 @@ func TestFailedSessionWriteLeavesGuidesUnsent(t *testing.T) {
 	send := func(id string) {
 		_, err := j.Append(tc, journal.EventTurnUserMessage, "ws", "th", id, tc.Username, map[string]string{"content": "start"})
 		require.NoError(t, err)
-		r.runThreadPrompt(context.Background(), tc, "th", id, "start")
+		r.runThreadPrompt(context.Background(), tc, "th", projection.QueueItem{IsolatedTargets: []string{}, ID: id, Content: "start"})
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "tenants", "u1", "journal.db"))
 	require.NoError(t, err)

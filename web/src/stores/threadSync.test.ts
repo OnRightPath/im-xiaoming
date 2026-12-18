@@ -149,7 +149,7 @@ describe('thread history and live event reconciliation', () => {
     const unrelated = { ...studio.activeTurns[0], id: 'other', content: 'different' }
     studio.activeTurns.splice(1, 0, unrelated)
     await studio.regenerateFromTurn('reply')
-    expect(command).toHaveBeenCalledWith('thread.send', expect.objectContaining({ content: 'original' }))
+    expect(command).toHaveBeenCalledWith('thread.send', expect.objectContaining({ content: 'original', retryTurnId: 'accepted' }))
     studio.shutdown()
   })
 

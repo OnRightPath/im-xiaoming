@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   colIndexToLabel,
   detectHighlightLang,
+  fileDownloadUrl,
   formatFileBytes,
   groupDocxBlocks,
   parseDelimitedTable,
@@ -40,6 +41,12 @@ describe('fileRenderers utilities', () => {
     expect(formatFileBytes(512)).toBe('512 B')
     expect(formatFileBytes(2048)).toBe('2.0 KB')
     expect(formatFileBytes(2 * 1024 * 1024)).toBe('2.00 MB')
+  })
+
+  it('builds authenticated raw download URLs for workspace files', () => {
+    expect(fileDownloadUrl('ws-1', 'archives/课程 1.zip')).toBe(
+      '/api/query/file/raw?workspaceId=ws-1&path=archives%2F%E8%AF%BE%E7%A8%8B+1.zip&download=1',
+    )
   })
 
   it('detects languages and highlights multi-line source code per line', async () => {

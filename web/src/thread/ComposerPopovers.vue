@@ -188,10 +188,21 @@ const isEffortVisualDefault = computed(
       </button>
     </div>
 
-    <label v-if="fastMode != null" class="fast-mode">
-      <input type="checkbox" :checked="fastMode" @click.prevent="emit('toggleFastMode')" />
-      {{ tr('高速模式') }} <small>{{ tr('用量增加') }}</small>
-    </label>
+    <button
+      v-if="fastMode != null"
+      type="button"
+      class="popover-item fast-mode"
+      role="switch"
+      :aria-checked="fastMode"
+      @click="emit('toggleFastMode')"
+    >
+      <Zap :size="14" class="ic-muted" :fill="fastMode ? 'currentColor' : 'none'" aria-hidden="true" />
+      <span>{{ tr('高速模式') }}</span>
+      <small class="item-grow">{{ tr('用量增加') }}</small>
+      <span class="switch-pill" :class="{ on: fastMode }" aria-hidden="true">
+        <span class="switch-knob" />
+      </span>
+    </button>
     <div v-if="effortChoices.length" class="effort-section">
       <div class="effort-head-row">
         <span class="popover-label effort-head">{{ tr("思考强度") }}</span>
@@ -354,14 +365,16 @@ const isEffortVisualDefault = computed(
 .agent-menu {
   width: min(calc(302px * var(--ui-scale)), calc(100vw - 32px));
 }
-.fast-mode {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
+.fast-mode small {
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  text-align: start;
 }
-.fast-mode small { opacity: .75; }
+.fast-mode[aria-checked="true"] .ic-muted {
+  color: var(--accent-color);
+}
+.fast-mode .switch-pill.on {
+  background: var(--accent-color);
+}
 .model-menu {
   --model-width: min(100%, calc(344px * var(--ui-scale, 1)), calc(100vw - 32px));
   width: var(--model-width);
@@ -572,6 +585,7 @@ const isEffortVisualDefault = computed(
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+.fast-mode,
 .approve-row {
   padding: 7px 9px;
 }
@@ -702,15 +716,7 @@ const isEffortVisualDefault = computed(
     max-width: 100%;
     bottom: calc(100% + 8px);
   }
-  .fast-mode {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
-}
-.fast-mode small { opacity: .75; }
-.model-menu {
+  .model-menu {
     /* The mobile composer already has at least 10px of side padding. */
     margin-inline: 6px;
     max-height: min(60dvh, var(--model-space, 60dvh));

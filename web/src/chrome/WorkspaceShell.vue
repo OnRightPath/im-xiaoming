@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { Loader2, MessageSquare, ShieldAlert } from 'lucide-vue-next'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { useUiStore } from '@/stores/uiStore'
-import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import { useAuthStore } from '@/stores/auth'
+import { closeRegisteredOverlay, registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import { useShortcutPreferences } from '@/shortcuts/preferences'
+import { executeCommand, onGlobalKeydown as dispatchGlobalKeydown, registerCommand } from '@/shortcuts/registry'
+import type { CommandId } from '@/shortcuts/bindings'
+import { dispatchCommand } from '@/kernel/protocol'
 import FocusThread from '@/thread/FocusThread.vue'
 import ChatSelectionBar from './ChatSelectionBar.vue'
 import LeftRail from './LeftRail.vue'
@@ -26,6 +31,7 @@ defineProps<{
 }>()
 
 const studio = useStudioStore()
+const auth = useAuthStore()
 // The canvas can be unmounted while the user switches workspaces.
 watch(() => studio.activeWorkspace?.id, id => {
   if (studio.fileOpenRequest?.workspaceId !== id) {
@@ -42,6 +48,11 @@ const ui = useUiStore()
 const stage = useStageStore()
 const scratch = useScratchStore()
 let unregisterOverlayCloser: (() => void) | null = null
+const stopShortcutPrefs = useShortcutPreferences(() => auth.user?.username)
+let lastThreadId = ''
+watch(() => studio.activeThreadId, (next, previous) => {
+  if (previous && previous !== next) lastThreadId = previous
+})
 
 const collapsedRailTitle = computed(() => {
   if (!stage.spokeOpen || stage.companionOpen) return ''
@@ -56,24 +67,78 @@ const collapsedRailTitle = computed(() => {
   return tr("展开主角对话副驾")
 })
 
+async function focusNextPending() {
+  if (stage.spokeOpen && !stage.companionOpen) stage.toggleCompanion()
+  await nextTick()
+  const pending = [...document.querySelectorAll<HTMLElement>('[data-shortcut-pending]')]
+    .filter(el => el.getClientRects().length > 0)
+  if (!pending.length) return
+  const current = pending.indexOf(document.activeElement as HTMLElement)
+  const next = pending[(current + 1) % pending.length]
+  next.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  next.focus({ preventScroll: true })
+}
+
+function navigateThread(offset: number) {
+  const threads = studio.allActiveThreads
+  if (!threads.length) return
+  const current = threads.findIndex(thread => thread.id === studio.activeThreadId)
+  const index = current < 0
+    ? (offset > 0 ? 0 : threads.length - 1)
+    : (current + offset + threads.length) % threads.length
+  const target = threads[index]
+  if (target) void studio.jumpToThread(target.id)
+}
+
+const globalCommandHandlers: Partial<Record<CommandId, () => unknown>> = {
+  'search.toggle': () => { studio.searchOpen = !studio.searchOpen },
+  'composer.focus': async () => {
+    if (stage.spokeOpen && !stage.companionOpen) stage.toggleCompanion()
+    await nextTick()
+    document.querySelector<HTMLTextAreaElement>('.composer-input')?.focus({ preventScroll: true })
+  },
+  'thread.new': () => { void studio.createThread({ kind: 'direct' }) },
+  'thread.previous': () => navigateThread(-1),
+  'thread.next': () => navigateThread(1),
+  'thread.last': () => { if (lastThreadId) void studio.jumpToThread(lastThreadId) },
+  'thread.pending': () => focusNextPending(),
+  'thread.stop': () => {
+    const threadId = studio.activeThreadId
+    if (threadId && studio.activeThread?.running) void dispatchCommand('thread.cancel', { threadId })
+  },
+  'rail.toggle': () => { studio.railOpen = !studio.railOpen },
+  'canvas.files': () => studio.openCanvas('files'),
+  'canvas.terminal': () => studio.openCanvas('terminal'),
+  'canvas.diff': () => studio.openCanvas('diff'),
+  'canvas.monitor': () => studio.openCanvas('monitor'),
+  'scratch.toggle': () => stage.toggleScratch(),
+  'schedule.toggle': () => stage.toggleSchedule(),
+  'workspace.manage': () => studio.openWorkspaceModal('manage'),
+  'group.create': () => { studio.createGroupOpen = true },
+  'settings.open': () => { studio.settingsOpen = true },
+  'settings.shortcuts': () => { ui.settingsSection = 'shortcuts'; studio.settingsOpen = true },
+}
+const unregisterCommands = Object.entries(globalCommandHandlers).map(([id, run]) =>
+  registerCommand(id as CommandId, run!),
+)
+function handleShortcut(id: CommandId) {
+  executeCommand(id)
+}
 function onGlobalKeydown(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault()
-    studio.searchOpen = !studio.searchOpen
-  } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
-    e.preventDefault()
-    stage.toggleScratch()
-  }
+  if (e.key === 'Escape' && e.target instanceof Element && e.target.closest('.shortcut-key.recording')) return
+  dispatchGlobalKeydown(e, handleShortcut, closeRegisteredOverlay)
 }
 
 onMounted(() => {
   void studio.boot()
-  document.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('keydown', onGlobalKeydown, true)
   unregisterOverlayCloser = registerNativeOverlayCloser(() => ui.closeTopOverlay())
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('keydown', onGlobalKeydown, true)
+  stopShortcutPrefs()
+  unregisterCommands.forEach(unregister => unregister())
   unregisterOverlayCloser?.()
   unregisterOverlayCloser = null
   studio.shutdown()

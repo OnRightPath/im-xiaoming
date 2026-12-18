@@ -2,11 +2,13 @@ package journal_test
 
 import (
 	"compress/gzip"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -70,6 +72,65 @@ func TestJournal_SlowConsumerMarksOverflowInsteadOfSilentDrop(t *testing.T) {
 	default:
 		t.Fatal("sub.Done should be closed on overflow")
 	}
+}
+
+func TestJournal_RangeReplayStreamsAndToolEventsStayAddressable(t *testing.T) {
+	dir := t.TempDir()
+	eng := journal.NewEngine(dir)
+	defer eng.Close()
+	for _, item := range []struct {
+		kind    journal.EventKind
+		turn    string
+		payload any
+	}{
+		{journal.EventTurnStarted, "turn-1", map[string]string{"actorName": "Agent"}},
+		{journal.EventTurnToolEvent, "turn-1", map[string]any{"toolCallId": "tool-1", "title": "run", "rawInput": map[string]string{"cmd": "go test"}}},
+		{journal.EventTurnToolEvent, "turn-1", map[string]any{"toolCallId": "tool-1", "status": "completed", "rawOutput": "complete output"}},
+		{journal.EventTurnToolEvent, "turn-1", map[string]any{"toolCallId": "other", "rawOutput": "unrelated"}},
+		{journal.EventTurnCompleted, "turn-1", map[string]string{"status": "done"}},
+		{journal.EventTurnToolEvent, "turn-2", map[string]any{"toolCallId": "tool-1", "title": "later turn"}},
+	} {
+		_, err := eng.AppendForUser(1, item.kind, "ws", "th", item.turn, "agent", item.payload)
+		require.NoError(t, err)
+	}
+
+	var seqs []uint64
+	err := eng.ReplayRangeEach(1, 1, 4, func(ev journal.Event) error {
+		seqs = append(seqs, ev.Seq)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []uint64{2, 3, 4}, seqs)
+
+	payloads, err := eng.ToolEvents(1, "th", "turn-1", "tool-1")
+	require.NoError(t, err)
+	require.Len(t, payloads, 2)
+	require.JSONEq(t, `{"toolCallId":"tool-1","title":"run","rawInput":{"cmd":"go test"}}`, string(payloads[0]))
+	require.JSONEq(t, `{"toolCallId":"tool-1","status":"completed","rawOutput":"complete output"}`, string(payloads[1]))
+	firstInThread, err := eng.ToolEvents(1, "th", "", "tool-1")
+	require.NoError(t, err)
+	require.Len(t, firstInThread, 2, "a thread-only lookup selects the earliest matching turn")
+
+	db, err := sql.Open("sqlite", filepath.Join(dir, "tenants", "u1", "journal.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT payload_json FROM events WHERE kind = 'turn.tool' AND turn_id = ? AND json_extract(payload_json, '$.toolCallId') = ? ORDER BY seq ASC`, "turn-1", "tool-1")
+	require.NoError(t, err)
+	defer rows.Close()
+	var usesToolIndex bool
+	for rows.Next() {
+		var id, parent int
+		var notUsed int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		usesToolIndex = usesToolIndex || strings.Contains(detail, "idx_tool_events_turn")
+	}
+	require.NoError(t, rows.Err())
+	require.True(t, usesToolIndex, "turn detail lookup should use the partial tool-event index")
+
+	wrongThread, err := eng.ToolEvents(1, "other-thread", "turn-1", "tool-1")
+	require.NoError(t, err)
+	require.Empty(t, wrongThread)
 }
 
 func TestJournal_CheckpointPersistenceAndVersionCheck(t *testing.T) {

@@ -134,6 +134,23 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	if req.Agent == nil {
 		return nil, errors.New("agent required")
 	}
+	if req.Agent.IsIsolated() {
+		if !req.Tenant.IsAdmin() || req.IsolationRevision == "" || req.ACPSessionID != "" {
+			return nil, tenant.ErrForbidden
+		}
+		switch req.Profile {
+		case actor.ProfileChat:
+			if req.Files == nil {
+				return nil, tenant.ErrForbidden
+			}
+		case actor.ProfileTitle:
+			if req.Files != nil || req.AutoApprove || req.FreshSessionPrompt != "" {
+				return nil, tenant.ErrForbidden
+			}
+		default:
+			return nil, tenant.ErrForbidden
+		}
+	}
 	start := time.Now()
 	key := poolKey{userID: req.Tenant.UserID, threadID: req.ThreadID, agentID: req.Agent.ID}
 	c, err := a.acquireConn(ctx, req)
@@ -142,7 +159,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	}
 	defer func() {
 		c.touch()
-		if c.inFlight.Add(-1) == 0 && c.privacyActive != a.privacyEnabledFor(req.Tenant) {
+		if c.inFlight.Add(-1) == 0 && (c.guest != nil || c.privacyActive != a.privacyEnabledFor(req.Tenant)) {
 			a.evictIfSame(key, c)
 			c.close()
 		}
@@ -371,12 +388,15 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	if req.ThinkingEffort != "" && finalEffort != "" && finalEffort != req.ThinkingEffort {
 		return nil, fmt.Errorf("acp requested thinking effort %q but session switched to %q", req.ThinkingEffort, finalEffort)
 	}
+	if freshSession && strings.TrimSpace(req.FreshSessionPrompt) != "" {
+		req.Prompt = req.FreshSessionPrompt
+	}
 	turn := c.beginTurn(req)
 	defer c.endTurn()
 
 	promptText := req.Prompt
-	if freshSession && strings.TrimSpace(req.FreshSessionPrompt) != "" {
-		promptText = req.FreshSessionPrompt
+	if turn.codexPlan != nil {
+		promptText = codexPlanGuide + "\n\n" + promptText
 	}
 	if c.privacyActive && a.privacy != nil {
 		maskedPrompt, count, maskErr := a.privacy.MaskPrompt(ctx, req.Tenant.UserID, req.ThreadID, promptText)
@@ -402,7 +422,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		stopReason, err = turn.lifecycle.finish(ctx, resp.StopReason, c.rpc.Done(), req.OnEvent)
 	}
 	stopPromptWatch()
-	c.flushStreamUnmaskers()
+	c.flushStream()
 	if err != nil {
 		c.endTurn()
 		// Always evict and close on error (including cancellation) so late notifications
@@ -421,6 +441,18 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	c.applyPromptUsageForTurn(turn, result, resp.Usage)
 	result.ACPSessionID = acpSID
 	result.StopReason = stopReason
+	if c.guest != nil {
+		result.ACPSessionID = ""
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if req.Profile == actor.ProfileChat && stopReason == "end_turn" {
+			result.Changes, err = c.guest.Collect()
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	result.DurationMs = time.Since(start).Milliseconds()
 	result.Meta = c.snapshotMeta()
 	return result, nil

@@ -300,7 +300,7 @@ func TestRelayDispatchBoundaries(t *testing.T) {
 			if test.limit > 0 {
 				rt.maxRelayHops = test.limit
 			}
-			rt.runThreadPrompt(context.Background(), tc, th.ID, "user", test.prompt)
+			rt.runThreadPrompt(context.Background(), tc, th.ID, projection.QueueItem{IsolatedTargets: []string{}, ID: "user", Content: test.prompt})
 			require.Equal(t, test.want, calls)
 
 			// Non-successful stops still record usage transactionally on live and replay.
@@ -398,7 +398,7 @@ func TestGroupRouting_PrivateNotesNeverLeakToNonTargetAgents(t *testing.T) {
 	// Round 1: Host A dispatches B and C with a private note only for C.
 	_, err = j.Append(tc, journal.EventTurnUserMessage, "ws", "grp-sec", "u1", tc.Username, map[string]string{"content": "开始评审"})
 	require.NoError(t, err)
-	rt.runThreadPrompt(context.Background(), tc, "grp-sec", "u1", "开始评审")
+	rt.runThreadPrompt(context.Background(), tc, "grp-sec", projection.QueueItem{IsolatedTargets: []string{}, ID: "u1", Content: "开始评审"})
 	require.Len(t, seen, 3) // a, b, c
 
 	reqB := seen[1]
@@ -425,7 +425,7 @@ func TestGroupRouting_PrivateNotesNeverLeakToNonTargetAgents(t *testing.T) {
 	// fresh-session history reconstruction keep C's private note hidden from B and D.
 	_, err = j.Append(tc, journal.EventTurnUserMessage, "ws", "grp-sec", "u2", tc.Username, map[string]string{"content": "@b @d @c 继续汇总"})
 	require.NoError(t, err)
-	rt.runThreadPrompt(context.Background(), tc, "grp-sec", "u2", "@b @d @c 继续汇总")
+	rt.runThreadPrompt(context.Background(), tc, "grp-sec", projection.QueueItem{IsolatedTargets: []string{}, ID: "u2", Content: "@b @d @c 继续汇总"})
 	require.Len(t, seen, 6)
 
 	reqB2, reqD2, reqC2 := seen[3], seen[4], seen[5]

@@ -5,12 +5,14 @@ import ScratchEditor from '@/components/ScratchEditor.vue'
 import { t } from '@/i18n'
 import type { ScratchView } from '@/kernel/types'
 import { useScratchStore } from '@/stores/scratchStore'
+import { useUiStore } from '@/stores/uiStore'
 import { useStageStore } from '@/stores/stageStore'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 
 const emit = defineEmits<{ close: []; insert: [item: ScratchView, append: boolean] }>()
 const scratch = useScratchStore()
 const stage = useStageStore()
+const ui = useUiStore()
 const panel = ref<HTMLElement>()
 const editing = ref('')
 let startY = 0
@@ -37,7 +39,7 @@ onBeforeUnmount(() => {
     <header @touchstart.passive="startY = $event.touches[0].clientY"
       @touchend.passive="($event.changedTouches[0].clientY - startY > 48) && emit('close')">
       <strong>{{ t('最近草稿') }}</strong>
-      <button type="button" class="all-drafts" @click="stage.openScratch(); emit('close')">
+      <button type="button" class="all-drafts" @click="stage.openScratch(ui.isMobile); emit('close')">
         {{ t('全部草稿') }}<ArrowRight :size="14" />
       </button>
       <button type="button" :aria-label="t('关闭')" @click="emit('close')"><X :size="16" /></button>

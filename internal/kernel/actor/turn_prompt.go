@@ -3,31 +3,27 @@ package actor
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/pkg/grouprouting"
 	"im-xiaoming/internal/store"
 )
 
 const workspaceGitStatusTimeout = 250 * time.Millisecond
 
-var slashCommandPattern = regexp.MustCompile(`^/[\pL\pN_-][\pL\pN_:-]*(?:\s|$)`)
-
-func IsSlashCommand(prompt string) bool {
-	return slashCommandPattern.MatchString(prompt)
-}
+func IsSlashCommand(prompt string) bool { return grouprouting.IsSlashCommand(prompt) }
 
 type turnPrompts struct {
-	sessionID        string
-	current          string
-	fresh            string
-	sentGuide        bool
-	freshGuide       bool
-	sentCollabSig    string
-	freshCollabSig   string
+	sessionID      string
+	current        string
+	fresh          string
+	sentGuide      bool
+	freshGuide     bool
+	sentCollabSig  string
+	freshCollabSig string
 }
 
 type promptTimeline struct {
@@ -35,6 +31,11 @@ type promptTimeline struct {
 	beforeUser  []*projection.TurnView
 	peerReplies []*projection.TurnView
 	userIdx     int
+}
+
+// IsStandardChat excludes auxiliary turns and prompts with a dedicated format.
+func (req RunRequest) IsStandardChat() bool {
+	return req.Profile == ProfileChat && !IsSlashCommand(req.Prompt) && !isDedicatedWhiteboardPrompt(req.Prompt)
 }
 
 func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord, cwd, userTurnID, turnID, prompt string, callablePeers []*store.AgentRecord, relay *relayTurnContext) turnPrompts {
@@ -310,7 +311,7 @@ func (r *Runtime) timelineForCurrentTurn(userID int64, threadID, userTurnID, exc
 		return promptTimeline{}
 	}
 	turns, _ := st.ThreadTimeline(threadID)
-	return splitTimelineAroundCurrentTurn(turns, userTurnID, excludeTurnID, currentPrompt)
+	return splitTimelineAroundCurrentTurn(nativeHistory(turns), userTurnID, excludeTurnID, currentPrompt)
 }
 
 func splitTimelineAroundCurrentTurn(turns []*projection.TurnView, userTurnID, excludeTurnID, currentPrompt string) promptTimeline {

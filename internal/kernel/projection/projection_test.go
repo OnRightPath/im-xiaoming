@@ -134,7 +134,7 @@ func TestProjection_GroupPerAgentSessionsAndCheckpointing(t *testing.T) {
 	}
 	p.Close()
 
-	cpSeq, _, found, err := j.LoadCheckpoint(1, 6)
+	cpSeq, _, found, err := j.LoadCheckpoint(1, 8)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.GreaterOrEqual(t, cpSeq, uint64(100))
@@ -502,18 +502,20 @@ func TestProjection_SlimTimelineAndDetailLookups(t *testing.T) {
 	require.Empty(t, st1.Thinking)
 	require.Len(t, st1.Tools, 2)
 
-	// Normal tool has rawInput/rawOutput omitted and oversized title capped
+	// The read model keeps only bounded context; full tool I/O is fetched from the journal.
 	require.Equal(t, "tc-exec", st1.Tools[0].ToolCallID)
-	require.Nil(t, st1.Tools[0].RawInput)
-	require.Nil(t, st1.Tools[0].RawOutput)
 	require.True(t, st1.Tools[0].HasDetails)
 	require.LessOrEqual(t, len([]rune(st1.Tools[0].Title)), 241)
+	require.NotNil(t, st1.Tools[0].ActionContext)
+	require.LessOrEqual(t, len(st1.Tools[0].ActionContext.Command), 512)
 
-	// ask_question tool keeps rawInput so AskQuestionCard renders immediately
+	// Ask-question cards remain in the projection while raw tool I/O stays in the journal.
 	require.Equal(t, "tc-ask", st1.Tools[1].ToolCallID)
-	require.NotNil(t, st1.Tools[1].RawInput)
-	require.Nil(t, st1.Tools[1].RawOutput)
 	require.True(t, st1.Tools[1].HasDetails)
+	items, ok := st1.AskCards.([]askquestion.Item)
+	require.True(t, ok)
+	require.Len(t, items, 1)
+	require.Equal(t, "继续吗？", items[0].Question)
 
 	// Snapshot changedFiles capped on wire while preserving exact total count
 	require.NotNil(t, st1.Snapshot)
@@ -525,8 +527,10 @@ func TestProjection_SlimTimelineAndDetailLookups(t *testing.T) {
 	require.Equal(t, 35, boot.Snapshots[0].ChangedFileCount)
 	require.Len(t, boot.Snapshots[0].ChangedFiles, 20)
 
-	// Detail lookups return lossless full originals
-	detail, ok := st.GetToolDetail("th-slim", "turn-1", "tc-exec")
+	// The journal reconstructs detail from ordered updates only when requested.
+	payloads, err := j.ToolEvents(1, "th-slim", "turn-1", "tc-exec")
+	require.NoError(t, err)
+	detail, ok := projection.MergeToolDetails(payloads, "tc-exec")
 	require.True(t, ok)
 	require.Equal(t, longTitle, detail.Title)
 	require.Equal(t, bigOutput, detail.RawOutput)
@@ -722,7 +726,7 @@ func TestProjection_RejectsMismatchedAndAheadCheckpointsWithoutSkippingOrSuppres
 		require.NoError(t, j1.Close())
 
 		// Write a sidecar claiming header seq=6 while JSON body only reflects seq=2 (missing u-2..u-5).
-		badPath := writeSidecarForTest(t, dir, 1, 6, 6, []byte(`{"lastSeq":2,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Stale"}}}`))
+		badPath := writeSidecarForTest(t, dir, 1, 8, 6, []byte(`{"lastSeq":2,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Stale"}}}`))
 
 		j2 := journal.NewEngine(dir)
 		defer j2.Close()
@@ -750,7 +754,7 @@ func TestProjection_RejectsMismatchedAndAheadCheckpointsWithoutSkippingOrSuppres
 		require.NoError(t, j1.Close())
 
 		// Sidecar from a newer snapshot (seq 20) survives next to an older restored DB (max seq 2).
-		aheadPath := writeSidecarForTest(t, dir, 1, 6, 20, []byte(`{"lastSeq":20,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Ghost"}}}`))
+		aheadPath := writeSidecarForTest(t, dir, 1, 8, 20, []byte(`{"lastSeq":20,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Ghost"}}}`))
 
 		j2 := journal.NewEngine(dir)
 		defer j2.Close()
@@ -774,7 +778,7 @@ func TestProjection_RejectsMismatchedAndAheadCheckpointsWithoutSkippingOrSuppres
 
 		// Closing projection must successfully persist a valid replacement checkpoint at seq 3.
 		p2.Close()
-		cpSeq, _, found, err := j2.LoadCheckpoint(1, 6)
+		cpSeq, _, found, err := j2.LoadCheckpoint(1, 8)
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, uint64(3), cpSeq)
@@ -882,7 +886,9 @@ func TestProjection_ToolUpdateMergesKindAndDerivesAskCardsFromMergedTool(t *test
 	st, err := p.StateFor(1)
 	require.NoError(t, err)
 
-	detail, ok := st.GetToolDetail("th-tool", "turn-1", "tc-1")
+	payloads, err := j.ToolEvents(1, "th-tool", "turn-1", "tc-1")
+	require.NoError(t, err)
+	detail, ok := projection.MergeToolDetails(payloads, "tc-1")
 	require.True(t, ok)
 	require.Equal(t, "edit", detail.Kind)
 	require.Equal(t, "completed", detail.Status)
@@ -894,6 +900,61 @@ func TestProjection_ToolUpdateMergesKindAndDerivesAskCardsFromMergedTool(t *test
 	require.True(t, ok, "ask cards should be derived from merged tool title+rawInput")
 	require.Len(t, items, 1)
 	require.Equal(t, "Ship it?", items[0].Question)
+}
+
+func TestProjection_StoresToolActionSummaryAndLoadsDetailsOnDemand(t *testing.T) {
+	dir := t.TempDir()
+	j := journal.NewEngine(dir)
+	defer j.Close()
+	p := projection.NewEngine(j)
+	_, err := j.AppendForUser(1, journal.EventThreadCreated, "ws", "th", "", "u", projection.ThreadView{ID: "th", WorkspaceID: "ws"})
+	require.NoError(t, err)
+	_, err = j.AppendForUser(1, journal.EventTurnStarted, "ws", "th", "turn", "agent", map[string]string{"actorName": "Agent"})
+	require.NoError(t, err)
+	largeOutput := strings.Repeat("tool output ", 1<<17)
+	_, err = j.AppendForUser(1, journal.EventTurnToolEvent, "ws", "th", "turn", "agent", map[string]any{
+		"toolCallId": "tool-1", "title": "run_command", "kind": "execute", "status": "completed",
+		"rawInput":  map[string]any{"cmd": "go test ./internal/kernel", "cwd": "/repo", "file_path": "internal/kernel/main.go"},
+		"rawOutput": largeOutput,
+	})
+	require.NoError(t, err)
+	_, err = j.AppendForUser(1, journal.EventTurnToolEvent, "ws", "th", "turn", "agent", map[string]any{"toolCallId": "tool-1", "status": "completed"})
+	require.NoError(t, err)
+	_, err = j.AppendForUser(1, journal.EventTurnCompleted, "ws", "th", "turn", "agent", map[string]string{"status": "done"})
+	require.NoError(t, err)
+
+	st, err := p.StateFor(1)
+	require.NoError(t, err)
+	turns, _ := st.ThreadTimeline("th")
+	require.Len(t, turns, 1)
+	tool := turns[0].Tools[0]
+	require.True(t, tool.HasDetails)
+	require.NotNil(t, tool.ActionContext)
+	require.Equal(t, "go test ./internal/kernel", tool.ActionContext.Command)
+	require.Equal(t, "/repo", tool.ActionContext.Workdir)
+	require.Contains(t, tool.ActionContext.Paths, projection.ToolActionPath{Path: "internal/kernel/main.go", Explicit: true})
+	turns[0].Tools[0].ActionContext.Paths[0].Path = "caller mutation"
+	unmodified, _ := st.ThreadTimeline("th")
+	require.Equal(t, "internal/kernel/main.go", unmodified[0].Tools[0].ActionContext.Paths[0].Path, "timeline copies must not alias projection state")
+
+	p.Close()
+	_, checkpoint, found, err := j.LoadCheckpoint(1, 8)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotContains(t, string(checkpoint), largeOutput[:1024])
+	require.Contains(t, string(checkpoint), "go test ./internal/kernel")
+
+	p2 := projection.NewEngine(j)
+	defer p2.Close()
+	st2, err := p2.StateFor(1)
+	require.NoError(t, err)
+	turns, _ = st2.ThreadTimeline("th")
+	require.Equal(t, "go test ./internal/kernel", turns[0].Tools[0].ActionContext.Command)
+	payloads, err := j.ToolEvents(1, "th", "turn", "tool-1")
+	require.NoError(t, err)
+	detail, ok := projection.MergeToolDetails(payloads, "tool-1")
+	require.True(t, ok)
+	require.Equal(t, largeOutput, detail.RawOutput)
 }
 
 // [K-06]: Restart recovery must materialize a durable interrupted assistant turn for
@@ -1045,7 +1106,7 @@ func TestProjection_RecoversUnstartedAwaitingUserTurnsAcrossRestartAndCheckpoint
 
 		// Closing p1 writes a checkpoint containing awaitingStart at seq=2.
 		p1.Close()
-		cpSeq, _, found, err := j1.LoadCheckpoint(1, 6)
+		cpSeq, _, found, err := j1.LoadCheckpoint(1, 8)
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, uint64(2), cpSeq)
@@ -1080,7 +1141,7 @@ func TestProjectionReplaysStructurallyInvalidCheckpoint(t *testing.T) {
 			defer j.Close()
 			_, err := j.AppendForUser(1, journal.EventThreadCreated, "ws", "th", "", "u", projection.ThreadView{ID: "th", Title: "real"})
 			require.NoError(t, err)
-			writeSidecarForTest(t, dir, 1, 6, 1, []byte(raw))
+			writeSidecarForTest(t, dir, 1, 8, 1, []byte(raw))
 			p := projection.NewEngine(j)
 			defer p.Close()
 			st, err := p.StateFor(1)

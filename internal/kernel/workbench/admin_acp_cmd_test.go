@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"im-xiaoming/internal/adapter/acp"
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/journal"
@@ -47,6 +48,9 @@ func TestAdminACPManagement_EnvPatchCloneRestartMCPAndEviction(t *testing.T) {
 	cfg.DataDir = dir
 	svc := workbench.NewService(cfg, ctrl, j, p, ws, gate, rt, nil)
 	svc.SetSystemController(acpAdapter, nil, sb)
+	profilePath := filepath.Join(dir, "isolated-agents.json")
+	require.NoError(t, os.WriteFile(profilePath, []byte(`[{"id":"isolated-claude","name":"Claude","image":"local/claude:1","command":["claude-agent-acp"],"hosts":["api.anthropic.com"],"socks":"127.0.0.1:9050"}]`), 0o600))
+	require.NoError(t, acpAdapter.RegisterIsolated(profilePath))
 	authSvc := acp.NewAgentAuth(acpAdapter, "", dir, nil)
 	authSvc.SetControlStore(ctrl)
 	defer authSvc.Close()
@@ -54,6 +58,59 @@ func TestAdminACPManagement_EnvPatchCloneRestartMCPAndEviction(t *testing.T) {
 
 	adminTC := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin, WorkspaceRoot: dir}
 	userTC := &tenant.Context{UserID: 2, Username: "member", Role: tenant.RoleUser, WorkspaceRoot: dir}
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.agent.clone", json.RawMessage(`{"sourceId":"missing-agent","newId":"clone-missing"}`))
+	require.ErrorIs(t, err, policy.ErrNotFound)
+
+	_, err = svc.Dispatch(context.Background(), userTC, "admin.isolated.profile.update", json.RawMessage(`{"id":"isolated-claude"}`))
+	require.ErrorIs(t, err, tenant.ErrForbidden)
+	_, err = svc.Dispatch(context.Background(), adminTC, "admin.isolated.profile.update", json.RawMessage(`{
+		"id":"isolated-claude","image":"local/claude:2","command":["claude-agent-acp"],
+		"ssh":"claude-local","socks":"0.0.0.0:9050","hosts":["api.anthropic.com"],"credential":"CLAUDE_API_KEY"
+	}`))
+	require.ErrorIs(t, err, policy.ErrInvalidInput)
+	require.Equal(t, "local/claude:1", acpAdapter.IsolatedProfiles()[0].Image, "invalid update must not change runtime config")
+
+	profileRes, err := svc.Dispatch(context.Background(), adminTC, "admin.isolated.profile.update", json.RawMessage(`{
+		"id":"isolated-claude","image":"local/claude:2","command":["claude-agent-acp"],
+		"ssh":"claude-local","socks":"127.0.0.1:9051","hosts":["api.anthropic.com"],"credential":"CLAUDE_API_KEY"
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, true, profileRes["ok"])
+	updatedProfile := acpAdapter.IsolatedProfiles()[0]
+	require.Equal(t, "local/claude:2", updatedProfile.Image)
+	require.Equal(t, "127.0.0.1:9051", updatedProfile.SOCKS)
+	require.Equal(t, "CLAUDE_API_KEY", updatedProfile.Credential)
+	storedProfiles, err := os.ReadFile(profilePath)
+	require.NoError(t, err)
+	require.Contains(t, string(storedProfiles), "local/claude:2")
+	profileInfo, err := os.Stat(profilePath)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), profileInfo.Mode().Perm())
+
+	// Switching off leaves no active grants. Preserve only the server's last valid
+	// choices, including across another save and a full reload of the file.
+	for range 2 {
+		_, err = svc.Dispatch(t.Context(), adminTC, "admin.isolated.profile.update", json.RawMessage(`{
+			"id":"isolated-claude","image":"local/claude:2","command":["claude-agent-acp"],
+			"paused":{"ssh":"other","socks":"8.8.8.8:1080","credential":"untrusted"}
+		}`))
+		require.NoError(t, err)
+	}
+	require.NoError(t, acpAdapter.RegisterIsolated(profilePath))
+	offline := acpAdapter.IsolatedProfiles()[0]
+	require.Empty(t, offline.SSH)
+	require.Empty(t, offline.Credential)
+	require.Empty(t, offline.SOCKS)
+	require.Empty(t, offline.Hosts)
+	require.Equal(t, isolated.PausedOptions{SSH: updatedProfile.SSH, Credential: updatedProfile.Credential,
+		SOCKS: updatedProfile.SOCKS, Hosts: updatedProfile.Hosts}, offline.Paused)
+	offline.Paused.Hosts[0] = "wrong.example"
+	require.Equal(t, updatedProfile.Hosts, acpAdapter.IsolatedProfiles()[0].Paused.Hosts)
+	restore, err := json.Marshal(updatedProfile)
+	require.NoError(t, err)
+	_, err = svc.Dispatch(t.Context(), adminTC, "admin.isolated.profile.update", restore)
+	require.NoError(t, err)
+	require.Equal(t, updatedProfile, acpAdapter.IsolatedProfiles()[0])
 
 	// 1. Upsert rejects invalid agent ID on creation.
 	_, err = svc.Dispatch(context.Background(), adminTC, "admin.agent.upsert", json.RawMessage(`{"id":"bad id/..","command":"/bin/true"}`))

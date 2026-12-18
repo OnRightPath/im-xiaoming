@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   AlignCenter,
   BookmarkPlus,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-vue-next'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import type { PointIntent, PointPick, SymbolAction, SymbolGlyph } from './types'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
 const props = defineProps<{
   pick: PointPick | null
@@ -35,6 +36,11 @@ const emit = defineEmits<{
 const expanded = ref(false)
 const note = ref('')
 const inputEl = ref<HTMLInputElement | null>(null)
+const unregisterShortcuts = [
+  registerCommand('note.add', () => submitNote(false)),
+  registerCommand('note.apply', () => submitNote(true)),
+]
+onBeforeUnmount(() => unregisterShortcuts.forEach(unregister => unregister()))
 
 watch(
   () => props.pick,
@@ -111,15 +117,7 @@ function onNoteKeydown(e: KeyboardEvent) {
     emit('close')
     return
   }
-  if (e.key === 'Enter') {
-    if (e.metaKey || e.ctrlKey) {
-      e.preventDefault()
-      submitNote(true)
-    } else if (!e.shiftKey && !e.altKey) {
-      e.preventDefault()
-      submitNote(false)
-    }
-  }
+  runLocalShortcut(e, 'note')
 }
 </script>
 

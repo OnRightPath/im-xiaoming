@@ -69,9 +69,11 @@ import {
 } from '@/kernel/whiteboard'
 import WhiteboardPath from './WhiteboardPath.vue'
 import WhiteboardStepActions from './WhiteboardStepActions.vue'
+import WhiteboardStepCaption from './WhiteboardStepCaption.vue'
 import { drillQuestion, lessonKey, type Drill } from '@/kernel/whiteboardLesson'
 import { useStudioStore } from '@/stores/studio'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
 const props = defineProps<{
   data: WhiteboardData
@@ -104,6 +106,7 @@ let unsubscribeTheme: (() => void) | null = null
 let visibilityObserver: IntersectionObserver | null = null
 let sandboxBound = false
 let unregisterZoomCloser: (() => void) | null = null
+let unregisterStepShortcuts: (() => void)[] = []
 
 const WB_THEME_VARS = [
   '--ink',
@@ -349,11 +352,8 @@ const svgMaxWidth = computed(() => {
   return props.data.kind === 'steps' ? '640px' : '740px'
 })
 
-// If SVG already embeds [data-say] annotations right next to changes (true 边讲边画),
-// avoid repeating the same text below the canvas (Mayer redundancy principle).
-const hasOnCanvasSay = computed(() => /\bdata-say=/.test(currentSvgRaw.value))
-
-const currentStepObj = computed(() => props.data.steps[activeStep.value - 1] || null)
+// SVG data-say labels can be abbreviated or only annotate some pages.
+const currentStep = computed(() => props.data.kind === 'steps' ? props.data.steps[activeStep.value - 1] : undefined)
 
 const compareRows = computed(() => (props.data.rows || []) as WhiteboardCompareRow[])
 const instanceRows = computed(() => (props.data.rows || []) as WhiteboardInstanceRow[])
@@ -541,9 +541,6 @@ function unbindInteractiveListeners() {
   visibilityObserver = null
 }
 
-const currentStepMdHtml = computed(() =>
-  currentStepObj.value?.md ? renderMarkdown(currentStepObj.value.md) : '',
-)
 const quizAnswerHtml = computed(() =>
   showAnswer.value && props.data.answer ? renderMarkdown(props.data.answer) : '',
 )
@@ -573,6 +570,12 @@ watch(zoomed, (open) => {
 
 onMounted(() => {
   syncAllStages()
+  if (props.data.kind === 'steps') {
+    unregisterStepShortcuts = [
+      registerCommand('board.previous', prevStep, cardEl.value),
+      registerCommand('board.next', nextStep, cardEl.value),
+    ]
+  }
   if (props.data.kind === 'interactive') {
     bindInteractiveListeners()
   }
@@ -587,6 +590,8 @@ function stopPlay() {
 }
 
 onBeforeUnmount(() => {
+  unregisterStepShortcuts.forEach(unregister => unregister())
+  unregisterStepShortcuts = []
   stopPlay()
   cancelPendingStepRaf()
   if (svgThrottleTimer) {
@@ -637,14 +642,7 @@ function togglePlay() {
 }
 
 function onCardKeydown(e: KeyboardEvent) {
-  if (props.data.kind !== 'steps' || totalSteps.value <= 1) return
-  if (e.key === 'ArrowLeft') {
-    e.preventDefault()
-    prevStep()
-  } else if (e.key === 'ArrowRight') {
-    e.preventDefault()
-    nextStep()
-  }
+  if (props.data.kind === 'steps' && totalSteps.value > 1) runLocalShortcut(e, 'board')
 }
 
 function askFollowUp(topic: string) {
@@ -780,24 +778,7 @@ function askQuizExplain() {
 
     <!-- 1 & 2. Interactive SVG Stage (draw & steps) -->
     <template v-if="data.kind === 'draw' || data.kind === 'steps'">
-      <!-- If step uses external markdown caption (not drawn inside SVG with data-say), render cleanly above SVG -->
-      <div
-        v-if="data.kind === 'steps' && !hasOnCanvasSay && (currentStepObj?.md || currentStepObj?.say)"
-        class="wb-step-caption"
-      >
-        <span class="step-num-chip mono">{{ activeStep }}/{{ totalSteps }}</span>
-        <div
-          v-if="currentStepMdHtml"
-          class="prose step-caption-text"
-          v-html="currentStepMdHtml"
-        />
-        <span
-          v-else-if="currentStepObj?.say && hasMathDelimiters(currentStepObj.say)"
-          class="step-caption-text math-text"
-          v-html="renderMathText(currentStepObj.say)"
-        />
-        <span v-else class="step-caption-text">{{ currentStepObj?.say }}</span>
-      </div>
+      <WhiteboardStepCaption v-if="currentStep" :step="currentStep" :index="activeStep" :total="totalSteps" />
 
       <div class="wb-canvas">
         <div
@@ -1072,6 +1053,7 @@ function askQuizExplain() {
             </div>
           </div>
 
+          <WhiteboardStepCaption v-if="currentStep" :step="currentStep" :index="activeStep" :total="totalSteps" />
           <div class="wb-zoom-body" :class="{ 'wb-zoom-interactive': data.kind === 'interactive' }">
             <iframe
               v-if="data.kind === 'interactive'"
@@ -1216,31 +1198,6 @@ function askQuizExplain() {
   background: var(--glass-pill-bg);
   border-color: var(--glass-rim-border-top) var(--glass-rim-border-side) var(--glass-rim-border-bottom);
   color: var(--accent-color);
-}
-
-/* Optional caption when step text is not inside SVG */
-.wb-step-caption {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--glass-border);
-  background: var(--glass-bg-subtle);
-}
-.step-num-chip {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
-  color: var(--accent-color);
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-.step-caption-text {
-  font-size: 13.5px;
-  line-height: 1.62;
-  color: var(--vibrancy-text-primary, var(--ink-primary));
 }
 
 .wb-canvas {
@@ -1705,6 +1662,11 @@ function askQuizExplain() {
   max-width: 1040px;
   width: 94vw;
 }
+.wb-zoom-modal .wb-step-caption {
+  flex: none;
+  max-height: 28vh;
+  overflow: auto;
+}
 .wb-stage-zoom.magnified {
   flex:none;
   min-width:max(150%, 600px);
@@ -1726,9 +1688,6 @@ function askQuizExplain() {
   .wb-head {
     padding: 8px 10px;
     gap: 6px;
-  }
-  .wb-step-caption {
-    padding: 8px 11px;
   }
   .wb-canvas {
     padding: 12px 8px;

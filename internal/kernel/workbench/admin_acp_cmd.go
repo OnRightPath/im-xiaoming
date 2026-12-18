@@ -12,10 +12,18 @@ import (
 	"strings"
 
 	"im-xiaoming/internal/adapter/acp"
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
+
+func (s *Service) ListIsolatedProfiles() []isolated.Profile {
+	if s.isolatedRuntime == nil {
+		return []isolated.Profile{}
+	}
+	return s.isolatedRuntime.IsolatedProfiles()
+}
 
 var secretCloneEnvRe = regexp.MustCompile(`(?i)(_API_KEY|_AUTH_TOKEN|_ACCESS_TOKEN|_TOKEN|_SECRET_KEY|_PASSWORD)$`)
 
@@ -94,7 +102,11 @@ func (s *Service) EnrichAdminAgentView(tc *tenant.Context, ag *store.AgentRecord
 			view.HasIsolatedHome = hi.HasIsolatedHome(ag)
 		}
 	}
-	_, view.CommandFound = acp.ResolveExecutable(ag.Command)
+	if ag.IsIsolated() {
+		_, view.CommandFound = acp.ResolveExecutable("docker")
+	} else {
+		_, view.CommandFound = acp.ResolveExecutable(ag.Command)
+	}
 	if poolStats == nil && s.agentRuntime != nil {
 		poolStats = s.agentRuntime.AgentPoolStats()
 	}
@@ -172,6 +184,9 @@ func (s *Service) adminAgentClone(tc *tenant.Context, raw json.RawMessage) (map[
 			return nil, fmt.Errorf("%w: source agent not found", policy.ErrNotFound)
 		}
 		return nil, err
+	}
+	if src.IsIsolated() {
+		return nil, fmt.Errorf("%w: 请为隔离代理配置独立运行环境", policy.ErrInvalidInput)
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))

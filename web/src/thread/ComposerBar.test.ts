@@ -553,7 +553,9 @@ it('stars default model and reasoning effort from the composer popover without c
     })
     await flushPromises()
     cmd.mockResolvedValueOnce({ seq: 0 })
-    await wrapper.get(".fast-mode input").trigger("click")
+    const fastSwitch = wrapper.get('.fast-mode[role="switch"]')
+    expect(fastSwitch.attributes('aria-checked')).toBe('false')
+    await fastSwitch.trigger('click')
     expect(cmd).toHaveBeenLastCalledWith("thread.update", { threadId: "t1", fastMode: "on" })
 
     // Initial starred state reflects agent defaults.
@@ -963,6 +965,10 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     await menu.get('header button').trigger('click')
     await flushPromises()
     expect(menu.find('.mobile-draft-tile').exists()).toBe(true)
+    await menu.get('.mobile-draft-tile').trigger('pointerdown')
+    await menu.get('.mobile-draft-tile').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.draft-preview').exists()).toBe(true)
 
     // Group member chips remain inside the tools menu.
     studio.activeThreadId = 't-group'

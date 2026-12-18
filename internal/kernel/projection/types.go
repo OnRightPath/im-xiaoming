@@ -3,14 +3,15 @@ package projection
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
-	"im-xiaoming/internal/pkg/askquestion"
+	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/projectbroker"
 )
 
 const (
@@ -75,6 +76,9 @@ func (t *ThreadView) clone() *ThreadView {
 	}
 	if t.Queue != nil {
 		cp.Queue = append([]QueueItem(nil), t.Queue...)
+		for i := range cp.Queue {
+			cp.Queue[i].IsolatedTargets = slices.Clone(cp.Queue[i].IsolatedTargets)
+		}
 	} else {
 		cp.Queue = []QueueItem{}
 	}
@@ -96,52 +100,82 @@ func (t *ThreadView) SessionIDFor(agentID string) string {
 	return ""
 }
 
+// IsolatedTargets distinguishes a known native route ([]) from an unresolved
+// legacy mention (nil). Preserve empty arrays through events and checkpoints.
 type QueueItem struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
+	ID              string   `json:"id"`
+	Content         string   `json:"content"`
+	IsolatedTargets []string `json:"isolatedTargets,omitzero"`
+}
+
+type UserMessage struct {
+	// Preserve unresolved legacy edits even after their original mention was removed.
+	Unresolved      bool     `json:"unresolved,omitempty"`
+	Content         string   `json:"content"`
+	AwaitingStart   bool     `json:"awaitingStart,omitempty"`
+	IsolatedTargets []string `json:"isolatedTargets,omitzero"`
+}
+
+func (q QueueItem) MatchesTargets(ids []string) bool {
+	return q.IsolatedTargets != nil && slices.Equal(q.IsolatedTargets, ids)
+}
+
+func (q QueueItem) UserMessage() UserMessage {
+	return UserMessage{Content: q.Content, AwaitingStart: true, IsolatedTargets: q.IsolatedTargets, Unresolved: q.IsolatedTargets == nil}
 }
 
 type ToolView struct {
-	ToolCallID       string `json:"toolCallId"`
-	ParentToolCallID string `json:"parentToolCallId,omitempty"`
-	Title            string `json:"title"`
-	Kind             string `json:"kind"`
-	Status           string `json:"status"`
-	RawInput         any    `json:"rawInput,omitempty"`
-	RawOutput        any    `json:"rawOutput,omitempty"`
-	HasDetails       bool   `json:"hasDetails,omitempty"`
+	ToolCallID       string             `json:"toolCallId"`
+	ParentToolCallID string             `json:"parentToolCallId,omitempty"`
+	Title            string             `json:"title"`
+	Kind             string             `json:"kind"`
+	Status           string             `json:"status"`
+	ActionContext    *ToolActionContext `json:"actionContext,omitempty"`
+	HasDetails       bool               `json:"hasDetails,omitempty"`
 }
 
-// SlimToolView strips heavy rawInput/rawOutput payloads and caps oversized single-line titles
-// for wire transmission while preserving ask_question inputs needed for immediate card rendering.
+// ToolEvent is the journal payload. Raw I/O stays on the event side of the
+// boundary; reducers convert it to ToolView before retaining any state.
+type ToolEvent struct {
+	ToolCallID       string             `json:"toolCallId"`
+	ParentToolCallID string             `json:"parentToolCallId,omitempty"`
+	Title            string             `json:"title"`
+	Kind             string             `json:"kind"`
+	Status           string             `json:"status"`
+	ActionContext    *ToolActionContext `json:"actionContext,omitempty"`
+	RawInput         any                `json:"rawInput,omitempty"`
+	RawOutput        any                `json:"rawOutput,omitempty"`
+	HasDetails       bool               `json:"hasDetails,omitempty"`
+}
+
+// ToolDetail is reconstructed only for an explicit detail request.
+type ToolDetail struct {
+	ToolView
+	RawInput  any `json:"rawInput,omitempty"`
+	RawOutput any `json:"rawOutput,omitempty"`
+}
+
+// ToolActionContext is the bounded, durable summary needed to rebuild workspace
+// context. Full tool I/O stays in the event journal and is loaded only on request.
+type ToolActionContext struct {
+	Workdir string           `json:"workdir,omitempty"`
+	Command string           `json:"command,omitempty"`
+	Paths   []ToolActionPath `json:"paths,omitempty"`
+}
+
+type ToolActionPath struct {
+	Path     string `json:"path"`
+	Write    bool   `json:"write,omitempty"`
+	Explicit bool   `json:"explicit,omitempty"`
+}
+
+// SlimToolView caps titles in the metadata projection. Tool I/O is never part of ToolView.
 func SlimToolView(tv ToolView) ToolView {
-	isAsk := askquestion.IsToolName(tv.Title, tv.Kind)
-	hasDetails := tv.HasDetails
-
-	if isAsk {
-		if tv.RawOutput != nil {
-			tv.RawOutput = nil
-			hasDetails = true
-		}
-	} else {
-		if tv.RawInput != nil || tv.RawOutput != nil {
-			tv.RawInput = nil
-			tv.RawOutput = nil
-			hasDetails = true
-		}
+	var truncated bool
+	tv.Title, truncated = compactToolTitle(tv.Title)
+	if truncated {
+		tv.HasDetails = true
 	}
-
-	if len(tv.Title) > maxSlimToolTitleRunes {
-		single := strings.Join(strings.Fields(tv.Title), " ")
-		if utf8.RuneCountInString(single) > maxSlimToolTitleRunes {
-			runes := []rune(single)
-			tv.Title = string(runes[:maxSlimToolTitleRunes]) + "…"
-			hasDetails = true
-		} else if len(single) < len(tv.Title) {
-			tv.Title = single
-		}
-	}
-	tv.HasDetails = hasDetails
 	return tv
 }
 
@@ -152,14 +186,15 @@ type PlanStep struct {
 }
 
 type PermissionView struct {
-	RequestID  string           `json:"requestId"`
-	ToolCallID string           `json:"toolCallId,omitempty"`
-	Title      string           `json:"title"`
-	Kind       string           `json:"kind,omitempty"`
-	RawInput   any              `json:"rawInput,omitempty"`
-	Options    []map[string]any `json:"options"`
-	Status     string           `json:"status"` // pending | approved | denied | cancelled
-	Decision   string           `json:"decision,omitempty"`
+	Project    *policy.ProjectSelection `json:"project,omitempty"`
+	RequestID  string                   `json:"requestId"`
+	ToolCallID string                   `json:"toolCallId,omitempty"`
+	Title      string                   `json:"title"`
+	Kind       string                   `json:"kind,omitempty"`
+	RawInput   any                      `json:"rawInput,omitempty"`
+	Options    []map[string]any         `json:"options"`
+	Status     string                   `json:"status"` // pending | approved | denied | cancelled
+	Decision   string                   `json:"decision,omitempty"`
 }
 
 type SnapshotView struct {
@@ -232,7 +267,11 @@ func cloneTurnBlocks(blocks []TurnBlock, omitThoughts bool) []TurnBlock {
 	return out
 }
 
+type PatchView = projectbroker.View
+
 type TurnView struct {
+	IsolatedTargets   []string         `json:"isolatedTargets,omitzero"`
+	Patch             *PatchView       `json:"patch,omitempty"`
 	RecoveryForTurnID string           `json:"recoveryForTurnId,omitempty"`
 	ID                string           `json:"id"`
 	WorkspaceID       string           `json:"workspaceId,omitempty"`
@@ -267,9 +306,13 @@ type TurnView struct {
 
 func (t *TurnView) clone() *TurnView {
 	cp := *t
+	cp.IsolatedTargets = slices.Clone(t.IsolatedTargets)
 	cp.Blocks = cloneTurnBlocks(t.Blocks, false)
 	if t.Tools != nil {
 		cp.Tools = append([]ToolView(nil), t.Tools...)
+		for i := range cp.Tools {
+			cp.Tools[i].ActionContext = cloneToolActionContext(cp.Tools[i].ActionContext)
+		}
 	}
 	if t.Plan != nil {
 		cp.Plan = append([]PlanStep(nil), t.Plan...)
@@ -283,6 +326,7 @@ func (t *TurnView) clone() *TurnView {
 
 func (t *TurnView) cloneSlim() *TurnView {
 	cp := *t
+	cp.IsolatedTargets = slices.Clone(t.IsolatedTargets)
 	hasThinking := strings.TrimSpace(t.Thinking) != ""
 	cp.HasThinking = hasThinking
 	if hasThinking && t.Status != "streaming" && len(t.Thinking) > maxSlimThinkingBytes {
@@ -294,6 +338,7 @@ func (t *TurnView) cloneSlim() *TurnView {
 		cp.Tools = make([]ToolView, len(t.Tools))
 		for i, tv := range t.Tools {
 			cp.Tools[i] = SlimToolView(tv)
+			cp.Tools[i].ActionContext = cloneToolActionContext(tv.ActionContext)
 		}
 	}
 	if t.Plan != nil {
@@ -893,8 +938,8 @@ func (s *TenantState) ThreadTimeline(threadID string) ([]*TurnView, uint64) {
 	return out, s.LastSeq
 }
 
-// ThreadTimelineSlim returns a wire-optimized timeline with collapsed tool raw I/O
-// and oversized historical thinking blocks omitted for on-demand expansion.
+// ThreadTimelineSlim returns a wire-optimized timeline with oversized historical
+// thinking omitted for on-demand expansion. Tool I/O is always fetched from the journal.
 func (s *TenantState) ThreadTimelineSlim(threadID string) ([]*TurnView, uint64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -904,39 +949,6 @@ func (s *TenantState) ThreadTimelineSlim(threadID string) ([]*TurnView, uint64) 
 		out = append(out, t.cloneSlim())
 	}
 	return out, s.LastSeq
-}
-
-// GetToolDetail returns the full, unstripped ToolView (including full title, rawInput, rawOutput).
-func (s *TenantState) GetToolDetail(threadID, turnID, toolCallID string) (*ToolView, bool) {
-	if toolCallID == "" {
-		return nil, false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if turnID != "" {
-		if turn := s.turnByID[turnID]; turn != nil && (threadID == "" || turn.ThreadID == threadID) {
-			for _, tv := range turn.Tools {
-				if tv.ToolCallID == toolCallID {
-					cp := tv
-					return &cp, true
-				}
-			}
-		}
-	}
-	if threadID != "" {
-		for _, turn := range s.Turns[threadID] {
-			if turnID != "" && turn.ID != turnID {
-				continue
-			}
-			for _, tv := range turn.Tools {
-				if tv.ToolCallID == toolCallID {
-					cp := tv
-					return &cp, true
-				}
-			}
-		}
-	}
-	return nil, false
 }
 
 // TurnIdentity looks up a client ID without cloning an entire timeline or tool payloads.
@@ -1001,6 +1013,32 @@ func (s *TenantState) WorkspacePaths() map[string]string {
 		}
 	}
 	return out
+}
+
+// AcceptedProjectFiles grants eligibility for the next picker only. A fresh
+// scan and explicit approval are required even for a previously created file.
+func (s *TenantState) AcceptedProjectFiles(workspaceID string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var paths []string
+	for _, turn := range s.turnByID {
+		if turn.WorkspaceID == workspaceID && turn.Patch != nil && turn.Patch.Status == "applied" {
+			paths = append(paths, turn.Patch.Added...)
+		}
+	}
+	return paths
+}
+
+// PatchForTurn binds the immutable review to its original actor and workspace.
+func (s *TenantState) PatchForTurn(ws, thread, turnID string) (projectbroker.View, string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t := s.turnByID[turnID]
+	th := s.Threads[thread]
+	if th == nil || th.WorkspaceID != ws || t == nil || t.ThreadID != thread || t.WorkspaceID != ws || t.Patch == nil {
+		return projectbroker.View{}, "", false
+	}
+	return *t.Patch, t.ActorID, true
 }
 
 func (s *TenantState) GetThread(id string) (*ThreadView, bool) {

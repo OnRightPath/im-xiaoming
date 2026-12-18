@@ -517,7 +517,7 @@ var providerDescriptors = []ProviderDescriptor{
 
 // LookupProvider returns the matching ProviderDescriptor for an agent record, or nil.
 func LookupProvider(ag *store.AgentRecord) *ProviderDescriptor {
-	if ag == nil {
+	if ag == nil || ag.IsIsolated() {
 		return nil
 	}
 	backend := strings.ToLower(strings.TrimSpace(ag.Backend))

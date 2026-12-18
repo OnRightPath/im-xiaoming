@@ -27,6 +27,7 @@ const (
 	EventTurnTextDelta         EventKind = "turn.text_delta"
 	EventTurnThoughtDelta      EventKind = "turn.thought_delta"
 	EventTurnToolEvent         EventKind = "turn.tool"
+	EventTurnPatch             EventKind = "turn.patch"
 	EventTurnPlanUpdated       EventKind = "turn.plan"
 	EventTurnContextUpdated    EventKind = "turn.context"
 	EventTurnPermissionAsked   EventKind = "turn.permission.requested"

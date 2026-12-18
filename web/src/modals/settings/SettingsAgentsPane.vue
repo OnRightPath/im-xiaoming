@@ -106,7 +106,7 @@ function authBadgeFor(agent: Agent): { text: string; tone: string } | null {
 }
 
 function quotaProviderFor(agent: Agent): string {
-  if (agent.enabled === false || agent.authDetail) return ''
+  if (agent.enabled === false || agent.authDetail || agent.backend === 'isolated') return ''
   return resolveQuotaProvider(agent.backend, agent.id, agent.name)
 }
 
@@ -726,7 +726,7 @@ onBeforeUnmount(() => {
                 <RotateCw :size="13" />
               </button>
               <button
-                v-if="a.command"
+                v-if="a.command && a.backend !== 'isolated'"
                 type="button"
                 class="icon-btn"
                 :title="tr('克隆为独立账号或角色分身')"
@@ -745,7 +745,8 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="icon-btn"
-                :title="tr('编辑代理配置')"
+                :title="a.backend === 'isolated' ? tr('隔离运行环境') : tr('编辑代理配置')"
+                :aria-label="a.backend === 'isolated' ? tr('编辑 {0} 的隔离环境', [a.name]) : tr('编辑代理配置')"
                 @click="emit('edit', a)"
               >
                 <Pencil :size="13.5" />

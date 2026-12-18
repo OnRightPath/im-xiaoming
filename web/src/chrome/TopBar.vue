@@ -9,6 +9,8 @@ import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import { registerCommand } from '@/shortcuts/registry'
+import { keyLabel, shortcutTitle } from '@/shortcuts/preferences'
 
 const MonitorPopover = defineAsyncComponent(() => import('@/components/MonitorPopover.vue'))
 
@@ -119,7 +121,7 @@ function mobileOpenLens(id: CanvasLens) {
 
 function mobileOpenScratch() {
   mobileMoreOpen.value = false
-  stage.toggleScratch()
+  stage.openScratch(true)
 }
 
 function mobileOpenSearch() {
@@ -198,6 +200,7 @@ function onDocKeydown(e: KeyboardEvent) {
 }
 
 let unregisterTopOverlayCloser: (() => void) | null = null
+let unregisterRenameShortcut: (() => void) | null = null
 let dismissListenersBound = false
 
 function setDismissListeners(active: boolean) {
@@ -235,9 +238,12 @@ onMounted(() => {
     }
     return false
   })
+  unregisterRenameShortcut = registerCommand('thread.rename', startRename)
 })
 
 onBeforeUnmount(() => {
+  unregisterRenameShortcut?.()
+  unregisterRenameShortcut = null
   setDismissListeners(false)
   if (unregisterTopOverlayCloser) {
     unregisterTopOverlayCloser()
@@ -323,7 +329,7 @@ watch(activeQuickLensIdx, (next, prev) => {
       type="button"
       class="bar-pill-icon top-glass-orb mobile-bar-btn"
       data-native-no-drag="true"
-      :title="tr('切换侧边栏')"
+      :title="shortcutTitle('rail.toggle', tr('切换侧边栏'))"
       @click="studio.railOpen = !studio.railOpen"
     >
       <PanelLeft :size="17" />
@@ -371,7 +377,7 @@ watch(activeQuickLensIdx, (next, prev) => {
         type="button"
         class="run-pill-stop"
         :disabled="cancellingRun"
-        :title="tr('停止当前对话运行')"
+        :title="shortcutTitle('thread.stop', tr('停止当前对话运行'))"
         :aria-label="tr('停止当前对话运行')"
         @click="cancelActiveThread"
       >
@@ -503,7 +509,7 @@ watch(activeQuickLensIdx, (next, prev) => {
         :class="{ expanded: !studio.railOpen }"
         data-native-no-drag="true"
       >
-        <button type="button" class="bar-pill-icon" :title="tr('切换侧边栏')" @click="studio.railOpen = !studio.railOpen">
+        <button type="button" class="bar-pill-icon" :title="shortcutTitle('rail.toggle', tr('切换侧边栏'))" @click="studio.railOpen = !studio.railOpen">
           <PanelLeft :size="15" />
         </button>
 
@@ -512,7 +518,7 @@ watch(activeQuickLensIdx, (next, prev) => {
           <button
             type="button"
             class="bar-pill-icon"
-            :title="tr('全局搜索（⌘K / Ctrl+K）')"
+            :title="tr('全局搜索（{0}）', [keyLabel('search.toggle')])"
             @click="studio.searchOpen = true"
           >
             <Search :size="14" />
@@ -568,7 +574,7 @@ watch(activeQuickLensIdx, (next, prev) => {
             <button
               type="button"
               class="title-edit-btn"
-              :title="tr('重命名会话')"
+        :title="shortcutTitle('thread.rename', tr('重命名会话'))"
               @click="startRename"
             >
               <Pencil :size="12" />
@@ -651,7 +657,7 @@ watch(activeQuickLensIdx, (next, prev) => {
           type="button"
           class="run-pill-stop"
           :disabled="cancellingRun"
-          :title="tr('停止当前对话运行')"
+          :title="shortcutTitle('thread.stop', tr('停止当前对话运行'))"
           :aria-label="tr('停止当前对话运行')"
           @click="cancelActiveThread"
         >
@@ -680,7 +686,7 @@ watch(activeQuickLensIdx, (next, prev) => {
         type="button"
         class="scratch-entry-pill"
         :class="{ active: stage.activeSpoke === 'scratch', 'has-items': scratch.openCount > 0 }"
-        :title="tr('灵感草稿区 (⌘⇧D)')"
+        :title="tr('灵感草稿区 ({0})', [keyLabel('scratch.toggle')])"
         @click="stage.toggleScratch()"
       >
         <BookmarkPlus :size="13.5" />
@@ -703,6 +709,7 @@ watch(activeQuickLensIdx, (next, prev) => {
           :key="l.id"
           type="button"
           class="seg-btn"
+          :title="shortcutTitle(l.id === 'files' ? 'canvas.files' : 'canvas.terminal', l.label)"
           :class="{ active: studio.canvasOpen && studio.activeLens === l.id }"
           @click="toggleLens(l.id)"
         >

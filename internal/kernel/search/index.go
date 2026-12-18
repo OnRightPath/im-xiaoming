@@ -260,7 +260,7 @@ func (i *Index) Semantic(ctx context.Context, q string, allowed func(projection.
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
 		}
-		if d.Streaming || !allowed(d) {
+		if d.LocalOnly || d.Streaming || !allowed(d) {
 			continue
 		}
 		hash := sha256.Sum256([]byte(d.Text))

@@ -121,6 +121,20 @@ describe('SurfaceHost safety & concurrency guards', () => {
     return { studio, stage, wrapper }
   }
 
+  it('offers direct downloads from the file drawer without opening a preview', async () => {
+    apiGetMock.mockResolvedValue({
+      entries: [{ name: 'bundle.zip', path: 'archives/bundle.zip', isDir: false, size: 12, modified: 0 }],
+    })
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    expect(wrapper.get('.entry-download').attributes('href')).toBe(
+      '/api/query/file/raw?workspaceId=ws-1&path=archives%2Fbundle.zip&download=1',
+    )
+    expect(apiGetMock.mock.calls.some(([url]) => String(url).includes('/api/query/file?'))).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps the directory trigger, inspect switch, more and close together in one row', async () => {
     apiGetMock.mockImplementation((path: string) => path.includes('/file?')
       ? { kind: 'text', content: '<button>Demo</button>' } : { entries: [] })

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
@@ -307,16 +308,11 @@ func (s *Service) threadDelete(tc *tenant.Context, raw json.RawMessage) (map[str
 }
 
 func (s *Service) threadSend(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
-	var p struct {
-		ThreadID  string `json:"threadId"`
-		Content   string `json:"content"`
-		Interrupt bool   `json:"interrupt"`
-		ClientID  string `json:"clientId"`
-	}
+	var p actor.MessageRequest
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	res, err := s.actor.SendMessageWithID(tc, p.ThreadID, p.Content, p.Interrupt, p.ClientID)
+	res, err := s.actor.SubmitMessage(tc, p)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +424,9 @@ func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (ma
 			return err
 		}
 		th, ok := st.GetThread(p.ThreadID)
-		if !ok || !slices.Equal(th.Queue, p.Expected) {
+		if !ok || !slices.EqualFunc(th.Queue, p.Expected, func(a, b projection.QueueItem) bool {
+			return a.ID == b.ID && a.Content == b.Content
+		}) {
 			return fmt.Errorf("%w: queue changed", policy.ErrInvalidInput)
 		}
 		q := th.Queue
@@ -441,7 +439,9 @@ func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (ma
 			if text == "" {
 				return fmt.Errorf("%w: empty message", policy.ErrInvalidInput)
 			}
-			q[i].Content = text
+			if err := s.actor.ReviseQueueItem(tc, th, &q[i], text); err != nil {
+				return err
+			}
 		} else {
 			n := *p.Position
 			if n < 0 || n >= len(q) {
@@ -518,10 +518,11 @@ func (s *Service) threadQueueClear(tc *tenant.Context, raw json.RawMessage) (map
 
 func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		ThreadID  string `json:"threadId"`
-		TurnID    string `json:"turnId"`
-		RequestID string `json:"requestId"`
-		OptionID  string `json:"optionId"`
+		ThreadID  string                   `json:"threadId"`
+		TurnID    string                   `json:"turnId"`
+		RequestID string                   `json:"requestId"`
+		OptionID  string                   `json:"optionId"`
+		Project   *policy.ProjectSelection `json:"project,omitempty"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.RequestID) == "" {
 		return nil, fmt.Errorf("%w: requestId required", policy.ErrInvalidInput)
@@ -540,6 +541,9 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 		}
 	}()
 
+	if err := resv.SelectProject(p.OptionID, p.Project); err != nil {
+		return nil, err
+	}
 	authWorkspaceID := resv.WorkspaceID
 	authThreadID := resv.ThreadID
 	authTurnID := resv.TurnID
@@ -578,9 +582,11 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 		authTurnID = strings.TrimSpace(p.TurnID)
 	}
 
-	ev, err := s.journal.Append(tc, journal.EventTurnPermissionDecided, authWorkspaceID, authThreadID, authTurnID, tc.Username, map[string]string{
-		"requestId": reqID, "optionId": p.OptionID,
-	})
+	decision := map[string]any{"requestId": reqID, "optionId": p.OptionID}
+	if p.Project != nil {
+		decision["project"] = p.Project
+	}
+	ev, err := s.journal.Append(tc, journal.EventTurnPermissionDecided, authWorkspaceID, authThreadID, authTurnID, tc.Username, decision)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +698,7 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 				ThreadID:    newID,
 				TurnID:      turnID,
 				ActorID:     t.ActorID,
-				Payload:     map[string]string{"content": t.Content},
+				Payload:     projection.UserMessage{Content: t.Content, IsolatedTargets: t.IsolatedTargets, Unresolved: t.IsolatedTargets == nil},
 				Timestamp:   t.CreatedAt,
 			})
 			continue
@@ -739,7 +745,7 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 				ThreadID:    newID,
 				TurnID:      turnID,
 				ActorID:     actorID,
-				Payload:     compactToolForFork(tv),
+				Payload:     projection.ToolEventFromView(tv),
 				Timestamp:   t.CreatedAt,
 			})
 		}
@@ -911,41 +917,4 @@ func (s *Service) threadTitleGenerate(ctx context.Context, tc *tenant.Context, r
 		return nil, err
 	}
 	return map[string]any{"title": title}, nil
-}
-
-var forkRetainedInputKeys = map[string]bool{
-	"path": true, "file_path": true, "filepath": true, "target_file": true, "targetfile": true,
-	"absolute_path": true, "absolutepath": true, "filename": true, "file": true,
-	"destination": true, "source": true, "old_path": true, "new_path": true,
-	"cwd": true, "workdir": true, "working_directory": true, "directory": true, "dir": true, "root": true,
-	"searchpath": true, "directorypath": true,
-	"command": true, "cmd": true, "commandline": true,
-}
-
-// compactToolForFork preserves lightweight tool metadata (paths, workdir, command line,
-// and ask_question cards) when forking a thread so the forked branch retains objective
-// workspace context without duplicating large file contents or command outputs.
-func compactToolForFork(tv projection.ToolView) projection.ToolView {
-	slim := projection.SlimToolView(tv)
-	slim.RawOutput = nil
-	if slim.RawInput != nil {
-		// ask_question rawInput already preserved by SlimToolView.
-		return slim
-	}
-	if m, ok := tv.RawInput.(map[string]any); ok {
-		kept := map[string]any{}
-		for k, v := range m {
-			lk := strings.ToLower(strings.TrimSpace(k))
-			if !forkRetainedInputKeys[lk] {
-				continue
-			}
-			if s, ok := v.(string); ok && len(s) > 0 && len(s) <= 512 {
-				kept[k] = s
-			}
-		}
-		if len(kept) > 0 {
-			slim.RawInput = kept
-		}
-	}
-	return slim
 }

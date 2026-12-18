@@ -122,6 +122,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/query/schedule/runs", s.auth.RequireAuth(s.HandleQueryScheduleRuns))
 	s.mux.HandleFunc("/api/query/schedule/preview", s.auth.RequireAuth(s.HandleQuerySchedulePreview))
 	s.mux.HandleFunc("/api/query/admin/overview", s.auth.RequireAuth(s.HandleQueryAdminOverview))
+	s.mux.HandleFunc("/api/query/admin/usage", s.auth.RequireAuth(s.HandleQueryAdminUsage))
 
 	// Monotonic Seq WebSocket Event Stream & Sandboxed PTY
 	s.mux.HandleFunc("/api/stream", s.auth.RequireAuth(s.HandleEventStream))

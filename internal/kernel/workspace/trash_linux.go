@@ -27,6 +27,7 @@ func (m *Manager) Trash(tc *tenant.Context, dir, path, token string) (string, er
 	if err != nil {
 		return "", err
 	}
+	defer m.LockWrites(safe)()
 	target := path
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(safe, target)

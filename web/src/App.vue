@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { installKyantGlassEngine, teardownKyantGlassEngine } from '@/utils/kyantGlass'
 import StillBackdrop from '@/chrome/StillBackdrop.vue'
 import AmbientBackdrop from '@/chrome/AmbientBackdrop.vue'
+import TurnCompletionNotice from '@/chrome/TurnCompletionNotice.vue'
 import { LOGIN_HANDOFF_MS } from '@/modals/loginDirector'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
@@ -162,6 +163,11 @@ function onLoginStart() {
   <StillBackdrop
     v-else-if="auth.visualStyle === 'still' && auth.user && showAmbient"
     :dark="auth.theme === 'dark'"
+  />
+  <TurnCompletionNotice
+    v-if="auth.user"
+    :signal="studio.lastTurnCompleted"
+    :thread-title="studio.projected.threads.find((thread) => thread.id === studio.lastTurnCompleted?.threadId)?.title || ''"
   />
   <div v-if="!auth.ready" class="boot-screen" data-native-drag="true">正在加载 im 小明…</div>
   <template v-else>

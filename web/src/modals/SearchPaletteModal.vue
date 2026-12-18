@@ -4,16 +4,21 @@ import { useUiStore } from '@/stores/uiStore'
 import { apiPost } from '@/kernel/protocol'
 import { t as tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { CornerDownLeft, Folder, Search, Users, X } from 'lucide-vue-next'
+import { CornerDownLeft, Folder, Keyboard, Search, Users, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import type { ThreadView, WorkspaceView } from '@/kernel/types'
 import { useStudioStore } from '@/stores/studio'
 import { useModalDialog } from '@/utils/useModalDialog'
 import { isImeComposingEvent } from '@/utils/imeGuard'
+import { useStageStore } from '@/stores/stageStore'
+import { executeCommand, registeredCommands } from '@/shortcuts/registry'
+import { bindings } from '@/shortcuts/bindings'
+import { keyLabel } from '@/shortcuts/preferences'
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 const studio = useStudioStore()
 const ui = useUiStore()
+const stage = useStageStore()
 
 type SearchFilter = 'all' | 'attention' | 'workspaces' | 'archived' | 'current'
 
@@ -36,6 +41,35 @@ const filter = ref<SearchFilter>(ui.searchPosition.filter as SearchFilter)
 const activeIndex = ref(0)
 const inputEl = ref<HTMLInputElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
+const commandMode = computed(() => query.value.trimStart().startsWith('>'))
+const commandQuery = computed(() => commandMode.value ? query.value.trimStart().slice(1).trim().toLocaleLowerCase() : '')
+const scopeTitles: Record<string, string> = {
+  global: '工作台', composer: '对话输入框', dialogue: '对话阅读区', selection: '划选工具栏',
+  file: '文件编辑器', canvas: '文件画布', note: '批注输入框', scratch: '草稿编辑器', board: '分步白板',
+}
+function commandScopeLabel(id: keyof typeof bindings) {
+  return tr(scopeTitles[bindings[id][0]])
+}
+const commandScopes = computed(() => {
+  const scopes = new Set(['global'])
+  if (!stage.spokeOpen || stage.companionOpen) scopes.add('composer').add('dialogue')
+  if (studio.selectionDraft) scopes.add('selection')
+  if (stage.activeSpoke === 'canvas') {
+    scopes.add('canvas')
+    if (studio.activeFilePath) scopes.add('file')
+    if (typeof document !== 'undefined' && document.querySelector('.sym-bar')) scopes.add('note')
+  } else if (stage.activeSpoke === 'scratch') scopes.add('scratch')
+  else if (stage.activeSpoke === 'whiteboard') scopes.add('board')
+  return scopes
+})
+const commandResults = computed(() => registeredCommands.value
+  .filter(command => commandScopes.value.has(command.scope))
+  .filter(command => {
+    const title = tr(command.title).toLocaleLowerCase()
+    const scope = commandScopeLabel(command.id).toLocaleLowerCase()
+    return !commandQuery.value || title.includes(commandQuery.value) || command.id.toLocaleLowerCase().includes(commandQuery.value)
+      || scope.includes(commandQuery.value)
+  }))
 
 interface Hit { threadId: string; turnId: string; snippet: string; semantic: boolean }
 interface SearchResponse { hits: Hit[]; available: boolean; partial: boolean }
@@ -58,7 +92,7 @@ const ranked = computed(() => {
 
 async function searchBody(semantic: boolean) {
   const q = query.value.trim()
-  if (!q || busy.value || filter.value === 'workspaces') return
+  if (!q || commandMode.value || busy.value || filter.value === 'workspaces') return
   const signal = controller?.signal
   const threads = studio.projected.threads.filter(t => {
     if (filter.value === 'current') return t.id === studio.activeThreadId
@@ -289,7 +323,7 @@ watch([query, filter], () => {
 })
 
 watch(
-  () => results.value.length,
+  () => commandMode.value ? commandResults.value.length : results.value.length,
   (len) => {
     if (activeIndex.value >= len) {
       activeIndex.value = Math.max(0, len - 1)
@@ -340,6 +374,11 @@ function selectItem(item: ResultItem, e?: MouseEvent) {
   emit('close')
 }
 
+function selectCommand(id: (typeof registeredCommands.value)[number]['id']) {
+  if (!executeCommand(id)) return
+  emit('close')
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (isImeComposingEvent(e)) return
   if (e.key === 'Escape') {
@@ -349,23 +388,32 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'ArrowDown') {
     e.preventDefault()
-    if (results.value.length > 0) {
-      activeIndex.value = (activeIndex.value + 1) % results.value.length
+    const length = commandMode.value ? commandResults.value.length : results.value.length
+    if (length > 0) {
+      activeIndex.value = (activeIndex.value + 1) % length
       scrollActiveIntoView()
     }
     return
   }
   if (e.key === 'ArrowUp') {
     e.preventDefault()
-    if (results.value.length > 0) {
-      activeIndex.value = (activeIndex.value - 1 + results.value.length) % results.value.length
+    const length = commandMode.value ? commandResults.value.length : results.value.length
+    if (length > 0) {
+      activeIndex.value = (activeIndex.value - 1 + length) % length
       scrollActiveIntoView()
     }
     return
   }
   if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
-    const picked = results.value[activeIndex.value]
-    if (picked) {
+    if (commandMode.value) {
+      const command = commandResults.value[activeIndex.value]
+      if (command) {
+        e.preventDefault()
+        selectCommand(command.id)
+      }
+    } else {
+      const picked = results.value[activeIndex.value]
+      if (!picked) return
       e.preventDefault()
       selectItem(picked)
     }
@@ -420,13 +468,14 @@ onBeforeUnmount(() => {
     <div class="search-stack">
       <!-- Island 1: Pure Suspended Thin-Crystal Search Capsule -->
       <div class="crystal-island palette-bar">
-        <Search :size="19" class="palette-search-ic" />
+        <Keyboard v-if="commandMode" :size="19" class="palette-search-ic" />
+        <Search v-else :size="19" class="palette-search-ic" />
         <input
           ref="inputEl"
           v-model="query"
           type="text"
           class="palette-input"
-          :placeholder="tr('搜索会话、正文或目录…')"
+          :placeholder="commandMode ? tr('搜索命令…') : tr('搜索会话、正文或目录…')"
           maxlength="256"
           autocomplete="off"
           spellcheck="false"
@@ -445,7 +494,7 @@ onBeforeUnmount(() => {
 
       <!-- Island 2: Detached Suspended Results Sheet (10px air gap lets blurred stage breathe through) -->
       <div class="crystal-island palette-sheet">
-        <div class="palette-filters" role="tablist">
+        <div v-if="!commandMode" class="palette-filters" role="tablist">
           <button type="button" role="tab" :aria-selected="filter === 'current'" class="filter-link" :class="{ active: filter === 'current' }" @click="filter = 'current'">{{ tr("当前对话") }}</button>
           <button type="button" role="tab" :aria-selected="filter === 'all'" class="filter-link" :class="{ active: filter === 'all' }" @click="filter = 'all'"> {{ tr("全部") }} </button>
           <button
@@ -471,14 +520,38 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div v-if="available || status" class="search-status" role="status">
+        <div v-if="!commandMode && (available || status)" class="search-status" role="status">
           <button v-if="available" type="button" class="filter-link" :disabled="busy" @click="searchBody(true)">
             {{ tr('语义搜索') }}
           </button>
           {{ status || tr('点击将搜索词发送至百炼，按量计费') }}
         </div>
         <div ref="listEl" class="palette-results">
-          <template v-if="groupedSections.length > 0">
+          <template v-if="commandMode">
+            <div v-if="commandResults.length" class="res-group">
+              <div class="res-sec-title">{{ tr('命令') }}</div>
+              <button
+                v-for="(command, index) in commandResults"
+                :key="command.id"
+                type="button"
+                :data-idx="index"
+                class="res-row"
+                :class="{ active: index === activeIndex }"
+                @mouseenter="activeIndex = index"
+                @click="selectCommand(command.id)"
+              >
+                <span class="res-ic"><Keyboard :size="15" /></span>
+                <div class="res-main">
+                  <div class="res-title">{{ tr(command.title) }}</div>
+                  <div class="res-sub">{{ commandScopeLabel(command.id) }}</div>
+                </div>
+                <span v-if="keyLabel(command.id)" class="res-time mono">{{ keyLabel(command.id) }}</span>
+                <CornerDownLeft v-if="index === activeIndex" :size="13" class="res-enter" aria-hidden="true" />
+              </button>
+            </div>
+            <div v-else class="res-empty">{{ tr('没有可用命令') }}</div>
+          </template>
+          <template v-else-if="groupedSections.length > 0">
             <div v-for="sec in groupedSections" :key="sec.title" class="res-group">
               <div class="res-sec-title">{{ sec.title }}</div>
               <button

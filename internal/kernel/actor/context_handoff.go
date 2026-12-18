@@ -15,19 +15,19 @@ import (
 )
 
 const (
-	freshHistoryMaxRunes    = 24000
-	deltaHistoryMaxRunes    = 12000
-	peerRepliesMaxRunes     = 8000
-	overflowTurnSoftCap     = 5000 // applied only when total history exceeds budget
-	headHistoryMaxRunes     = 4500
-	indexHistoryMaxRunes    = 3500
-	maxTurnActionsRunes     = 360
-	maxAnchorModifiedFiles  = 20
-	maxDeltaModifiedFiles   = 50
-	maxAnchorFailedWrites   = 10
-	maxAnchorReadFiles      = 12
-	maxAnchorCommands       = 5
-	maxAnchorExternalRoots  = 4
+	freshHistoryMaxRunes   = 24000
+	deltaHistoryMaxRunes   = 12000
+	peerRepliesMaxRunes    = 8000
+	overflowTurnSoftCap    = 5000 // applied only when total history exceeds budget
+	headHistoryMaxRunes    = 4500
+	indexHistoryMaxRunes   = 3500
+	maxTurnActionsRunes    = 360
+	maxAnchorModifiedFiles = 20
+	maxDeltaModifiedFiles  = 50
+	maxAnchorFailedWrites  = 10
+	maxAnchorReadFiles     = 12
+	maxAnchorCommands      = 5
+	maxAnchorExternalRoots = 4
 )
 
 type workspaceContextInfo struct {
@@ -93,8 +93,7 @@ func classifyToolOutcome(status string) toolOutcome {
 }
 
 var (
-	patchFileLineRe = regexp.MustCompile(`(?m)^\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s+(.+?)\s*$`)
-	absPathTokenRe  = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(=:])(/(?:[^\s"'` + "`" + `,;)>\]}]+))`)
+	absPathTokenRe = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(=:])(/(?:[^\s"'` + "`" + `,;)>\]}]+))`)
 )
 
 // recencySet tracks unique string keys ordered by their most recent touch.
@@ -809,27 +808,12 @@ type extractedToolPath struct {
 	explicit bool
 }
 
-var (
-	writePathKeys = map[string]bool{
-		"targetfile": true, "target_file": true, "destination": true, "new_path": true,
-		"output_path": true, "outputfile": true,
-	}
-	anyPathKeys = map[string]bool{
-		"path": true, "file_path": true, "filepath": true, "absolute_path": true,
-		"absolutepath": true, "filename": true, "file": true, "source": true,
-		"old_path": true, "searchpath": true, "directorypath": true,
-	}
-	workdirKeys = map[string]bool{
-		"cwd": true, "workdir": true, "working_directory": true, "directory": true, "dir": true, "root": true,
-	}
-)
-
 func extractToolPaths(tv projection.ToolView) []extractedToolPath {
 	var out []extractedToolPath
-	if m, ok := tv.RawInput.(map[string]any); ok {
-		collectPathsFromMap(m, &out, 0)
-	} else if s, ok := tv.RawInput.(string); ok {
-		collectPathsFromPatchOrText(s, &out)
+	if tv.ActionContext != nil {
+		for _, path := range tv.ActionContext.Paths {
+			out = append(out, extractedToolPath{path: path.Path, isWrite: path.Write, explicit: path.Explicit})
+		}
 	}
 	// Fall back to absolute paths embedded in tool titles (e.g. "Edited /abs/path/foo.go").
 	if len(out) == 0 && tv.Title != "" {
@@ -842,72 +826,17 @@ func extractToolPaths(tv projection.ToolView) []extractedToolPath {
 	return out
 }
 
-func collectPathsFromMap(m map[string]any, out *[]extractedToolPath, depth int) {
-	if depth > 3 {
-		return
-	}
-	for k, v := range m {
-		lk := strings.ToLower(strings.TrimSpace(k))
-		switch val := v.(type) {
-		case string:
-			if writePathKeys[lk] {
-				*out = append(*out, extractedToolPath{path: val, isWrite: true, explicit: true})
-			} else if anyPathKeys[lk] {
-				*out = append(*out, extractedToolPath{path: val, explicit: true})
-			} else if lk == "patch" || lk == "input" || lk == "diff" {
-				collectPathsFromPatchOrText(val, out)
-			}
-		case []any:
-			if lk == "files" || lk == "paths" || lk == "target_files" {
-				for _, item := range val {
-					switch it := item.(type) {
-					case string:
-						*out = append(*out, extractedToolPath{path: it, explicit: true})
-					case map[string]any:
-						collectPathsFromMap(it, out, depth+1)
-					}
-				}
-			}
-		case map[string]any:
-			collectPathsFromMap(val, out, depth+1)
-		}
-	}
-}
-
-func collectPathsFromPatchOrText(text string, out *[]extractedToolPath) {
-	for _, match := range patchFileLineRe.FindAllStringSubmatch(text, -1) {
-		if len(match) > 1 {
-			*out = append(*out, extractedToolPath{path: strings.TrimSpace(match[1]), isWrite: true, explicit: true})
-		}
-	}
-}
-
 func extractToolWorkdir(tv projection.ToolView) string {
-	m, ok := tv.RawInput.(map[string]any)
-	if !ok {
-		return ""
-	}
-	for k, v := range m {
-		if workdirKeys[strings.ToLower(strings.TrimSpace(k))] {
-			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
-		}
+	if tv.ActionContext != nil {
+		return tv.ActionContext.Workdir
 	}
 	return ""
 }
 
 func formatCommandEntry(tv projection.ToolView) string {
 	cmd := ""
-	if m, ok := tv.RawInput.(map[string]any); ok {
-		for _, k := range []string{"CommandLine", "command", "cmd", "script"} {
-			if raw, exists := m[k]; exists {
-				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-					cmd = strings.TrimSpace(s)
-					break
-				}
-			}
-		}
+	if tv.ActionContext != nil {
+		cmd = strings.TrimSpace(tv.ActionContext.Command)
 	}
 	if cmd == "" {
 		cmd = strings.TrimSpace(tv.Title)
@@ -969,12 +898,8 @@ func isCommandTool(tv projection.ToolView) bool {
 	if strings.EqualFold(strings.TrimSpace(tv.Kind), "execute") {
 		return true
 	}
-	if m, ok := tv.RawInput.(map[string]any); ok {
-		for _, k := range []string{"CommandLine", "command", "cmd"} {
-			if _, exists := m[k]; exists {
-				return true
-			}
-		}
+	if tv.ActionContext != nil && tv.ActionContext.Command != "" {
+		return true
 	}
 	title := strings.ToLower(tv.Title)
 	for _, kw := range []string{"run_command", "bash", "shell", "terminal"} {

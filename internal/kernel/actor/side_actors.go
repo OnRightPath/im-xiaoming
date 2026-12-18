@@ -319,10 +319,11 @@ func (r *Runtime) pickAgent(tc *tenant.Context, agentID string) *store.AgentReco
 		if ag, err := r.control.GetAgent(agentID); err == nil && ag.Enabled && tc.AllowsAgent(ag.ID) && (!ag.AdminOnly || tc.IsAdmin()) {
 			return ag
 		}
+		return nil
 	}
 	if list, err := r.control.ListAgents(); err == nil {
 		for _, ag := range list {
-			if ag.Enabled && tc.AllowsAgent(ag.ID) && (!ag.AdminOnly || tc.IsAdmin()) {
+			if !ag.IsIsolated() && r.isAgentCallable(tc, ag) {
 				return ag
 			}
 		}

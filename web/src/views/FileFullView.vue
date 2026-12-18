@@ -20,8 +20,10 @@ import { apiGet, dispatchCommand, isAbortError } from '@/kernel/protocol'
 import { renderMarkdown } from '@/kernel/markdown'
 import type { FileNode } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
-import { formatFileBytes } from '@/utils/fileRenderers'
+import { fileDownloadUrl, formatFileBytes } from '@/utils/fileRenderers'
 import { highlightCodeToLinesAsync } from '@/utils/codeHighlight'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
+import { useShortcutPreferences } from '@/shortcuts/preferences'
 
 const ArchiveSurface = defineAsyncComponent(() => import('@/surfaces/ArchiveSurface.vue'))
 const DocxSurface = defineAsyncComponent(() => import('@/surfaces/DocxSurface.vue'))
@@ -30,6 +32,9 @@ const SpreadsheetSurface = defineAsyncComponent(() => import('@/surfaces/Spreads
 const WebSurface = defineAsyncComponent(() => import('@/surfaces/WebSurface.vue'))
 
 const auth = useAuthStore()
+const stopShortcutPrefs = useShortcutPreferences(() => auth.user?.username)
+const pageEl = ref<HTMLElement | null>(null)
+let unregisterSaveShortcut: (() => void) | null = null
 
 const params = new URLSearchParams(window.location.search)
 const workspaceId = ref(params.get('workspaceId') || '')
@@ -277,6 +282,10 @@ function openDirItem(item: FileNode) {
   }
 }
 
+function downloadHrefFor(path: string) {
+  return fileDownloadUrl(workspaceId.value, path)
+}
+
 function onMarkdownClick(e: MouseEvent) {
   const refEl = (e.target as HTMLElement | null)?.closest('[data-file-path]') as HTMLElement | null
   if (!refEl) return
@@ -297,15 +306,10 @@ function onCodeWrapClick(e: MouseEvent) {
   if (Number.isFinite(line) && line > 0) targetLine.value = line
 }
 
-function onKeydown(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && editMode.value && dirty.value) {
-    e.preventDefault()
-    void saveFile()
-  }
-}
-
 onMounted(() => {
-  window.addEventListener('keydown', onKeydown)
+  unregisterSaveShortcut = registerCommand('file.save', () => {
+    if (editMode.value && dirty.value) void saveFile()
+  }, pageEl.value)
   void loadPath(currentPath.value, targetLine.value)
 })
 
@@ -314,12 +318,13 @@ onBeforeUnmount(() => {
   highlightSeq++
   clearTimeout(copiedTimer)
   loadAbortCtrl?.abort()
-  window.removeEventListener('keydown', onKeydown)
+  unregisterSaveShortcut?.()
+  stopShortcutPrefs()
 })
 </script>
 
 <template>
-  <div class="full-file-page">
+  <div ref="pageEl" class="full-file-page" @keydown="runLocalShortcut($event, 'file')">
     <header class="ff-bar" data-native-drag="true">
       <div class="ff-left" data-native-no-drag="true">
         <button v-if="kind === 'dir' && currentPath && currentPath !== '.'" type="button" class="icon-btn" :title="tr('上一级')" @click="goUpDir">
@@ -413,6 +418,17 @@ onBeforeUnmount(() => {
           <FileText v-else :size="15" class="ff-ic" />
           <span class="ff-dir-name">{{ item.name }}</span>
           <span v-if="!item.isDir && item.size" class="mono ff-dir-size">{{ formatFileBytes(item.size) }}</span>
+          <a
+            v-if="!item.isDir"
+            :href="downloadHrefFor(item.path)"
+            class="icon-btn ff-dir-download"
+            :title="tr('下载')"
+            :aria-label="tr('下载 {0}', [item.name])"
+            download
+            @click.stop
+          >
+            <Download :size="13" />
+          </a>
         </div>
         <div v-if="!dirEntries.length" class="ff-state">{{ tr("目录为空") }}</div>
       </div>
@@ -669,6 +685,15 @@ onBeforeUnmount(() => {
 .ff-dir-size {
   font-size: 11.5px;
   color: var(--ink-muted);
+}
+.ff-dir-download {
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+.ff-dir-download:hover,
+.ff-dir-download:focus-visible {
+  opacity: 1;
+  color: var(--accent-color);
 }
 
 @media (max-width: 720px) {

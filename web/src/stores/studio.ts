@@ -154,6 +154,10 @@ export const useStudioStore = defineStore('studio', () => {
     for (const id of Object.keys(agentAuthNeeded)) delete agentAuthNeeded[id]
   }, { flush: 'sync' })
 
+  watch([activeThreadIdRef, () => wsMod.activeWorkspace.value?.id], () => {
+    ui.activePatchId = ''
+  }, { flush: 'sync' })
+
   function modelForAgent(agentId: string) {
     const thread = thMod.activeThread.value
     const override = thread
@@ -660,6 +664,8 @@ export const useStudioStore = defineStore('studio', () => {
     activeFilePath: uiRefs.activeFilePath,
     fileOpenRequest: uiRefs.fileOpenRequest,
     activeSnapshot: uiRefs.activeSnapshot,
+    activePatchId: uiRefs.activePatchId,
+    inspectPatch: ui.inspectPatch,
     activeAnchorId: uiRefs.activeAnchorId,
     activeTopicId: uiRefs.activeTopicId,
     settingsOpen: uiRefs.settingsOpen,

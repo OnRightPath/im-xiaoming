@@ -408,12 +408,15 @@ export function reduceEvent(
       if (!ev.threadId) break
       const list = (state.turnsByThread[ev.threadId] ||= [])
       const turnId = ev.turnId || ev.id
-      if (!covered && !list.some((t) => t.id === turnId)) {
+      const existing = list.find((t) => t.id === turnId)
+      if (!covered && existing && p.isolatedTargets) existing.isolatedTargets = p.isolatedTargets
+      if (!covered && !existing) {
         const content = p.content || ''
         list.push({
           id: turnId,
           threadId: ev.threadId,
           role: 'user',
+          ...(p.isolatedTargets ? { isolatedTargets: p.isolatedTargets } : {}),
           actorId: ev.actorId || 'user',
           content,
           hasContent: Boolean(content && NON_WHITESPACE_RE.test(content)),
@@ -527,6 +530,13 @@ export function reduceEvent(
       break
     }
 
+    case 'turn.patch': {
+      if (covered) break
+      const turn = findTurn(state, ev.threadId, ev.turnId)
+      if (turn && p.id) turn.patch = markRawSafe({ ...p })
+      break
+    }
+
     case 'turn.permission.requested': {
       if (covered) break
       const turn = findTurn(state, ev.threadId, ev.turnId)
@@ -552,6 +562,7 @@ export function reduceEvent(
         const perm = turn.permissions.find((x) => x.requestId === p.requestId)
         if (perm) {
           perm.decision = p.optionId
+          if (p.project) perm.project = markRawSafe(p.project)
           perm.status = !p.optionId || String(p.optionId).startsWith('reject') ? 'denied' : 'approved'
         } else if (p.auto && p.requestId) {
           turn.permissions.push({
@@ -626,8 +637,10 @@ export function reduceEvent(
       const th = findThread(state, ev.threadId)
       if (th) {
         th.queue ||= []
-        if (!p.id || !th.queue.some((q) => q.id === p.id)) {
-          th.queue.push({ id: p.id, content: p.content })
+        const existing = p.id && th.queue.find((q) => q.id === p.id)
+        if (existing && p.isolatedTargets) existing.isolatedTargets = p.isolatedTargets
+        if (!existing) {
+          th.queue.push({ id: p.id, content: p.content, ...(p.isolatedTargets ? { isolatedTargets: p.isolatedTargets } : {}) })
         }
       }
       break

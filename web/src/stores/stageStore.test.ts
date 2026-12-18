@@ -7,6 +7,22 @@ describe('stageStore (Hub-and-Spokes + 1.B Auto-Slide Approval)', () => {
     setActivePinia(createPinia())
   })
 
+  it('reveals mobile drafts over pinned chat without resolving pending approvals', () => {
+    const stage = useStageStore()
+    stage.openCanvas('files')
+    stage.toggleCompanion()
+    stage.syncBlockingApprovals(1)
+    expect(stage.companionOpen).toBe(true)
+    stage.openScratch(true)
+    stage.openScratch(true)
+    expect(stage.activeSpoke).toBe('scratch')
+    expect(stage.companionOpen).toBe(false)
+    expect(stage.pendingApprovalCount).toBe(1)
+    stage.syncBlockingApprovals(0)
+    stage.syncBlockingApprovals(1)
+    expect(stage.companionOpen).toBe(true)
+  })
+
   it('starts in Dialogue Hero mode and opens Canvas spoke with companion collapsed', () => {
     const stage = useStageStore()
     expect(stage.activeSpoke).toBe('none')

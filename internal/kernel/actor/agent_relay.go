@@ -25,7 +25,7 @@ type relayTurnContext struct {
 func formatAgentCollaborationGuide(selfID string, candidates []*store.AgentRecord) string {
 	var peers []string
 	for _, ag := range candidates {
-		if ag == nil || strings.EqualFold(strings.TrimSpace(ag.ID), strings.TrimSpace(selfID)) {
+		if ag == nil || ag.IsIsolated() || strings.EqualFold(strings.TrimSpace(ag.ID), strings.TrimSpace(selfID)) {
 			continue
 		}
 		id := strings.TrimSpace(ag.ID)
@@ -62,7 +62,7 @@ func formatAgentCollaborationGuide(selfID string, candidates []*store.AgentRecor
 func peerRosterSignature(selfID string, candidates []*store.AgentRecord) string {
 	var ids []string
 	for _, ag := range candidates {
-		if ag == nil || strings.EqualFold(strings.TrimSpace(ag.ID), strings.TrimSpace(selfID)) {
+		if ag == nil || ag.IsIsolated() || strings.EqualFold(strings.TrimSpace(ag.ID), strings.TrimSpace(selfID)) {
 			continue
 		}
 		if id := strings.TrimSpace(ag.ID); id != "" {

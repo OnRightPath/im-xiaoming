@@ -3,7 +3,7 @@ import { turnStopLabel } from '@/kernel/turnStatus'
 import { useUiStore } from '@/stores/uiStore'
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
-import { Check, Copy, GitBranch, Loader2, Quote, RotateCw, Trash2 } from 'lucide-vue-next'
+import { Check, Copy, GitBranch, Loader2, Pencil, Quote, RotateCw, Send, Trash2 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import { hasMathDelimiters, renderMathText, renderStreamingMarkdownBlocks } from '@/kernel/markdown'
 import { isAskQuestionTool, resolveToolAskCards, resolveTurnAskCards } from '@/kernel/askQuestion'
@@ -299,13 +299,19 @@ onBeforeUnmount(() => {
     <div class="user-wrap">
       <div v-if="editing" class="user-edit">
         <textarea v-model="editedText" :aria-label="tr('编辑消息')" :disabled="editBusy" />
-        <button type="button" :disabled="editBusy || !editedText.trim()" @click="sendEdited">{{ tr('从这里分支并发送') }}</button>
-        <button type="button" :disabled="editBusy" @click="editing = false">{{ tr('取消') }}</button>
+        <div class="user-edit-actions">
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="editBusy" @click="editing = false">{{ tr('取消') }}</button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="editBusy || !editedText.trim()" @click="sendEdited">
+            <Loader2 v-if="editBusy" :size="14" class="spin" />
+            <Send v-else :size="14" />
+            {{ tr('从这里分支并发送') }}
+          </button>
+        </div>
       </div>
       <div v-else-if="userHasMath" class="msg-card user-bubble math-text" v-html="renderedUserHtml" />
-      <button v-else type="button" class="msg-card user-bubble" @click="editMessage">{{ displayUserText }}</button>
-      <div class="chat-meta-bar user-meta">
-        <button type="button" class="act-btn" :title="tr('编辑消息')" @click="editMessage">✎</button>
+      <div v-else class="msg-card user-bubble">{{ displayUserText }}</div>
+      <div v-if="!editing" class="chat-meta-bar user-meta">
+        <button type="button" class="act-btn" :title="tr('编辑消息')" @click="editMessage"><Pencil :size="12" /></button>
         <button type="button" class="act-btn" :class="{ copied }" :title="tr('复制')" @click="copyAll">
           <Check v-if="copied" :size="12" class="check-pop" />
           <Copy v-else :size="12" />
@@ -418,6 +424,11 @@ onBeforeUnmount(() => {
         :submit-handler="onAskSubmit"
       />
 
+      <button v-if="turn.patch" type="button" class="btn patch-link" @click="studio.inspectPatch(turn.patch.id)">
+        <GitBranch :size="15" />
+        {{ tr('隔离副本 · {0} 个文件', [turn.patch.count]) }}
+        <strong>{{ ({ pending: tr('审阅变更'), applying: tr('检查写入'), reverting: tr('检查回滚'), applied: tr('已应用'), reverted: tr('已回滚'), rejected: tr('已拒绝') })[turn.patch.status] }}</strong>
+      </button>
       <SnapshotPill v-if="turn.snapshot" :snapshot="turn.snapshot" />
     </div>
 
@@ -459,8 +470,37 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.user-edit { display: grid; gap: 8px; width: min(100%, 600px); }
-.user-edit textarea { min-height: 100px; color: var(--ink-primary); background: var(--glass-bg-dialog); border: 1px solid var(--glass-border); border-radius: 12px; padding: 10px; }
+.patch-link { min-height:44px; margin-top:10px; color:var(--link-color); flex-wrap:wrap; }
+.user-edit {
+  display: grid;
+  gap: 8px;
+  width: min(100%, 600px);
+  padding: 10px;
+  border: 1px solid var(--glass-bubble-border);
+  border-top-color: var(--glass-bubble-border-light);
+  border-bottom-color: var(--glass-bubble-border-shade);
+  border-radius: 20px 20px 12px 20px;
+  background: var(--glass-user-bg);
+  box-shadow: var(--glass-user-shadow);
+}
+.user-edit textarea {
+  width: 100%;
+  min-height: 100px;
+  resize: vertical;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  background: color-mix(in srgb, var(--glass-bg-dialog) 72%, transparent);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: inherit;
+  line-height: 1.6;
+  outline: none;
+}
+.user-edit textarea:focus {
+  border-color: color-mix(in srgb, var(--accent-color) 52%, var(--glass-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 13%, transparent);
+}
+.user-edit-actions { display: flex; justify-content: flex-end; gap: 6px; }
 /* Shared directional liquid glass plate contract — zero per-bubble backdrop-filter
    readbacks so 50+ scrolling messages stay locked at 60/120fps over the living sky */
 .msg-card {
@@ -503,6 +543,7 @@ onBeforeUnmount(() => {
 }
 .user-bubble {
   padding: 11px 16px;
+  text-align: start;
   border-radius: 20px 20px 12px 20px;
   background: var(--glass-user-bg);
   box-shadow: var(--glass-user-shadow);

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,7 +18,8 @@ import (
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
-
+	"im-xiaoming/internal/pkg/grouprouting"
+	"im-xiaoming/internal/pkg/runner"
 	"im-xiaoming/internal/store"
 )
 
@@ -27,6 +29,7 @@ const (
 	ProfileChat   Profile = "chat"
 	ProfileReview Profile = "review"
 	ProfileLearn  Profile = "learn"
+	ProfileTitle  Profile = "title"
 
 	sideActorTimeout    = 90 * time.Second
 	autoSnapshotTimeout = 3 * time.Second
@@ -66,6 +69,8 @@ type StreamEvent struct {
 }
 
 type RunRequest struct {
+	IsolationRevision  string
+	Files              map[string]runner.File
 	Tenant             *tenant.Context
 	ThreadID           string
 	ACPSessionID       string
@@ -83,6 +88,7 @@ type RunRequest struct {
 }
 
 type RunResult struct {
+	Changes            map[string]*runner.File
 	ACPSessionID       string
 	StopReason         string
 	InputTokens        int64
@@ -128,6 +134,7 @@ type activeRun struct {
 
 // Runtime is the single unified Actor scheduler with strict per-thread serialization.
 type Runtime struct {
+	patchDir  string
 	journal   *journal.Engine
 	proj      *projection.Engine
 	workspace *workspace.Manager
@@ -307,7 +314,20 @@ func (r *Runtime) SendMessage(tc *tenant.Context, threadID, content string, inte
 }
 
 func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string, interrupt bool, clientID string) (SendResult, error) {
-	content = strings.TrimSpace(content)
+	return r.SubmitMessage(tc, MessageRequest{ThreadID: threadID, Content: content, Interrupt: interrupt, ClientID: clientID})
+}
+
+type MessageRequest struct {
+	ThreadID    string `json:"threadId"`
+	Content     string `json:"content"`
+	Interrupt   bool   `json:"interrupt"`
+	ClientID    string `json:"clientId"`
+	RetryTurnID string `json:"retryTurnId,omitempty"`
+}
+
+func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendResult, error) {
+	threadID, interrupt, clientID := req.ThreadID, req.Interrupt, req.ClientID
+	content := strings.TrimSpace(req.Content)
 	if content == "" {
 		return SendResult{}, fmt.Errorf("%w: message content is empty", policy.ErrInvalidInput)
 	}
@@ -352,6 +372,20 @@ func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string
 			return SendResult{Queued: true, QueueItemID: itemID, Duplicate: true}, nil
 		}
 	}
+	item := projection.QueueItem{ID: itemID, Content: content}
+	if req.RetryTurnID != "" {
+		original, ok := st.RetryMessage(threadID, req.RetryTurnID)
+		if !ok || original.Content != content {
+			return SendResult{}, policy.ErrInvalidInput
+		}
+		item.IsolatedTargets = original.IsolatedTargets
+		err = r.ReviseQueueItem(tc, th, &item, content)
+	} else {
+		item.IsolatedTargets, err = r.queueTargets(tc, th, content)
+	}
+	if err != nil {
+		return SendResult{}, err
+	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -359,7 +393,7 @@ func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string
 	}
 	if cur := r.active[key]; cur != nil {
 		r.mu.Unlock()
-		result, err := r.enqueue(tc, th, itemID, content, interrupt)
+		result, err := r.enqueue(tc, th, item, interrupt)
 		if err != nil || result.Duplicate {
 			return result, err
 		}
@@ -370,7 +404,7 @@ func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string
 	}
 	if len(th.Queue) > 0 {
 		r.mu.Unlock()
-		result, err := r.enqueue(tc, th, itemID, content, interrupt)
+		result, err := r.enqueue(tc, th, item, interrupt)
 		if err != nil {
 			return result, err
 		}
@@ -384,7 +418,7 @@ func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string
 
 	events := []journal.BatchEvent{{
 		Kind: journal.EventTurnUserMessage, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
-		TurnID: itemID, ActorID: tc.Username, Payload: map[string]any{"content": content, "awaitingStart": true},
+		TurnID: itemID, ActorID: tc.Username, Payload: item.UserMessage(),
 	}}
 	if th.Archived {
 		events = append(events, journal.BatchEvent{
@@ -412,7 +446,7 @@ func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string
 		})
 	}
 
-	go r.runThreadLoop(ctx, tc, threadID, itemID, content)
+	go r.runThreadLoop(ctx, tc, threadID, item)
 	return result, nil
 }
 
@@ -589,18 +623,17 @@ func (r *Runtime) clearWhiteboardGuideState(userID int64, threadID string) {
 	}
 }
 
-func (r *Runtime) runThreadLoop(ctx context.Context, tc *tenant.Context, threadID, userTurnID, prompt string) {
+func (r *Runtime) runThreadLoop(ctx context.Context, tc *tenant.Context, threadID string, item projection.QueueItem) {
 	defer r.wg.Done()
-	if userTurnID == "" {
-		var next queuedTurn
-		ctx, next = r.nextQueuedPrompt(tc, threadID)
-		userTurnID, prompt = next.userTurnID, next.prompt
+	if item.ID != "" {
+		r.runThreadPrompt(ctx, tc, threadID, item)
 	}
-	for ctx != nil {
-		r.runThreadPrompt(ctx, tc, threadID, userTurnID, prompt)
-		var next queuedTurn
-		ctx, next = r.nextQueuedPrompt(tc, threadID)
-		userTurnID, prompt = next.userTurnID, next.prompt
+	for {
+		ctx, next := r.nextQueuedPrompt(tc, threadID)
+		if ctx == nil {
+			return
+		}
+		r.runThreadPrompt(ctx, tc, threadID, next.QueueItem)
 	}
 }
 
@@ -651,7 +684,8 @@ func (r *Runtime) recordTurnFailure(tc *tenant.Context, th *projection.ThreadVie
 	log.fail(cause)
 }
 
-func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threadID, userTurnID, prompt string) {
+func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threadID string, item projection.QueueItem) {
+	userTurnID, prompt := item.ID, item.Content
 	if hook := r.beforeRunPrompt; hook != nil {
 		hook(threadID, userTurnID)
 	}
@@ -677,9 +711,17 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 	}
 	tc = refreshedTC
 
+	if item.IsolatedTargets == nil {
+		r.recordTurnFailure(tc, th, "system", errIsolationChanged)
+		return
+	}
 	targets, targetErr := r.resolveTargetAgents(tc, th, prompt)
 	if targetErr != nil {
 		r.recordTurnFailure(tc, th, th.AgentID, targetErr)
+		return
+	}
+	if !item.MatchesTargets(isolatedTargetIDs(targets)) {
+		r.recordTurnFailure(tc, th, "system", errIsolationChanged)
 		return
 	}
 	var queue []actorDispatchStep
@@ -737,6 +779,10 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		if ag == nil || ctx.Err() != nil {
 			continue
 		}
+		if ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID {
+			r.recordTurnFailure(tc, th, step.agentID, errIsolationChanged)
+			return
+		}
 		// A skipped agent must not consume a hop or displace a later peer.
 		if step.relay != nil {
 			hopsUsed++
@@ -752,7 +798,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		if !outcome.canContinue || ctx.Err() != nil || hopsUsed >= maxHops {
 			return
 		}
-		if skipRelay {
+		if skipRelay || ag.IsIsolated() {
 			continue
 		}
 		// Parse against the roster shown to the sender. Revalidate each queued
@@ -766,7 +812,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 			return
 		}
 		for _, nextAg := range relayTargets(freshTh, ag.ID, outcome.text, callable) {
-			if isAgentPendingInQueue(queue, nextAg.ID) {
+			if nextAg.IsIsolated() || isAgentPendingInQueue(queue, nextAg.ID) {
 				continue
 			}
 			queue = append(queue, actorDispatchStep{
@@ -795,33 +841,75 @@ func (r *Runtime) callableAgentsForThread(tc *tenant.Context, th *projection.Thr
 	if r.control == nil {
 		return nil
 	}
-	var candidates []*store.AgentRecord
-	seenCandidate := map[string]bool{}
+	all, _ := r.control.ListAgents()
+	return r.agentRoster(tc, th, all, false)
+}
+
+// Keep group members first when aliases overlap. During mention parsing retain
+// disabled isolated aliases so they can be denied instead of falling through.
+func (r *Runtime) agentRoster(tc *tenant.Context, th *projection.ThreadView, all []*store.AgentRecord, mentions bool) []*store.AgentRecord {
+	var out []*store.AgentRecord
+	byID := make(map[string]*store.AgentRecord, len(all))
+	for _, ag := range all {
+		if r.isAgentCallable(tc, ag) || mentions && ag.IsIsolated() {
+			byID[ag.ID] = ag
+		}
+	}
 	if th != nil && th.Kind == "group" {
 		for _, id := range th.GroupMembers {
-			if ag, err := r.control.GetAgent(id); err == nil && r.isAgentCallable(tc, ag) && !seenCandidate[ag.ID] {
-				seenCandidate[ag.ID] = true
-				candidates = append(candidates, ag)
+			if ag := byID[id]; ag != nil {
+				out = append(out, ag)
+				delete(byID, id)
 			}
 		}
 	}
-	if allAgents, err := r.control.ListAgents(); err == nil {
-		for _, ag := range allAgents {
-			if r.isAgentCallable(tc, ag) && !seenCandidate[ag.ID] {
-				seenCandidate[ag.ID] = true
-				candidates = append(candidates, ag)
-			}
+	for _, ag := range all {
+		if byID[ag.ID] != nil {
+			out = append(out, ag)
 		}
 	}
-	return candidates
+	return out
 }
 
 func (r *Runtime) resolveTargetAgents(tc *tenant.Context, th *projection.ThreadView, prompt string) ([]*store.AgentRecord, error) {
+	targets, err := r.selectAgents(tc, th, prompt)
+	if err != nil {
+		return nil, err
+	}
+	for _, ag := range targets {
+		if ag.IsIsolated() != targets[0].IsIsolated() {
+			return nil, errors.New("请分开发送给隔离代理和普通代理")
+		}
+	}
+	return targets, nil
+}
+
+func (r *Runtime) selectAgents(tc *tenant.Context, th *projection.ThreadView, prompt string) ([]*store.AgentRecord, error) {
 	var out []*store.AgentRecord
 	command := IsSlashCommand(prompt)
-	if !command && strings.ContainsAny(prompt, "@＠") && r.control != nil {
-		candidates := r.callableAgentsForThread(tc, th)
-		if matched := matchMentionedAgents(prompt, candidates); len(matched) > 0 {
+	if r.control == nil {
+		return nil, errors.New("no enabled agent available")
+	}
+	if !command && strings.ContainsAny(prompt, "@＠") {
+		all, err := r.control.ListAgents()
+		if err != nil {
+			return nil, err
+		}
+		matched := matchMentionedAgents(prompt, r.agentRoster(tc, th, all, true))
+		for _, ag := range matched {
+			if !r.isAgentCallable(tc, ag) {
+				return nil, policy.ErrAgentDenied
+			}
+		}
+		// Reserved IDs must match an actual isolated recipient, even after removal.
+		for _, id := range grouprouting.IsolatedMentions(prompt) {
+			if !slices.ContainsFunc(matched, func(ag *store.AgentRecord) bool {
+				return ag.IsIsolated() && (strings.EqualFold(ag.ID, id) || strings.EqualFold(ag.ID, strings.TrimRight(id, ".")))
+			}) {
+				return nil, policy.ErrAgentDenied
+			}
+		}
+		if len(matched) > 0 {
 			return matched, nil
 		}
 	}
@@ -847,6 +935,8 @@ func (r *Runtime) resolveTargetAgents(tc *tenant.Context, th *projection.ThreadV
 		for _, id := range th.GroupMembers {
 			if ag, err := r.control.GetAgent(id); err == nil && r.isAgentCallable(tc, ag) {
 				out = append(out, ag)
+			} else if strings.HasPrefix(id, "isolated-") {
+				return nil, policy.ErrAgentDenied
 			}
 		}
 		if len(out) == 0 {
@@ -939,18 +1029,35 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	}
 
 	var beforeTree *workspace.TreeSnapshot
-	if r.workspace != nil {
+	var grant *projectGrant
+	var prompts turnPrompts
+	var files map[string]runner.File
+	var isolationRevision string
+	if ag.IsIsolated() {
+		var err error
+		grant, err = r.grant(ctx, tc, log, cwd, ag, modelName, userTurnID, prompt)
+		if err != nil {
+			log.fail(err)
+			return actorTurnOutcome{}
+		}
+		files, isolationRevision, prompts = grant.snapshot.Files, grant.revision, grant.prompts
+		cwd = runner.Workdir
+	} else if r.workspace != nil {
 		snapCtx, snapCancel := context.WithTimeout(ctx, autoSnapshotTimeout)
 		beforeTree, _ = r.workspace.CaptureTree(snapCtx, tc, cwd)
 		snapCancel()
 	}
 
 	priorAskToolIDs := r.priorAskToolIDs(tc.UserID, th.ID, ag.ID)
-	prompts := r.preparePrompts(ctx, tc, th, ag, cwd, userTurnID, turnID, prompt, callablePeers, relay)
+	if grant == nil {
+		prompts = r.preparePrompts(ctx, tc, th, ag, cwd, userTurnID, turnID, prompt, callablePeers, relay)
+	}
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
 	stream := newTurnStream(log, r.policy, cancelStream)
 	res, err := r.transport.RunTurn(streamCtx, RunRequest{
+		IsolationRevision:  isolationRevision,
+		Files:              files,
 		Tenant:             tc,
 		ThreadID:           th.ID,
 		ACPSessionID:       prompts.sessionID,
@@ -978,6 +1085,16 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		res = &RunResult{}
 	}
 
+	if grant != nil && len(res.Changes) > 0 {
+		if ctx.Err() != nil {
+			log.fail(ctx.Err())
+			return actorTurnOutcome{}
+		}
+		if err := r.stagePatch(log, grant.snapshot, res.Changes); err != nil {
+			log.fail(err)
+			return actorTurnOutcome{}
+		}
+	}
 	newSession := res.ACPSessionID != "" && res.ACPSessionID != prompts.sessionID
 	markFullGuide := prompts.sentGuide || (newSession && prompts.freshGuide)
 	collabSigToMark := prompts.sentCollabSig
@@ -1034,10 +1151,11 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 
 	// Automatically summarize a concise semantic title in the background after the first completed turn.
 	if status == "done" {
+		source := titleSource{agentID: ag.ID, turnID: turnID, revision: isolationRevision}
 		if expectedTitle, shouldTitle := r.popPendingAutoTitle(tc.UserID, th.ID); shouldTitle {
-			r.triggerAutoTitleAsync(tc, th.ID, expectedTitle)
+			r.triggerAutoTitleAsync(tc, th.ID, expectedTitle, source)
 		} else if isPlaceholderTitle(th.Title) {
-			r.triggerAutoTitleAsync(tc, th.ID, th.Title)
+			r.triggerAutoTitleAsync(tc, th.ID, th.Title, source)
 		}
 	}
 
@@ -1053,14 +1171,6 @@ type mentionAlias struct {
 	agent *store.AgentRecord
 	tier  int // 0 = exact agent ID, 1 = single-token display name, 2 = multi-word display name
 	rank  int
-}
-
-func isDisallowedBeforeMention(r rune) bool {
-	return (r >= 'a' && r <= 'z') ||
-		(r >= 'A' && r <= 'Z') ||
-		(r >= '0' && r <= '9') ||
-		r == '.' || r == '_' || r == '%' || r == '+' || r == '-' ||
-		r == '@' || r == '＠'
 }
 
 func isASCIIIdentRune(r rune) bool {
@@ -1085,7 +1195,7 @@ func matchMentionedAgents(text string, candidates []*store.AgentRecord) []*store
 	if len(candidates) == 0 || !strings.ContainsAny(text, "@＠") {
 		return nil
 	}
-	stripped := stripCodeForMentions(text)
+	stripped := grouprouting.MentionText(text)
 	if !strings.ContainsAny(stripped, "@＠") {
 		return nil
 	}
@@ -1129,7 +1239,7 @@ func matchMentionedAgents(text string, candidates []*store.AgentRecord) []*store
 		if runes[i] != '@' && runes[i] != '＠' {
 			continue
 		}
-		if i > 0 && isDisallowedBeforeMention(runes[i-1]) {
+		if i > 0 && grouprouting.DisallowedBeforeMention(runes[i-1]) {
 			continue
 		}
 		rest := runes[i+1:]
@@ -1168,29 +1278,4 @@ func matchMentionedAgents(text string, candidates []*store.AgentRecord) []*store
 		}
 	}
 	return out
-}
-
-func stripCodeForMentions(s string) string {
-	// Remove closed fenced code blocks first, then treat any remaining unclosed ``` fence
-	// as extending to EOF (matching CommonMark & frontend autocomplete detection),
-	// and finally strip paired inline backtick spans.
-	noFences := codeFenceRe.ReplaceAllString(s, " ")
-	if unclosed := strings.Index(noFences, "```"); unclosed >= 0 {
-		noFences = noFences[:unclosed]
-	}
-	var b strings.Builder
-	b.Grow(len(noFences))
-	for i := 0; i < len(noFences); {
-		if noFences[i] == '`' {
-			closeIdx := strings.IndexByte(noFences[i+1:], '`')
-			if closeIdx >= 0 {
-				b.WriteByte(' ')
-				i += closeIdx + 2
-				continue
-			}
-		}
-		b.WriteByte(noFences[i])
-		i++
-	}
-	return b.String()
 }

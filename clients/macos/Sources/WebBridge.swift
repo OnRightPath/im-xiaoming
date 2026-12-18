@@ -82,6 +82,28 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
         html.cb-mac-app.cb-mac-fullscreen {
           --safe-top: 0px;
         }
+        /* Match the Kyant lens presets with WebKit's native filters. Keep the
+           existing masked rim, sweep and focus shadows on the web side. */
+        @media (prefers-reduced-motion: no-preference) {
+          html.cb-mac-app[data-theme="light"] {
+            --cb-lens-light: 1.04;
+            --cb-lens-tint: rgb(110 218 255 / 14%);
+          }
+          html.cb-mac-app:not(.cb-mac-reduced-transparency)[data-visual-style="flow"][data-kyant-refract="css"]
+          :is(.login-page:not(.is-exiting) .login-card, .composer-card, .agent-welcome,
+              .crystal-island, .top-context-island, .mobile-title-island) {
+            /* Tint beneath the site's translucent gradients, never over text. */
+            background-color: var(--cb-lens-tint, transparent);
+            -webkit-backdrop-filter: var(--cb-lens, saturate(185%) blur(1.35px)) brightness(var(--cb-lens-light, 1));
+            backdrop-filter: var(--cb-lens, saturate(185%) blur(1.35px)) brightness(var(--cb-lens-light, 1));
+          }
+          html.cb-mac-app .login-card {
+            --cb-lens: saturate(175%) blur(1px);
+          }
+          html.cb-mac-app :is(.top-context-island, .mobile-title-island) {
+            --cb-lens: saturate(188%) blur(1.1px);
+          }
+        }
         @media (min-width: 769px) {
           html.cb-mac-app .left-rail {
             padding-top: var(--safe-top) !important;
@@ -104,6 +126,13 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
           user-select: none;
         }
       `;
+
+      const transparency = matchMedia('(prefers-reduced-transparency: reduce)');
+      function syncTransparency() {
+        root.classList.toggle('cb-mac-reduced-transparency', transparency.matches);
+      }
+      syncTransparency();
+      transparency.addEventListener('change', syncTransparency);
 
       function ensureStyle() {
         if (document.getElementById('cb-mac-native-style')) return;

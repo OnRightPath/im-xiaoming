@@ -14,13 +14,15 @@ import (
 	"syscall"
 	"time"
 
+	sdk "github.com/coder/acp-go-sdk"
 	"im-xiaoming/internal/adapter/acp"
 	"im-xiaoming/internal/adapter/docx"
 	"im-xiaoming/internal/adapter/preview"
 	"im-xiaoming/internal/adapter/quota"
+	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/kernel/usage"
 	"im-xiaoming/internal/store"
-	sdk "github.com/coder/acp-go-sdk"
 )
 
 func (s *Server) HandleQueryBootstrap(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -112,12 +114,12 @@ func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusBadRequest, "threadId/turnId and toolCallId required")
 		return
 	}
-	st, err := s.proj.StateFor(tc.UserID)
+	payloads, err := s.journal.ToolEvents(tc.UserID, threadID, turnID, toolCallID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	tv, ok := st.GetToolDetail(threadID, turnID, toolCallID)
+	tv, ok := projection.MergeToolDetails(payloads, toolCallID)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "tool call not found")
 		return
@@ -956,14 +958,49 @@ func (s *Server) HandleQueryAdminOverview(w http.ResponseWriter, r *http.Request
 		pricingSync = s.pricing.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"users":           users,
-		"agents":          adminAgents,
-		"mcpServers":      s.workbench.ListAdminMCPViews(),
-		"providerCatalog": acp.ProviderCatalog(),
-		"pricing":         pricing,
-		"pricingSync":     pricingSync,
-		"sandbox":         s.sandbox.Status(),
-		"privacy":         s.privacy.StatusForUser(r.Context(), tc.UserID),
-		"system":          s.workbench.UserSystemSnapshot(r.Context(), tc.UserID),
+		"users":            users,
+		"agents":           adminAgents,
+		"isolatedProfiles": s.workbench.ListIsolatedProfiles(),
+		"mcpServers":       s.workbench.ListAdminMCPViews(),
+		"providerCatalog":  acp.ProviderCatalog(),
+		"pricing":          pricing,
+		"pricingSync":      pricingSync,
+		"sandbox":          s.sandbox.Status(),
+		"privacy":          s.privacy.StatusForUser(r.Context(), tc.UserID),
+		"system":           s.workbench.UserSystemSnapshot(r.Context(), tc.UserID),
 	})
+}
+
+// HandleQueryAdminUsage aggregates immutable usage.recorded facts across every
+// tenant journal for administrators. The response carries only counts, costs,
+// agent and model identifiers — never prompts, messages or workspace content.
+func (s *Server) HandleQueryAdminUsage(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
+	if s.policy == nil {
+		writeErr(w, http.StatusForbidden, "仅管理员可查看用量统计")
+		return
+	}
+	if err := s.policy.AuthorizeAdmin(tc); err != nil {
+		writeDomainErr(w, err)
+		return
+	}
+	rng, ok := usage.ParseRange(r.URL.Query().Get("range"))
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid range")
+		return
+	}
+	users, err := s.control.ListUsers()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	agents, _ := s.control.ListAgents()
+	names := make(map[string]string, len(agents))
+	for _, a := range agents {
+		if a != nil {
+			names[a.ID] = a.Name
+		}
+	}
+	rep := usage.Build(s.journal, users, names, rng, time.Now().UTC())
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, rep)
 }

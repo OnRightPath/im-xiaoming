@@ -141,7 +141,14 @@ function submitAll() {
 </script>
 
 <template>
-  <div v-if="formattedCards.length" ref="cardRoot" class="ask-wrap" :class="{ readonly: answered || submitted }">
+  <div
+    v-if="formattedCards.length"
+    ref="cardRoot"
+    class="ask-wrap"
+    :class="{ readonly: answered || submitted }"
+    :data-shortcut-pending="!isReadonly ? '' : undefined"
+    :tabindex="!isReadonly ? -1 : undefined"
+  >
     <div v-if="answered || submitted" class="ask-status-bar">
       <CheckCircle2 :size="13" />
       <span>{{ submitted ? tr("已提交选择") : tr("已回复此问题") }}</span>

@@ -2,6 +2,7 @@ package acp
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -11,7 +12,28 @@ import (
 	"im-xiaoming/internal/kernel/actor"
 )
 
-func (c *connClient) emitPlanEntries(entries []sdk.PlanEntry) {
+func (c *connClient) emitPlanEntries(t *turnTrack, entries []sdk.PlanEntry) {
+	if t == nil {
+		return
+	}
+	if t.codexPlan != nil {
+		t.codexPlan.useNative()
+	}
+	c.publishPlan(t, entries)
+}
+
+func (c *connClient) publishPlan(t *turnTrack, entries []sdk.PlanEntry) {
+	// Some agents replay identical tool inputs when the tool finishes.
+	t.mu.Lock()
+	if t.lastPlan != nil && slices.EqualFunc(t.lastPlan, entries, func(a, b sdk.PlanEntry) bool {
+		return a.Content == b.Content && a.Status == b.Status && a.Priority == b.Priority
+	}) {
+		t.mu.Unlock()
+		return
+	}
+	t.lastPlan = append([]sdk.PlanEntry{}, entries...)
+	t.mu.Unlock()
+
 	data := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		content := entry.Content
@@ -22,33 +44,38 @@ func (c *connClient) emitPlanEntries(entries []sdk.PlanEntry) {
 			"content": content, "priority": string(entry.Priority), "status": string(entry.Status),
 		})
 	}
-	c.emit(actor.StreamEvent{Type: "plan", Data: data})
+	if t.req.OnEvent != nil {
+		t.req.OnEvent(actor.StreamEvent{Type: "plan", Data: data})
+	}
 }
 
-func (c *connClient) emitToolPlan(id, title string, raw any) {
-	c.stateMu.Lock()
-	if c.planToolCalls == nil {
-		c.planToolCalls = map[string]string{}
+func (c *connClient) emitToolPlan(t *turnTrack, id, title string, raw any) {
+	if t == nil {
+		return
 	}
+	t.mu.Lock()
 	if isPlanToolName(title) {
 		if id != "" {
-			c.planToolCalls[id] = title
+			if t.planToolCalls == nil {
+				t.planToolCalls = map[string]string{}
+			}
+			t.planToolCalls[id] = title
 		}
 	} else if id != "" {
-		title = c.planToolCalls[id]
+		title = t.planToolCalls[id]
 	}
-	c.stateMu.Unlock()
+	t.mu.Unlock()
 	if raw == nil || !isPlanToolName(title) {
 		return
 	}
 	if entries, ok := planEntriesFromTool(title, raw); ok {
-		c.emitPlanEntries(entries)
+		c.emitPlanEntries(t, entries)
 	}
 }
 
 func isPlanToolName(title string) bool {
 	switch canonicalPlanKey(title) {
-	case "updateplan", "runupdateplan", "planupdate", "todowrite", "runtodowrite", "taskplan", "exitplanmode", "presentplan":
+	case "updateplan", "runupdateplan", "updatesteps", "runupdatesteps", "planupdate", "todowrite", "runtodowrite", "taskplan", "exitplanmode", "presentplan":
 		return true
 	}
 	return false

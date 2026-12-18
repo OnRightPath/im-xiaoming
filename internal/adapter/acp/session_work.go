@@ -8,6 +8,13 @@ type sessionWork struct {
 	pauseReason string
 }
 
+func (w sessionWork) goalSnapshot() sessionWork {
+	if _, active := w.active["goal"]; active {
+		return sessionWork{active: map[string]struct{}{"goal": {}}}
+	}
+	return sessionWork{}
+}
+
 func (w *sessionWork) set(key string, running bool) {
 	if !running {
 		delete(w.active, key)

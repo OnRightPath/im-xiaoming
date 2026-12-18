@@ -16,10 +16,11 @@ func TestSearchIndex(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "tenants/u1"), 0700))
 	ctx := context.Background()
 	docs := []projection.SearchDocument{{Thread: "a", ID: "b", Text: "你好 Docker 登录 C++ " + strings.Repeat("a", 448*53)}}
+	docs = append(docs, projection.SearchDocument{Thread: "a", ID: "private", Text: "private draft", LocalOnly: true})
 	seq := uint64(1)
 	open := func() *Index { idx, e := Open(ctx, root, 1, docs, seq); require.NoError(t, e); return idx }
 	idx := open()
-	for _, q := range []string{"你好", "Docker 登录", "C++", "登", "DOCKER"} {
+	for _, q := range []string{"你好", "Docker 登录", "C++", "登", "DOCKER", "private draft"} {
 		hits, e := idx.Lexical(ctx, q)
 		require.NoError(t, e)
 		require.Len(t, hits, 1, q)

@@ -15,6 +15,18 @@ import (
 	"im-xiaoming/internal/store"
 )
 
+func projectedPath(path string, write bool) *projection.ToolActionContext {
+	return &projection.ToolActionContext{Paths: []projection.ToolActionPath{{Path: path, Write: write, Explicit: true}}}
+}
+
+func projectedPaths(paths ...projection.ToolActionPath) *projection.ToolActionContext {
+	return &projection.ToolActionContext{Paths: paths}
+}
+
+func projectedCommand(command, workdir string) *projection.ToolActionContext {
+	return &projection.ToolActionContext{Command: command, Workdir: workdir}
+}
+
 func TestContextHandoff_WorkspaceAnchorAndCrossDirectoryDetection(t *testing.T) {
 	base := t.TempDir()
 	boundDir := filepath.Join(base, "temp-ws")
@@ -36,19 +48,19 @@ func TestContextHandoff_WorkspaceAnchorAndCrossDirectoryDetection(t *testing.T) 
 			Tools: []projection.ToolView{
 				{
 					ToolCallID: "tc1", Title: "read_file", Kind: "read", Status: "completed",
-					RawInput: map[string]any{"path": "notes.md"},
+					ActionContext: projectedPath("notes.md", false),
 				},
 				{
 					ToolCallID: "tc2", Title: "edit_file", Kind: "edit", Status: "completed",
-					RawInput: map[string]any{"file_path": extFile},
+					ActionContext: projectedPath(extFile, true),
 				},
 				{
 					ToolCallID: "tc3", Title: "apply_patch", Kind: "edit", Status: "completed",
-					RawInput: map[string]any{"patch": "*** Begin Patch\n*** Update File: " + extPatchFile + "\n@@\n*** End Patch"},
+					ActionContext: projectedPath(extPatchFile, true),
 				},
 				{
 					ToolCallID: "tc4", Title: "run_command", Kind: "execute", Status: "failed",
-					RawInput: map[string]any{"CommandLine": "go test ./internal/kernel/actor", "cwd": repoDir},
+					ActionContext: projectedCommand("go test ./internal/kernel/actor", repoDir),
 				},
 			},
 			Plan: []projection.PlanStep{
@@ -94,6 +106,28 @@ func TestContextHandoff_WorkspaceAnchorAndCrossDirectoryDetection(t *testing.T) 
 	require.Contains(t, anchor, "[in_progress] 跑通全部测试")
 }
 
+func TestContextHandoff_UsesCompactToolActionContext(t *testing.T) {
+	root := t.TempDir()
+	turns := []*projection.TurnView{{
+		ID: "assistant", Role: "assistant", Status: "done", ActorID: "codex",
+		Tools: []projection.ToolView{
+			{
+				ToolCallID: "edit", Title: "edit_file", Kind: "edit", Status: "completed",
+				ActionContext: &projection.ToolActionContext{Paths: []projection.ToolActionPath{{Path: "src/main.go", Write: true, Explicit: true}}},
+			},
+			{
+				ToolCallID: "command", Title: "run_command", Kind: "execute", Status: "failed",
+				ActionContext: &projection.ToolActionContext{Workdir: root, Command: "go test ./..."},
+			},
+		},
+	}}
+	facts := extractThreadFacts(turns, root, "")
+	require.Contains(t, facts.ModifiedFiles, filepath.Join(root, "src/main.go"))
+	require.Len(t, facts.RecentCommands, 1)
+	require.Contains(t, facts.RecentCommands[0], "go test ./...")
+	require.Contains(t, facts.RecentCommands[0], "failed")
+}
+
 func TestContextHandoff_NonAdminFiltersPathsOutsideWorkspaceRoot(t *testing.T) {
 	base := t.TempDir()
 	userRoot := filepath.Join(base, "u2")
@@ -104,8 +138,8 @@ func TestContextHandoff_NonAdminFiltersPathsOutsideWorkspaceRoot(t *testing.T) {
 		{
 			ID: "a1", Role: "assistant", ActorID: "codex", Status: "done",
 			Tools: []projection.ToolView{
-				{ToolCallID: "t1", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": outside}},
-				{ToolCallID: "t2", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": inside}},
+				{ToolCallID: "t1", Kind: "edit", Status: "completed", ActionContext: projectedPath(outside, true)},
+				{ToolCallID: "t2", Kind: "edit", Status: "completed", ActionContext: projectedPath(inside, true)},
 			},
 		},
 	}
@@ -134,7 +168,7 @@ func TestContextHandoff_BudgetedHeadIndexTailAndToolOnlyTurns(t *testing.T) {
 		ID: "a0", Role: "assistant", ActorName: "Codex", Status: "done",
 		Content: "", // tool-only turn with empty prose must still survive
 		Tools: []projection.ToolView{
-			{ToolCallID: "t0", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "server.go"}},
+			{ToolCallID: "t0", Kind: "edit", Status: "completed", ActionContext: projectedPath("server.go", true)},
 		},
 	})
 	for i := 1; i <= 18; i++ {
@@ -150,7 +184,7 @@ func TestContextHandoff_BudgetedHeadIndexTailAndToolOnlyTurns(t *testing.T) {
 			Status:    "done",
 			Content:   fmt.Sprintf("第 %d 轮回复：%s", i, strings.Repeat("实现分析与结论", 60)),
 			Tools: []projection.ToolView{
-				{ToolCallID: fmt.Sprintf("tc-%d", i), Kind: "edit", Status: "completed", RawInput: map[string]any{"path": fmt.Sprintf("pkg/mod_%d.go", i)}},
+				{ToolCallID: fmt.Sprintf("tc-%d", i), Kind: "edit", Status: "completed", ActionContext: projectedPath(fmt.Sprintf("pkg/mod_%d.go", i), true)},
 			},
 		})
 	}
@@ -184,23 +218,15 @@ func TestContextHandoff_IgnoresEditTargetSnippetsAndCommandSystemPaths(t *testin
 			Tools: []projection.ToolView{
 				{
 					ToolCallID: "tc-edit", Title: "edit_file", Kind: "edit", Status: "completed",
-					RawInput: map[string]any{
-						"Path":        realFile,
-						"Target":      `"所有成员同步响应": "All members respond"`,
-						"Replacement": `"所有成员同步响应": "All members respond",\n"协作点名": "Mention agent"`,
-					},
+					ActionContext: projectedPath(realFile, true),
 				},
 				{
 					ToolCallID: "tc-cmd", Title: "run_command /usr/bin/systemctl restart && mktemp -d /var/tmp/cb-build-XXXXXX", Kind: "execute", Status: "completed",
-					RawInput: map[string]any{
-						"CommandLine": "/usr/bin/systemctl --user restart im-xiaoming.service && ls /var/tmp/cb-build-123",
-					},
+					ActionContext: projectedCommand("/usr/bin/systemctl --user restart im-xiaoming.service && ls /var/tmp/cb-build-123", ""),
 				},
 				{
 					ToolCallID: "tc-scratch", Title: "read_file", Kind: "read", Status: "completed",
-					RawInput: map[string]any{
-						"Path": filepath.Join(home, ".gemini", "antigravity-cli", "brain", "abc", "scratch", "tmp", "out.log"),
-					},
+					ActionContext: projectedPath(filepath.Join(home, ".gemini", "antigravity-cli", "brain", "abc", "scratch", "tmp", "out.log"), false),
 				},
 			},
 		},
@@ -225,7 +251,7 @@ func TestContextHandoff_LongMessageNoPrematureTruncationAndHeadTailOverflow(t *t
 			ID: "a1", Role: "assistant", ActorName: "Codex", Status: "done",
 			Content: "收到，已处理。",
 			Tools: []projection.ToolView{
-				{ToolCallID: "t1", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "core.go"}},
+				{ToolCallID: "t1", Kind: "edit", Status: "completed", ActionContext: projectedPath("core.go", true)},
 			},
 		},
 	}
@@ -244,7 +270,7 @@ func TestContextHandoff_LongMessageNoPrematureTruncationAndHeadTailOverflow(t *t
 			ID: "a-big", Role: "assistant", ActorName: "Codex", Status: "done",
 			Content: longBody,
 			Tools: []projection.ToolView{
-				{ToolCallID: "t-big", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "keep_me.go"}},
+				{ToolCallID: "t-big", Kind: "edit", Status: "completed", ActionContext: projectedPath("keep_me.go", true)},
 			},
 		},
 	}
@@ -263,26 +289,24 @@ func TestContextHandoff_LosslessFileExtractionRecencyOrderPatchAndOmissionNotice
 	turns = append(turns, &projection.TurnView{
 		ID: "a-init", Role: "assistant", ActorID: "codex", Status: "done",
 		Tools: []projection.ToolView{
-			{ToolCallID: "t0", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "file_00.go"}},
+			{ToolCallID: "t0", Kind: "edit", Status: "completed", ActionContext: projectedPath("file_00.go", true)},
 		},
 	})
-	var patchLines []string
-	patchLines = append(patchLines, "*** Begin Patch")
+	patchPaths := make([]projection.ToolActionPath, 0, 26)
 	for i := 1; i <= 25; i++ {
-		patchLines = append(patchLines, fmt.Sprintf("*** Update File: pkg/file_%02d.go", i))
+		patchPaths = append(patchPaths, projection.ToolActionPath{Path: fmt.Sprintf("pkg/file_%02d.go", i), Write: true, Explicit: true})
 	}
-	patchLines = append(patchLines, "*** Move to: pkg/file_moved.go")
-	patchLines = append(patchLines, "*** End Patch")
+	patchPaths = append(patchPaths, projection.ToolActionPath{Path: "pkg/file_moved.go", Write: true, Explicit: true})
 	turns = append(turns, &projection.TurnView{
 		ID: "a-patch", Role: "assistant", ActorID: "codex", Status: "done",
 		Tools: []projection.ToolView{
-			{ToolCallID: "t-patch", Title: "apply_patch", Kind: "edit", Status: "completed", RawInput: map[string]any{"patch": strings.Join(patchLines, "\n")}},
+			{ToolCallID: "t-patch", Title: "apply_patch", Kind: "edit", Status: "completed", ActionContext: projectedPaths(patchPaths...)},
 		},
 	})
 	turns = append(turns, &projection.TurnView{
 		ID: "a-reedit", Role: "assistant", ActorID: "codex", Status: "done",
 		Tools: []projection.ToolView{
-			{ToolCallID: "t-reedit", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "file_00.go"}},
+			{ToolCallID: "t-reedit", Kind: "edit", Status: "completed", ActionContext: projectedPath("file_00.go", true)},
 		},
 	})
 
@@ -306,13 +330,13 @@ func TestContextHandoff_LosslessFileExtractionRecencyOrderPatchAndOmissionNotice
 	for i := 1; i <= 55; i++ {
 		bigTools = append(bigTools, projection.ToolView{
 			ToolCallID: fmt.Sprintf("m-%d", i), Kind: "edit", Status: "completed",
-			RawInput: map[string]any{"path": fmt.Sprintf("many/f_%02d.go", i)},
+			ActionContext: projectedPath(fmt.Sprintf("many/f_%02d.go", i), true),
 		})
 	}
 	// Re-edit f_01.go last so it must surface at the very top of the stale-file alert.
 	bigTools = append(bigTools, projection.ToolView{
 		ToolCallID: "m-re", Kind: "edit", Status: "completed",
-		RawInput: map[string]any{"path": "many/f_01.go"},
+		ActionContext: projectedPath("many/f_01.go", true),
 	})
 	manyTurns = append(manyTurns, &projection.TurnView{ID: "a-many", Role: "assistant", ActorID: "codex", Status: "done", Content: "bulk edit", Tools: bigTools})
 	tl := promptTimeline{allPrior: manyTurns, beforeUser: manyTurns}
@@ -332,7 +356,7 @@ func TestContextHandoff_PeerReplyEditsTriggerDeltaFileWarningWithoutDuplicatingU
 			ID: "a2-codex", Role: "assistant", ActorID: "codex", ActorName: "Codex", Status: "done",
 			Content: "我先改了 core.go",
 			Tools: []projection.ToolView{
-				{ToolCallID: "t-edit", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "core.go"}},
+				{ToolCallID: "t-edit", Kind: "edit", Status: "completed", ActionContext: projectedPath("core.go", true)},
 			},
 		},
 		{ID: "a2-agy", Role: "assistant", ActorID: "agy", ActorName: "Antigravity", Status: "streaming"},
@@ -414,8 +438,8 @@ func TestContextHandoff_WorkspaceSwitchPreservesHistoricalWorkspacePaths(t *test
 			ID: "a-old", WorkspaceID: "ws-old", Role: "assistant", ActorID: "codex", ActorName: "Codex", Status: "done",
 			Content: "改了旧仓库文件",
 			Tools: []projection.ToolView{
-				{ToolCallID: "t1", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "pkg/auth.go"}},
-				{ToolCallID: "t2", Kind: "read", Status: "completed", RawInput: map[string]any{"path": "README.md"}},
+				{ToolCallID: "t1", Kind: "edit", Status: "completed", ActionContext: projectedPath("pkg/auth.go", true)},
+				{ToolCallID: "t2", Kind: "read", Status: "completed", ActionContext: projectedPath("README.md", false)},
 			},
 			Snapshot: &projection.SnapshotView{
 				WorkspaceID:  "ws-old",
@@ -479,12 +503,12 @@ func TestContextHandoff_ToolOutcomeDistinguishesSucceededFailedAndAttempted(t *t
 			ID: "a1", Role: "assistant", ActorID: "codex", ActorName: "Codex", Status: "done",
 			Content: "尝试修改",
 			Tools: []projection.ToolView{
-				{ToolCallID: "t-fail", Title: "edit_file", Kind: "edit", Status: "failed", RawInput: map[string]any{"path": "broken.go"}},
-				{ToolCallID: "t-denied", Title: "edit_file", Kind: "edit", Status: "denied", RawInput: map[string]any{"path": "denied.go"}},
-				{ToolCallID: "t-pend", Title: "edit_file", Kind: "edit", Status: "in_progress", RawInput: map[string]any{"path": "unconfirmed.go"}},
-				{ToolCallID: "t-pend-snap", Title: "edit_file", Kind: "edit", Status: "in_progress", RawInput: map[string]any{"path": "confirmed_by_snap.go"}},
-				{ToolCallID: "t-fail-read", Title: "read_file", Kind: "read", Status: "failed", RawInput: map[string]any{"path": filepath.Join(extDir, "missing.go")}},
-				{ToolCallID: "t-ok", Title: "edit_file", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "ok.go"}},
+				{ToolCallID: "t-fail", Title: "edit_file", Kind: "edit", Status: "failed", ActionContext: projectedPath("broken.go", true)},
+				{ToolCallID: "t-denied", Title: "edit_file", Kind: "edit", Status: "denied", ActionContext: projectedPath("denied.go", true)},
+				{ToolCallID: "t-pend", Title: "edit_file", Kind: "edit", Status: "in_progress", ActionContext: projectedPath("unconfirmed.go", true)},
+				{ToolCallID: "t-pend-snap", Title: "edit_file", Kind: "edit", Status: "in_progress", ActionContext: projectedPath("confirmed_by_snap.go", true)},
+				{ToolCallID: "t-fail-read", Title: "read_file", Kind: "read", Status: "failed", ActionContext: projectedPath(filepath.Join(extDir, "missing.go"), false)},
+				{ToolCallID: "t-ok", Title: "edit_file", Kind: "edit", Status: "completed", ActionContext: projectedPath("ok.go", true)},
 			},
 			Snapshot: &projection.SnapshotView{
 				ChangedFiles: []string{"confirmed_by_snap.go"},
@@ -521,7 +545,7 @@ func TestContextHandoff_ToolOutcomeDistinguishesSucceededFailedAndAttempted(t *t
 	turns = append(turns, &projection.TurnView{
 		ID: "a2", Role: "assistant", ActorID: "codex", Status: "done",
 		Tools: []projection.ToolView{
-			{ToolCallID: "t-retry", Title: "edit_file", Kind: "edit", Status: "completed", RawInput: map[string]any{"path": "broken.go"}},
+			{ToolCallID: "t-retry", Title: "edit_file", Kind: "edit", Status: "completed", ActionContext: projectedPath("broken.go", true)},
 		},
 	})
 	factsAfterRetry := extractThreadFacts(turns, cwd, "")

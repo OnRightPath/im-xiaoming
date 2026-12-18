@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 )
@@ -65,6 +66,8 @@ func writeDomainErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, policy.ErrQuotaExceeded):
 		writeErr(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, projectbroker.ErrConflict):
+		writeErr(w, http.StatusConflict, "项目已变化，未覆盖本地修改。请刷新并检查冲突。")
 	case errors.Is(err, policy.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, policy.ErrInvalidInput):

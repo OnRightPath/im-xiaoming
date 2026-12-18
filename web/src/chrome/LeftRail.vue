@@ -38,6 +38,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import { keyLabel } from '@/shortcuts/preferences'
 
 const DEFAULT_RECENT_LIMIT = 8
 const EXPAND_STEP = 12
@@ -511,7 +512,7 @@ onBeforeUnmount(() => {
           type="button"
           class="icon-btn"
           :class="{ active: studio.searchOpen }"
-          :title="tr('全局搜索（⌘K / Ctrl+K）')"
+          :title="tr('全局搜索（{0}）', [keyLabel('search.toggle')])"
           @click="openGlobalSearch"
         >
           <Search :size="14" />
@@ -519,7 +520,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="icon-btn rail-new-btn"
-          :title="tr('新对话')"
+          :title="tr('新对话（{0}）', [keyLabel('thread.new')])"
           @click="onCreateDirectThread($event)"
         >
           <SquarePen :size="14" />

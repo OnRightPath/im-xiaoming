@@ -788,7 +788,7 @@ func TestRuntime_WorkspaceSwitchAndMentionDisambiguationEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	_, err = j.Append(tc, journal.EventTurnStarted, "ws-old", "th-ws", "a-old", "antigravity", map[string]string{"actorName": "Antigravity"})
 	require.NoError(t, err)
-	_, err = j.Append(tc, journal.EventTurnToolEvent, "ws-old", "th-ws", "a-old", "antigravity", projection.ToolView{
+	_, err = j.Append(tc, journal.EventTurnToolEvent, "ws-old", "th-ws", "a-old", "antigravity", projection.ToolEvent{
 		ToolCallID: "tc-old", Title: "edit_file", Kind: "edit", Status: "completed",
 		RawInput: map[string]any{"path": "pkg/old_only.go"},
 	})

@@ -119,6 +119,29 @@ IM_XIAOMING_ADMIN_PASS="change-this-password" \
 ./bin/im-xiaoming --host 127.0.0.1 --port 20204 --data-dir ~/.im-xiaoming
 ```
 
+### Isolated ACP agents
+
+Design proposal: [On-demand execution and hardware isolation (Chinese)](docs/kvm-isolation.md). The following describes the current container setup.
+
+Admins register agents in `isolated-agents.json` in the data directory. Each turn starts a disposable container without the host workspace, terminal, MCP servers or Docker socket. An unavailable agent stops the turn. For automatic titles, the same isolated agent gets an empty workspace and only its approved exchange.
+
+Queued messages, edits and retries stop if the isolated recipients change or delivery would cross between native and isolated agents. Upgrades recover older queues from the journal. Resend legacy mentions whose original recipients cannot be verified. Send separate messages to native and isolated agents. Isolated exchanges remain searchable locally and are excluded from cloud semantic indexing and native agent history.
+
+- **Before sending**, check the execution location, image digest and effective domains on the approval card. Files and history are off by default. Select files and optionally include up to six approved exchanges with this agent. Git projects offer tracked files and additions accepted in Canvas. Check project instructions for identifying details that the scanner may miss.
+- **After approval**, the server verifies selected files, workspace, image, launch settings and credentials. A change requires a new request. With `ANTHROPIC_API_KEY`, the host keeps the Claude key. The guest receives a per-run token for messages and token counting at `api.anthropic.com` via the configured loopback SOCKS5 server. Other agents using custom credentials expose them to scripts in the guest.
+- **Before writing**, review the diff in Canvas. Each file replacement is atomic. A failed batch attempts to undo completed writes and preserves conflicting edits. Interrupted writes can be recovered in Canvas. Review and rollback expire after 24 hours. Local containers share the host kernel. Providers can still associate accounts and network egress. For a separate kernel, use a trusted VM as the SSH target.
+
+#### Installation and upgrades
+
+Prepare a trusted `local/claude-work:latest` base image with Node.js and `/usr/local/bin/claude` on the Docker host. Upgrade the guest `im-runner` to protocol v2 before using the Claude key gateway. Older runners reject the new request.
+
+```bash
+CGO_ENABLED=0 GOOS=linux ./scripts/go.sh build -trimpath -o deploy/isolated/im-runner ./cmd/im-runner
+docker build -t local/im-claude:1.2.0 deploy/isolated
+```
+
+For a new installation, copy the [example profile](deploy/isolated/isolated-agents.example.json) into the data directory with mode `0600`. Keep existing profiles when upgrading. Update the image, loopback proxy and execution location in **Settings → ACP agents**. Save the key separately through the agent sign-in control. Disabled options remain inactive in `paused`. Saving closes existing sessions for that agent. Restart the service after adding or removing profiles.
+
 ---
 
 ## Configuration

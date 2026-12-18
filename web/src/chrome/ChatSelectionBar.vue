@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BookmarkPlus, Check, Copy, MessageSquarePlus, Sparkles, X } from 'lucide-vue-next'
 import { extractCleanSelectionText } from '@/utils/selectionText'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
+import { registerCommand } from '@/shortcuts/registry'
 
 const studio = useStudioStore()
 const scratch = useScratchStore()
@@ -73,6 +74,16 @@ watch(
 
 onBeforeUnmount(() => {
   clearCopyResetTimer()
+  unregisterShortcuts.forEach(unregister => unregister())
+})
+
+const unregisterShortcuts: (() => void)[] = []
+onMounted(() => {
+  unregisterShortcuts.push(
+    registerCommand('selection.explain', explainWhiteboard),
+    registerCommand('selection.quote', quoteInChat),
+    registerCommand('selection.stash', () => { void saveToScratch() }),
+  )
 })
 
 function explainWhiteboard() {
@@ -107,6 +118,7 @@ function quoteInChat() {
     <div
       v-if="draft"
       class="anchor-pop"
+      data-shortcut-selection="true"
       :class="{ mobile: studio.isMobile }"
       :style="posStyle"
       @pointerdown.stop

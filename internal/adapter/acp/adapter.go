@@ -9,6 +9,7 @@ import (
 
 	sdk "github.com/coder/acp-go-sdk"
 
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/privacy"
@@ -27,6 +28,9 @@ type poolKey struct {
 // Adapter implements actor.Transport using pure ACP 1.0 JSON-RPC over stdio,
 // honoring PolicyGate and OS-level bubblewrap sandboxing for non-admin tenants.
 type Adapter struct {
+	profiles           map[string]isolated.Profile
+	profilesFile       string
+	profileEpoch       map[string]uint64
 	policy             *policy.Gate
 	sandbox            *sandbox.Engine
 	privacy            *privacy.Guard
@@ -42,6 +46,8 @@ type Adapter struct {
 
 	mu           sync.Mutex
 	conns        map[poolKey]*connClient
+	guestSlots   chan struct{}
+	guestRuns    map[*guestRun]struct{}
 	agentAuth    *AgentAuth
 	refreshHost  func(context.Context, string, *store.AgentRecord)
 	renewRetry   sync.Map // host source -> earliest retry after an unchanged credential
@@ -187,6 +193,8 @@ func NewAdapter(gate *policy.Gate, sb *sandbox.Engine, idleTTL ...time.Duration)
 		nonAdminAuthPolicy: AuthPolicyIsolated,
 		idleTTL:            ttl,
 		conns:              make(map[poolKey]*connClient),
+		guestSlots:         make(chan struct{}, 4),
+		guestRuns:          make(map[*guestRun]struct{}),
 		metaCache:          make(map[string]cachedAgentMeta),
 		authChanging:       make(map[string]bool),
 		authEpoch:          make(map[string]uint64),
@@ -357,6 +365,9 @@ func (a *Adapter) CloseAll() {
 		a.privacy.Close()
 	}
 	a.mu.Lock()
+	for run := range a.guestRuns {
+		run.cancel()
+	}
 	all := make([]*connClient, 0, len(a.conns))
 	for k, c := range a.conns {
 		all = append(all, c)
@@ -405,7 +416,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 		a.mu.Unlock()
 		return nil, errTurnBusy
 	}
-	if existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy &&
+	if !req.Agent.IsIsolated() && existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy &&
 		filepath.Clean(existing.cwd) == cleanWantCWD && (existing.configHash == "" || existing.configHash == wantCfgHash) {
 		existing.inFlight.Add(1)
 		existing.touch()

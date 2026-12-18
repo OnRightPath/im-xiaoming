@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useI18n, type LocalePreference } from '@/i18n'
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { ALargeSmall, Check, Copy, Feather, Folder, Languages, LogOut, ShieldCheck, ShieldOff, Sparkles } from 'lucide-vue-next'
+import { ALargeSmall, Bell, Check, Copy, Feather, Folder, Languages, LogOut, ShieldCheck, ShieldOff, Sparkles, Volume2 } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 import { useUiScale, type UiScalePreset } from '@/utils/uiScale'
+import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
 import GlassSwitch from './GlassSwitch.vue'
 
 const emit = defineEmits<{
@@ -16,6 +17,36 @@ const auth = useAuthStore()
 const studio = useStudioStore()
 const { t: tr, localePreference, setLocale } = useI18n()
 const { uiScale, setUiScale } = useUiScale()
+const accountPrefs = loadUserPrefs(auth.user?.username || 'default')
+const completionSound = ref(accountPrefs.completionSound !== false)
+const completionNotifications = ref(accountPrefs.completionNotifications === true)
+
+function setCompletionSound(enabled: boolean) {
+  completionSound.value = enabled
+  saveUserPrefs(auth.user?.username || 'default', { completionSound: enabled })
+}
+
+async function setCompletionNotifications(enabled: boolean) {
+  if (!enabled) {
+    completionNotifications.value = false
+    saveUserPrefs(auth.user?.username || 'default', { completionNotifications: false })
+    return
+  }
+  if (typeof Notification === 'undefined') {
+    emit('notify', tr('当前环境不支持系统通知'), 'err')
+    return
+  }
+  try {
+    let permission = Notification.permission
+    if (permission === 'default') permission = await Notification.requestPermission()
+    completionNotifications.value = permission === 'granted'
+    saveUserPrefs(auth.user?.username || 'default', { completionNotifications: completionNotifications.value })
+    if (!completionNotifications.value) emit('notify', tr('请在浏览器或系统设置中允许通知'), 'err')
+  } catch {
+    completionNotifications.value = false
+    emit('notify', tr('无法启用系统通知'), 'err')
+  }
+}
 
 const uiScaleOptions = computed<{ value: UiScalePreset; label: string }[]>(() => [
   { value: 'standard', label: tr('标准') },
@@ -244,6 +275,44 @@ async function handleLogout() {
         </span>
         <span class="theme-detail">{{ tr(style.detail) }}</span>
       </button>
+    </div>
+
+    <div class="set-sec-head">
+      <span class="set-sec-title">{{ tr('提醒与声音') }}</span>
+    </div>
+    <div class="set-group">
+      <div class="set-row">
+        <div class="set-row-left">
+          <span class="set-icon-plinth"><Volume2 :size="16" /></span>
+          <div class="set-row-body">
+            <div class="set-row-title">{{ tr('任务完成提示音') }}</div>
+            <div class="set-row-sub">{{ tr('小明完成工作时播放轻柔提示音') }}</div>
+          </div>
+        </div>
+        <div class="set-row-ops">
+          <GlassSwitch
+            :model-value="completionSound"
+            :label="tr('切换任务完成提示音')"
+            @update:model-value="setCompletionSound"
+          />
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-left">
+          <span class="set-icon-plinth"><Bell :size="16" /></span>
+          <div class="set-row-body">
+            <div class="set-row-title">{{ tr('后台系统通知') }}</div>
+            <div class="set-row-sub">{{ tr('切换到其他标签页时提醒任务结果') }}</div>
+          </div>
+        </div>
+        <div class="set-row-ops">
+          <GlassSwitch
+            :model-value="completionNotifications"
+            :label="tr('切换后台系统通知')"
+            @update:model-value="setCompletionNotifications"
+          />
+        </div>
+      </div>
     </div>
 
     <!-- Privacy Protection Control -->

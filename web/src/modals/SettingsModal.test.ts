@@ -91,7 +91,7 @@ describe('SettingsModal dual-island workspace settings', () => {
     })
   })
 
-  it('removes V1 migration tab completely and renders 6 admin sections', async () => {
+  it('renders the admin sections in order without the V1 migration tab', async () => {
     const auth = useAuthStore()
     auth.user = {
       id: 1,
@@ -115,10 +115,12 @@ describe('SettingsModal dual-island workspace settings', () => {
     expect(text).not.toContain('多租户')
     expect(wrapper.findAll('.set-nav-item').map((el) => el.find('.set-nav-label').text())).toEqual([
       '账号与外观',
+      '快捷键',
       'ACP 代理',
       '个人 Skills',
       '系统管理',
       '模型定价',
+      '用量统计',
       '内核诊断',
     ])
     wrapper.unmount()
@@ -541,6 +543,68 @@ describe('SettingsModal dual-island workspace settings', () => {
     expect(wrapper.text()).toContain('Interface text size')
     expect(wrapper.findAll('.scale-seg-btn').map((r) => r.text())).toEqual(['Standard', 'Comfortable', 'Large'])
 
+    wrapper.unmount()
+  })
+
+  it('lets admins edit registered isolated runtime profiles from ACP settings', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 1, username: 'alice', displayName: 'Alice', role: 'admin' } as any
+    const profile = {
+      id: 'isolated-claude',
+      name: 'Claude',
+      image: 'local/claude:1',
+      command: ['claude-agent-acp'],
+      ssh: '',
+      socks: '127.0.0.1:9050',
+      hosts: ['api.anthropic.com'],
+      credential: 'ANTHROPIC_API_KEY',
+    }
+    apiGetMock.mockImplementation((path: string) => {
+      if (path === '/api/query/skills') return Promise.resolve({ skills: [] })
+      if (path === '/api/query/admin/overview') {
+        return Promise.resolve({ users: [], agents: [], isolatedProfiles: [profile], mcpServers: [], pricing: [] })
+      }
+      return Promise.resolve({})
+    })
+    const updated = { ...profile, hosts: [...profile.hosts, 'claude.ai'] }
+    dispatchCommandMock.mockResolvedValueOnce({ profiles: [updated], evictedConnections: 1 })
+
+    const wrapper = mount(SettingsModal)
+    await flushPromises()
+    await wrapper.findAll('.set-nav-item').find((el) => el.text().includes('ACP 代理'))!.trigger('click')
+    await flushPromises()
+    const isolatedTab = wrapper.findAll('[role="tab"]').find((el) => el.text().includes('隔离运行环境'))!
+    await isolatedTab.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('.isolated-editor').exists()).toBe(true))
+
+    expect(wrapper.text()).toContain('isolated-claude')
+    await wrapper.get('.isolated-editor input[value="claude.ai"]').setValue(true)
+    await wrapper.get('.isolated-editor').trigger('submit')
+    await flushPromises()
+
+    expect(dispatchCommandMock).toHaveBeenCalledWith('admin.isolated.profile.update', updated)
+    expect(wrapper.get('.isolated-editor button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('已关闭 1 个活动连接')
+    wrapper.unmount()
+  })
+
+  it('opens the selected isolated agent directly from the list without exposing the regular agent drawer', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 1, username: 'alice', displayName: 'Alice', role: 'admin' } as any
+    const isolatedProfiles = ['first', 'second'].map(name => ({
+      id: 'isolated-' + name, name, image: 'local/test:1', command: ['agent'],
+    }))
+    const agents = isolatedProfiles.map(({ id, name }) => ({ id, name, command: 'isolated:' + id, backend: 'isolated', builtin: true }))
+    apiGetMock.mockImplementation(async (path: string) => path === '/api/query/admin/overview' ? { agents, isolatedProfiles } : {})
+    const wrapper = mount(SettingsModal)
+    await flushPromises()
+    await wrapper.findAll('.set-nav-item').find(el => el.text().includes('ACP 代理'))!.trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[aria-label="编辑 second 的隔离环境"]').exists()).toBe(true))
+    await wrapper.get('[aria-label="编辑 second 的隔离环境"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('.isolated-editor select[name="profile"]').element as HTMLSelectElement).value).toBe('isolated-second')
+    expect(wrapper.find('.set-drawer').exists()).toBe(false)
     wrapper.unmount()
   })
 })

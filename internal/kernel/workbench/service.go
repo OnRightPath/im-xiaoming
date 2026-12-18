@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"im-xiaoming/internal/adapter/acp"
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/adapter/pricing"
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
@@ -55,6 +56,11 @@ type AgentRuntimeController interface {
 	TestAgent(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, cwd string) *acp.AgentTestResult
 }
 
+type IsolatedProfileRuntime interface {
+	IsolatedProfiles() []isolated.Profile
+	UpdateIsolatedProfile(isolated.Profile) (int, error)
+}
+
 var safeIdentRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // Service is the domain Application Command Service between HTTP transport and the Kernel.
@@ -71,6 +77,7 @@ type Service struct {
 	privacy         *privacy.Guard
 	sysRuntime      SystemRuntime
 	agentRuntime    AgentRuntimeController
+	isolatedRuntime IsolatedProfileRuntime
 	agentAuth       AgentAuthInspector
 	quotaInvalidate func(string)
 	containerCtrl   *privacy.ContainerController
@@ -121,6 +128,9 @@ func (s *Service) SetSystemController(rt SystemRuntime, containerCtrl *privacy.C
 	if ac, ok := rt.(AgentRuntimeController); ok {
 		s.agentRuntime = ac
 	}
+	if ir, ok := rt.(IsolatedProfileRuntime); ok {
+		s.isolatedRuntime = ir
+	}
 	s.containerCtrl = containerCtrl
 	s.sandbox = sb
 }
@@ -159,6 +169,8 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return nil, tenant.ErrUnauthenticated
 	}
 	switch cmdType {
+	case "workspace.patch":
+		return s.reviewPatch(ctx, tc, raw)
 	case "workspace.register":
 		return s.workspaceRegister(ctx, tc, raw)
 	case "workspace.update":
@@ -293,6 +305,8 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.adminUserUpdate(tc, raw)
 	case "admin.agent.upsert":
 		return s.adminAgentUpsert(tc, raw)
+	case "admin.isolated.profile.update":
+		return s.adminIsolatedProfileUpdate(tc, raw)
 	case "admin.agent.delete":
 		return s.adminAgentDelete(tc, raw)
 	case "admin.agent.reorder":

@@ -70,6 +70,43 @@ func TestTurnLifecycle(t *testing.T) {
 	}
 }
 
+func TestActiveGoalCarriesAcrossPromptTurnsAndSessionReload(t *testing.T) {
+	c := &connClient{acpSessionID: "current", meta: &actor.AgentMeta{}}
+	send := func(meta string) {
+		var n sdk.SessionNotification
+		require.NoError(t, json.Unmarshal([]byte(`{"sessionId":"current","update":{"sessionUpdate":"session_info_update","_meta":`+meta+`}}`), &n))
+		require.NoError(t, c.SessionUpdate(context.Background(), n))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	// Session restoration may publish the active goal before the first prompt.
+	send(`{"goal":{"status":"active"}}`)
+	firstTurn := c.beginTurn(actor.RunRequest{})
+	require.Contains(t, firstTurn.lifecycle.work.active, "goal")
+	c.endTurn()
+
+	// A continuation prompt may not repeat an unchanged goal snapshot.
+	turn := c.beginTurn(actor.RunRequest{})
+	background := false
+	stop, err := turn.lifecycle.finish(ctx, sdk.StopReasonEndTurn, nil, func(ev actor.StreamEvent) {
+		require.Equal(t, "background", ev.Type)
+		background = true
+		send(`{"goal":{"status":"complete"}}`)
+	})
+	require.NoError(t, err)
+	require.True(t, background)
+	require.Equal(t, "end_turn", stop)
+	c.endTurn()
+
+	send(`{"goal":{"status":"active"}}`)
+	c.installSession("replacement", nil, nil, false)
+	turn = c.beginTurn(actor.RunRequest{})
+	stop, err = turn.lifecycle.finish(ctx, sdk.StopReasonEndTurn, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "end_turn", stop)
+}
+
 func TestBackgroundAbort(t *testing.T) {
 	for _, stop := range []sdk.StopReason{sdk.StopReasonCancelled, sdk.StopReasonMaxTokens, sdk.StopReasonRefusal, sdk.StopReasonMaxTurnRequests} {
 		var l turnLifecycle

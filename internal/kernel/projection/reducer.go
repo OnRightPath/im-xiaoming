@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"im-xiaoming/internal/kernel/journal"
+	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/pkg/askquestion"
 )
 
@@ -71,6 +73,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		if p.UpdatedAt.IsZero() {
 			p.UpdatedAt = ev.Timestamp
 		}
+		p.restoreQueueTargets(p.Queue)
 		s.Threads[p.ID] = &p
 
 	case journal.EventThreadUpdated:
@@ -269,20 +272,21 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		if _, exists := s.turnByID[ev.TurnID]; exists && ev.TurnID != "" {
 			return
 		}
-		var p struct {
-			Content       string `json:"content"`
-			AwaitingStart bool   `json:"awaitingStart"`
-		}
+		var p UserMessage
 		_ = json.Unmarshal(ev.Payload, &p)
+		if !p.Unresolved {
+			p.IsolatedTargets = s.Threads[ev.ThreadID].restoreTargets(p.IsolatedTargets, p.Content)
+		}
 		turn := &TurnView{
-			ID:          ev.TurnID,
-			WorkspaceID: ev.WorkspaceID,
-			ThreadID:    ev.ThreadID,
-			Role:        "user",
-			ActorID:     ev.ActorID,
-			Content:     p.Content,
-			Status:      "done",
-			CreatedAt:   ev.Timestamp,
+			ID:              ev.TurnID,
+			WorkspaceID:     ev.WorkspaceID,
+			ThreadID:        ev.ThreadID,
+			Role:            "user",
+			IsolatedTargets: p.IsolatedTargets,
+			ActorID:         ev.ActorID,
+			Content:         p.Content,
+			Status:          "done",
+			CreatedAt:       ev.Timestamp,
 		}
 		s.Turns[ev.ThreadID] = append(s.Turns[ev.ThreadID], turn)
 		s.turnByID[turn.ID] = turn
@@ -329,44 +333,32 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 
 	case journal.EventTurnToolEvent:
 		if turn := s.turnByID[ev.TurnID]; turn != nil {
-			var tv ToolView
-			_ = json.Unmarshal(ev.Payload, &tv)
-			merged := tv
-			updated := false
+			var toolEvent ToolEvent
+			_ = json.Unmarshal(ev.Payload, &toolEvent)
+			toolIndex := -1
 			for i := range turn.Tools {
-				if turn.Tools[i].ToolCallID == tv.ToolCallID {
-					if tv.Title != "" {
-						turn.Tools[i].Title = tv.Title
-					}
-					if tv.Kind != "" {
-						turn.Tools[i].Kind = tv.Kind
-					}
-					if tv.ParentToolCallID != "" {
-						turn.Tools[i].ParentToolCallID = tv.ParentToolCallID
-					}
-					if tv.Status != "" {
-						turn.Tools[i].Status = tv.Status
-					}
-					if tv.RawInput != nil {
-						turn.Tools[i].RawInput = tv.RawInput
-					}
-					if tv.RawOutput != nil {
-						turn.Tools[i].RawOutput = tv.RawOutput
-					}
-					merged = turn.Tools[i]
-					updated = true
+				if turn.Tools[i].ToolCallID == toolEvent.ToolCallID {
+					mergeToolView(&turn.Tools[i], toolEvent)
+					toolIndex = i
 					break
 				}
 			}
-			if !updated {
-				turn.Tools = append(turn.Tools, tv)
-				recordTurnToolBlock(turn, tv.ToolCallID)
+			if toolIndex < 0 {
+				var merged ToolView
+				mergeToolView(&merged, toolEvent)
+				turn.Tools = append(turn.Tools, merged)
+				toolIndex = len(turn.Tools) - 1
+				recordTurnToolBlock(turn, toolEvent.ToolCallID)
 			}
-			if askquestion.IsToolName(merged.Title, merged.Kind) {
-				if cards := deriveAskCardsFromTools(s.Turns[ev.ThreadID], turn); len(cards) > 0 {
+			merged := turn.Tools[toolIndex]
+			if askquestion.IsToolName(merged.Title, merged.Kind) && toolEvent.RawInput != nil {
+				if cards := deriveAskCardsFromTool(s.Turns[ev.ThreadID], turn, merged, toolEvent.RawInput); len(cards) > 0 {
 					turn.AskCards = cards
 				}
 			}
+			var titleTruncated bool
+			turn.Tools[toolIndex].Title, titleTruncated = compactToolTitle(turn.Tools[toolIndex].Title)
+			turn.Tools[toolIndex].HasDetails = turn.Tools[toolIndex].HasDetails || titleTruncated
 		}
 
 	case journal.EventTurnBackground:
@@ -415,11 +407,12 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 	case journal.EventTurnPermissionDecided:
 		if turn := s.turnByID[ev.TurnID]; turn != nil {
 			var p struct {
-				RequestID string `json:"requestId"`
-				OptionID  string `json:"optionId"`
-				Title     string `json:"title,omitempty"`
-				ToolCall  string `json:"toolCallId,omitempty"`
-				Auto      bool   `json:"auto,omitempty"`
+				Project   *policy.ProjectSelection `json:"project,omitempty"`
+				RequestID string                   `json:"requestId"`
+				OptionID  string                   `json:"optionId"`
+				Title     string                   `json:"title,omitempty"`
+				ToolCall  string                   `json:"toolCallId,omitempty"`
+				Auto      bool                     `json:"auto,omitempty"`
 			}
 			_ = json.Unmarshal(ev.Payload, &p)
 			denied := p.OptionID == "" || strings.HasPrefix(p.OptionID, "reject")
@@ -431,6 +424,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			for i := range turn.Permissions {
 				if turn.Permissions[i].RequestID == p.RequestID {
 					turn.Permissions[i].Decision = p.OptionID
+					turn.Permissions[i].Project = p.Project
 					turn.Permissions[i].Status = status
 					matched = true
 				}
@@ -535,6 +529,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		if th := s.Threads[ev.ThreadID]; th != nil {
 			var q QueueItem
 			_ = json.Unmarshal(ev.Payload, &q)
+			q.IsolatedTargets = th.restoreTargets(q.IsolatedTargets, q.Content)
 			th.Queue = append(th.Queue, q)
 		}
 
@@ -561,6 +556,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			Items []QueueItem `json:"items"`
 		}
 		if th := s.Threads[ev.ThreadID]; th != nil && json.Unmarshal(ev.Payload, &revised) == nil && len(revised.Items) > 0 {
+			th.restoreQueueTargets(revised.Items)
 			th.Queue = revised.Items
 		}
 	case journal.EventTurnQueuePrioritized:
@@ -590,6 +586,13 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			th.Queue = []QueueItem{}
 		}
 
+	case journal.EventTurnPatch:
+		if turn := s.turnByID[ev.TurnID]; turn != nil && turn.ThreadID == ev.ThreadID && turn.WorkspaceID == ev.WorkspaceID {
+			var view projectbroker.View
+			if json.Unmarshal(ev.Payload, &view) == nil && view.ID != "" {
+				turn.Patch = &view
+			}
+		}
 	case journal.EventSnapshotCreated:
 		var snap SnapshotView
 		_ = json.Unmarshal(ev.Payload, &snap)
@@ -786,7 +789,10 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 // native ask-question tool calls, skipping any toolCallId that already appeared
 // in an earlier turn of the same thread (e.g. Antigravity ACP closing out a
 // prior turn's pending ask_question call after the user replies).
-func deriveAskCardsFromTools(threadTurns []*TurnView, current *TurnView) []askquestion.Item {
+func deriveAskCardsFromTool(threadTurns []*TurnView, current *TurnView, tool ToolView, rawInput any) []askquestion.Item {
+	if !askquestion.IsToolName(tool.Title, tool.Kind) {
+		return nil
+	}
 	priorIDs := map[string]bool{}
 	for _, t := range threadTurns {
 		if t.ID == current.ID {
@@ -801,19 +807,10 @@ func deriveAskCardsFromTools(threadTurns []*TurnView, current *TurnView) []askqu
 			}
 		}
 	}
-	var out []askquestion.Item
-	for _, tool := range current.Tools {
-		if !askquestion.IsToolName(tool.Title, tool.Kind) {
-			continue
-		}
-		if tool.ToolCallID != "" && priorIDs[tool.ToolCallID] {
-			continue
-		}
-		if items := askquestion.NormalizeRaw(tool.RawInput); len(items) > 0 {
-			out = append(out, items...)
-		}
+	if tool.ToolCallID != "" && priorIDs[tool.ToolCallID] {
+		return nil
 	}
-	return out
+	return askquestion.NormalizeRaw(rawInput)
 }
 
 func (s *TenantState) addAssistantTurn(ev journal.Event) {

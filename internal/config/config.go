@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const Version = "1.1.0"
+
 type Config struct {
 	Host                     string
 	Port                     int
@@ -76,7 +78,7 @@ func Default() Config {
 		ACPIdleTTL:               time.Duration(envInt("IM_XIAOMING_ACP_IDLE_SEC", 600)) * time.Second,
 		JournalIdleTTL:           time.Duration(envInt("IM_XIAOMING_JOURNAL_IDLE_SEC", 900)) * time.Second,
 		ThreadAutoArchiveDays:    envIntAllowZero("IM_XIAOMING_THREAD_AUTO_ARCHIVE_DAYS", 15),
-		Version:                  "1.0.0",
+		Version:                  Version,
 		workspaceBaseExplicit:    explicitWS != "",
 		defaultWorkspaceBase:     wsBase,
 	}

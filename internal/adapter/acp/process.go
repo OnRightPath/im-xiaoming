@@ -13,6 +13,7 @@ import (
 
 	sdk "github.com/coder/acp-go-sdk"
 
+	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/privacyfs"
 	"im-xiaoming/internal/kernel/sandbox"
@@ -36,6 +37,9 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 	cwd, err := req.Tenant.ResolveWorkspacePath(req.CWD)
 	if err != nil {
 		return nil, err
+	}
+	if req.Agent.IsIsolated() {
+		return a.spawnIsolated(ctx, req, wantPrivacy)
 	}
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		return nil, fmt.Errorf("prepare ACP workspace: %w", err)
@@ -222,24 +226,27 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		c.closePipes()
 	}()
 
+	return c.initialize(ctx, req, sdk.ClientCapabilities{Fs: sdk.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true}, Plan: &sdk.PlanCapabilities{}, Terminal: true})
+}
+func (c *connClient) initialize(ctx context.Context, req actor.RunRequest, caps sdk.ClientCapabilities) (*connClient, error) {
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	stopInitWatch := c.watchCancel(initCtx, a.cancelGrace(), func() { c.close() })
+	stopInitWatch := c.watchCancel(initCtx, c.adapter.cancelGrace(), func() { c.close() })
+	var clientInfo *sdk.Implementation
+	if c.guest == nil {
+		clientInfo = &sdk.Implementation{Name: "im-xiaoming", Version: config.Version}
+	}
 	initResp, err := c.rpc.Initialize(initCtx, sdk.InitializeRequest{
-		ProtocolVersion: sdk.ProtocolVersionNumber,
-		ClientCapabilities: sdk.ClientCapabilities{
-			Fs:       sdk.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true},
-			Plan:     &sdk.PlanCapabilities{},
-			Terminal: true,
-		},
-		ClientInfo: &sdk.Implementation{Name: "im-xiaoming", Version: "1.0.0"},
+		ProtocolVersion:    sdk.ProtocolVersionNumber,
+		ClientCapabilities: caps,
+		ClientInfo:         clientInfo,
 	})
 	stopInitWatch()
 	if err != nil {
 		c.close()
-		return nil, fmt.Errorf("acp init %s: %w (%s)", req.Agent.ID, err, strings.TrimSpace(stderrBuf.String()))
+		return nil, fmt.Errorf("acp init %s: %w (%s)", req.Agent.ID, err, strings.TrimSpace(c.stderrBuf.String()))
 	}
-	c.supportsLoad = initResp.AgentCapabilities.LoadSession
+	c.supportsLoad = c.guest == nil && initResp.AgentCapabilities.LoadSession
 	c.mcpCapHTTP = initResp.AgentCapabilities.McpCapabilities.Http
 	c.mcpCapSSE = initResp.AgentCapabilities.McpCapabilities.Sse
 	c.protocolVersion = int(initResp.ProtocolVersion)

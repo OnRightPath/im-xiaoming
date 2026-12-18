@@ -60,7 +60,12 @@ export const useStageStore = defineStore('stage', () => {
     }
   }
 
-  function openScratch() {
+  function openScratch(fullScreen = false) {
+    // On phones the companion covers the entire stage, including its close button.
+    if (fullScreen) {
+      dialoguePinned.value = false
+      autoSlideApproval.value = false
+    }
     activeSpoke.value = 'scratch'
     if (!dialoguePinned.value) {
       dialogueExpanded.value = false

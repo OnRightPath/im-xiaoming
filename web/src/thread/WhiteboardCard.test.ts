@@ -17,6 +17,56 @@ describe('WhiteboardCard step playback', () => {
     vi.restoreAllMocks()
   })
 
+  it('shows the full explanation alongside short SVG labels and keeps it in sync in fullscreen', async () => {
+    const first = '先把 −ln q 理解为“意外程度”：模型给真实类别的概率越小，这个结果就越让人意外，对应的数也越大。'
+    const second = '真实分布 p 决定每个类别出现多少。'
+    const data: WhiteboardData = {
+      kind: 'steps',
+      title: '“交叉熵”这个名字在说什么',
+      steps: [{ say: first }, { say: second }, { md: '这就是**交叉熵**。' }],
+      svg: '<svg viewBox="0 0 600 520"><g data-say="1"><text x="30" y="38">先看右列：概率 q 越小，−ln q 越大。</text></g></svg>',
+    }
+    const askHandler = vi.fn()
+    const wrapper = mount(WhiteboardCard, { props: { data, askHandler } })
+    try {
+      expect(wrapper.get('.step-caption-text').text()).toBe(first)
+      expect(wrapper.get('.wb-stage [data-say]').text()).toContain('先看右列')
+      await wrapper.get('.tools button').trigger('click')
+      expect(askHandler.mock.calls[0][0]).toContain(first)
+      await wrapper.get('button[title="全屏放大查看"]').trigger('click')
+      const modal = document.body.querySelector('.wb-zoom-modal')!
+      expect(modal.querySelector('.step-caption-text')?.textContent).toBe(first)
+      const next = modal.querySelector<HTMLButtonElement>('.wb-nav-btn.primary')!
+      next.click()
+      await nextTick()
+      expect(modal.querySelector('.step-caption-text')?.textContent).toBe(second)
+      expect(wrapper.get('.step-caption-text').text()).toBe(second)
+      next.click()
+      await nextTick()
+      expect(modal.querySelector('.step-caption-text strong')?.textContent).toBe('交叉熵')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('advances a step card with scoped left and right arrow shortcuts', async () => {
+    const data: WhiteboardData = {
+      kind: 'steps', title: '键盘翻页', steps: [{ say: '第一步' }, { say: '第二步' }],
+      svg: '<svg viewBox="0 0 600 320"><text x="10" y="20">图</text></svg>',
+    }
+    const wrapper = mount(WhiteboardCard, { props: { data } })
+    const card = wrapper.get('.wb-card')
+    try {
+      expect(wrapper.get('.wb-step-counter').text()).toBe('1 / 2')
+      await card.trigger('keydown', { key: 'ArrowRight', code: 'ArrowRight' })
+      expect(wrapper.get('.wb-step-counter').text()).toBe('2 / 2')
+      await card.trigger('keydown', { key: 'ArrowLeft', code: 'ArrowLeft' })
+      expect(wrapper.get('.wb-step-counter').text()).toBe('1 / 2')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('never overlays previous page onto next page across manual and auto playback', async () => {
     // Provide deterministic getBoundingClientRect for SVG primitives under jsdom
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {

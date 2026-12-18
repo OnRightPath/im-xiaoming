@@ -104,6 +104,18 @@ export interface MCPServer {
   agentIds?: string[]
 }
 
+export interface IsolatedProfile {
+  id: string
+  name: string
+  image: string
+  command: string[]
+  ssh?: string
+  socks?: string
+  hosts?: string[]
+  credential?: string
+  paused?: Pick<IsolatedProfile, 'ssh' | 'socks' | 'hosts' | 'credential'>
+}
+
 export interface WorkspaceView {
   id: string
   name: string
@@ -113,6 +125,7 @@ export interface WorkspaceView {
 }
 
 export interface QueueItem {
+  isolatedTargets?: string[]
   id: string
   content: string
 }
@@ -181,6 +194,11 @@ export interface ToolView {
   title: string
   kind: string
   status: string
+  actionContext?: {
+    workdir?: string
+    command?: string
+    paths?: Array<{ path: string; write?: boolean; explicit?: boolean }>
+  }
   rawInput?: unknown
   rawOutput?: unknown
   hasDetails?: boolean
@@ -199,6 +217,7 @@ export interface PermissionOption {
 }
 
 export interface PermissionView {
+  project?: { files: string[], history: boolean }
   requestId: string
   toolCallId?: string
   title: string
@@ -243,7 +262,20 @@ export interface TurnBlock {
   requestId?: string
 }
 
+export interface PatchReview {
+  added?: string[]
+  id: string
+  digest: string
+  status: 'pending' | 'applying' | 'applied' | 'reverting' | 'reverted' | 'rejected'
+  count: number
+  expires: string
+  beforeOid?: string
+  afterOid?: string
+}
+
 export interface TurnView {
+  isolatedTargets?: string[]
+  patch?: PatchReview
   id: string
   threadId: string
   role: 'user' | 'assistant' | string

@@ -4,18 +4,22 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 
 import {
   Activity,
   Bot,
+  ChartColumn,
   DollarSign,
+  Keyboard,
   Plug,
   Plus,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   User as UserIcon,
   X,
 } from 'lucide-vue-next'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
-import type { Agent, DiscoveredAgent, MCPServer, ProviderTemplate, User } from '@/kernel/types'
+import type { Agent, DiscoveredAgent, IsolatedProfile, MCPServer, ProviderTemplate, User } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
+import { useUiStore } from '@/stores/uiStore'
 import { useModalDialog } from '@/utils/useModalDialog'
 import SettingsAccountPane from './settings/SettingsAccountPane.vue'
 import type { AgentClonePayload } from './settings/SettingsAgentCloneDrawer.vue'
@@ -32,27 +36,32 @@ const SettingsAgentDrawer = defineAsyncComponent(() => import('./settings/Settin
 const SettingsAgentCloneDrawer = defineAsyncComponent(() => import('./settings/SettingsAgentCloneDrawer.vue'))
 const SettingsMcpPane = defineAsyncComponent(() => import('./settings/SettingsMcpPane.vue'))
 const SettingsMcpDrawer = defineAsyncComponent(() => import('./settings/SettingsMcpDrawer.vue'))
+const SettingsIsolatedProfilesPane = defineAsyncComponent(() => import('./settings/SettingsIsolatedProfilesPane.vue'))
 const SettingsKernelPane = defineAsyncComponent(() => import('./settings/SettingsKernelPane.vue'))
 const SettingsPricingPane = defineAsyncComponent(() => import('./settings/SettingsPricingPane.vue'))
 const SettingsSkillsPane = defineAsyncComponent(() => import('./settings/SettingsSkillsPane.vue'))
 const SettingsSystemPane = defineAsyncComponent(() => import('./settings/SettingsSystemPane.vue'))
+const SettingsUsagePane = defineAsyncComponent(() => import('./settings/SettingsUsagePane.vue'))
+const SettingsShortcutsPane = defineAsyncComponent(() => import('./settings/SettingsShortcutsPane.vue'))
 
 const emit = defineEmits<{ close: [] }>()
 const props = defineProps<{ loginAgentId?: string }>()
 const auth = useAuthStore()
 const studio = useStudioStore()
+const ui = useUiStore()
 const epoch = studio.sessionEpoch
 let disposed = false
 let loadVersion = 0
 const sameSession = () => studio.sessionEpoch === epoch
 
-type Tab = 'account' | 'agents' | 'skills' | 'system' | 'pricing' | 'journal'
-type AgentsSubTab = 'list' | 'mcp'
+type Tab = 'account' | 'shortcuts' | 'agents' | 'skills' | 'system' | 'pricing' | 'usage' | 'journal'
+type AgentsSubTab = 'list' | 'mcp' | 'isolated'
 type SystemSubTab = 'settings' | 'family'
 type DrawerMode = null | 'agent' | 'clone' | 'mcp' | 'skill' | 'user' | 'pricing'
 
-const tab = ref<Tab>(props.loginAgentId ? 'agents' : 'account')
+const tab = ref<Tab>(props.loginAgentId ? 'agents' : ui.settingsSection === 'shortcuts' ? 'shortcuts' : 'account')
 const agentsSubTab = ref<AgentsSubTab>('list')
+const selectedIsolatedId = ref('')
 const systemSubTab = ref<SystemSubTab>('settings')
 const drawerMode = ref<DrawerMode>(null)
 const drawerEditing = ref(false)
@@ -66,6 +75,7 @@ const userInitials = computed(() =>
 const adminData = ref<{
   users: User[]
   agents: Agent[]
+  isolatedProfiles: IsolatedProfile[]
   mcpServers: MCPServer[]
   providerCatalog: ProviderTemplate[]
   pricing: PricingRule[]
@@ -75,6 +85,7 @@ const adminData = ref<{
 }>({
   users: [],
   agents: [],
+  isolatedProfiles: [],
   mcpServers: [],
   providerCatalog: [],
   pricing: [],
@@ -87,6 +98,7 @@ const syncingPricing = ref(false)
 const savingSystemKey = ref('')
 const reclaimingSystem = ref(false)
 const busyAgentId = ref('')
+const busyIsolatedProfileId = ref('')
 const busyMcpId = ref('')
 const reorderingAgents = ref(false)
 const busyUserId = ref<number | null>(null)
@@ -142,6 +154,12 @@ const activeAgentsCount = computed(
 
 const headerMeta = computed(() => {
   switch (tab.value) {
+    case 'shortcuts':
+      return {
+        title: tr('快捷键'),
+        sub: tr('搜索命令、打开工作面和编辑器操作'),
+        actionLabel: '',
+      }
     case 'account':
       return {
         title: tr("账号与外观"),
@@ -154,6 +172,13 @@ const headerMeta = computed(() => {
           title: tr("ACP 代理"),
           sub: tr("MCP 工具 · 共 {0} 项自定义服务", [adminData.value.mcpServers.length]),
           actionLabel: tr("新增 MCP"),
+        }
+      }
+      if (isAdmin.value && agentsSubTab.value === 'isolated') {
+        return {
+          title: tr("ACP 代理"),
+          sub: tr("隔离运行环境 · 共 {0} 项配置", [adminData.value.isolatedProfiles.length]),
+          actionLabel: '',
         }
       }
       return {
@@ -186,6 +211,12 @@ const headerMeta = computed(() => {
         sub: tr("共 {0} 条计费规则", [adminData.value.pricing.length]),
         actionLabel: tr("覆盖定价"),
       }
+    case 'usage':
+      return {
+        title: tr("用量统计"),
+        sub: tr("按成员汇总各代理与模型的花费"),
+        actionLabel: '',
+      }
     case 'journal':
       return {
         title: tr("内核诊断"),
@@ -215,6 +246,7 @@ async function loadData() {
     adminData.value = {
       users: ov.users || [],
       agents: ov.agents || [],
+      isolatedProfiles: ov.isolatedProfiles || [],
       mcpServers: ov.mcpServers || [],
       providerCatalog: ov.providerCatalog || [],
       pricing: ov.pricing || [],
@@ -227,6 +259,7 @@ async function loadData() {
 
 function switchTab(next: Tab) {
   tab.value = next
+  ui.settingsSection = next
   drawerMode.value = null
 }
 
@@ -256,6 +289,11 @@ function closeDrawer() {
 
 // ── Agents CRUD ──
 function openAgentDrawer(existing: Agent | null) {
+  if (existing?.backend === 'isolated') {
+    selectedIsolatedId.value = existing.id
+    agentsSubTab.value = 'isolated'
+    return
+  }
   drawerEditing.value = Boolean(existing)
   editingAgent.value = existing
   drawerMode.value = 'agent'
@@ -280,6 +318,29 @@ async function saveAgent(payload: AgentSavePayload) {
     showToast(err?.message || tr("保存代理失败"), 'err')
   } finally {
     savingDrawer.value = false
+  }
+}
+
+async function saveIsolatedProfile(profile: IsolatedProfile) {
+  if (busyIsolatedProfileId.value) return
+  const previous = adminData.value.isolatedProfiles.find(p => p.id === profile.id)
+  busyIsolatedProfileId.value = profile.id
+  try {
+    const res = await dispatchCommand<{ profiles?: IsolatedProfile[]; evictedConnections?: number }>(
+      'admin.isolated.profile.update',
+      { ...profile },
+    )
+    if (disposed || !sameSession()) return
+    if (Array.isArray(res?.profiles)) {
+      adminData.value = { ...adminData.value, isolatedProfiles: res.profiles }
+    }
+    selectedIsolatedId.value = profile.id
+    if ((previous?.credential || '') !== profile.credential || !res?.profiles) await loadData()
+    showToast(tr("隔离代理配置已保存；已关闭 {0} 个活动连接", [Number(res?.evictedConnections || 0)]))
+  } catch (err: any) {
+    showToast(err?.message || tr("保存隔离代理配置失败"), 'err')
+  } finally {
+    busyIsolatedProfileId.value = ''
   }
 }
 
@@ -817,6 +878,15 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="set-nav-item"
+            :class="{ active: tab === 'shortcuts' }"
+            @click="switchTab('shortcuts')"
+          >
+            <Keyboard :size="15" class="set-nav-ic" />
+            <span class="set-nav-label">{{ tr('快捷键') }}</span>
+          </button>
+          <button
+            type="button"
+            class="set-nav-item"
             :class="{ active: tab === 'agents' }"
             @click="switchTab('agents')"
           >
@@ -869,6 +939,15 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="set-nav-item"
+              :class="{ active: tab === 'usage' }"
+              @click="switchTab('usage')"
+            >
+              <ChartColumn :size="15" class="set-nav-ic" />
+              <span class="set-nav-label">{{ tr("用量统计") }}</span>
+            </button>
+            <button
+              type="button"
+              class="set-nav-item"
               :class="{ active: tab === 'journal' }"
               @click="switchTab('journal')"
             >
@@ -913,8 +992,9 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="set-main-body">
+          <SettingsShortcutsPane v-if="tab === 'shortcuts'" />
           <SettingsAccountPane
-            v-if="tab === 'account'"
+            v-else-if="tab === 'account'"
             @notify="(msg, tone) => showToast(msg, tone)"
             @close="emit('close')"
           />
@@ -945,6 +1025,18 @@ onBeforeUnmount(() => {
                 <span>{{ tr("MCP 工具") }}</span>
                 <span class="agents-sub-count mono">{{ adminData.mcpServers.length }}</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                class="set-seg-chip agents-sub-chip"
+                :aria-selected="agentsSubTab === 'isolated'"
+                :class="{ active: agentsSubTab === 'isolated' }"
+                @click="agentsSubTab = 'isolated'"
+              >
+                <Shield :size="13.5" />
+                <span>{{ tr("隔离运行环境") }}</span>
+                <span class="agents-sub-count mono">{{ adminData.isolatedProfiles.length }}</span>
+              </button>
             </div>
 
             <SettingsAgentsPane
@@ -963,6 +1055,14 @@ onBeforeUnmount(() => {
               @toggle-enabled="toggleAgentEnabled($event)"
               @delete="deleteAgent($event)"
               @reorder="reorderAgents($event)"
+            />
+
+            <SettingsIsolatedProfilesPane
+              v-else-if="agentsSubTab === 'isolated'"
+              :profiles="adminData.isolatedProfiles"
+              :initial-id="selectedIsolatedId"
+              :busy-id="busyIsolatedProfileId"
+              @save="saveIsolatedProfile"
             />
 
             <SettingsMcpPane
@@ -1011,6 +1111,8 @@ onBeforeUnmount(() => {
             @edit="openPricingDrawer($event)"
             @delete="deletePricing($event)"
           />
+
+          <SettingsUsagePane v-else-if="tab === 'usage' && isAdmin" />
 
           <SettingsKernelPane
             v-else-if="tab === 'journal'"
@@ -1234,5 +1336,9 @@ onBeforeUnmount(() => {
 .agents-sub-count {
   font-size: 11px;
   opacity: 0.72;
+}
+@media (max-width: 480px) {
+  .agents-sub-chip { height: 36px; padding-inline: 9px; }
+  .agents-sub-count { display: none; }
 }
 </style>

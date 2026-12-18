@@ -452,7 +452,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
   }
 
-  async function sendMessage(content: string, interrupt = false, onClientId?: (id: string) => void) {
+  async function sendMessage(content: string, interrupt = false, onClientId?: (id: string) => void, retryTurnId?: string) {
     deps.clearError()
     const trimmed = content.trim()
     if (!trimmed) return
@@ -511,7 +511,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         duplicate?: boolean
         turnId?: string
         queueItemId?: string
-      }>('thread.send', { threadId: tid, content: trimmed, interrupt, clientId })
+      }>('thread.send', { threadId: tid, content: trimmed, interrupt, clientId, ...(retryTurnId ? { retryTurnId } : {}) })
 
       if (epoch !== deps.sessionEpoch.value) return
       if (typeof receipt?.queued !== 'boolean' || !pendingSends.has(clientId)) return
@@ -550,12 +550,12 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         deps.setError(tr("原消息已不存在，无法重试"))
         return
       }
-      await sendMessage(original.content, false)
+      await sendMessage(original.content, false, undefined, original.id)
       return
     }
     for (let i = idx - 1; i >= 0; i--) {
       if (turns[i].role === 'user' && turns[i].content.trim()) {
-        await sendMessage(turns[i].content, false)
+        await sendMessage(turns[i].content, false, undefined, turns[i].id)
         return
       }
     }

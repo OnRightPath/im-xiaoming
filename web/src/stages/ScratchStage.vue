@@ -8,8 +8,8 @@ import type { ScratchView } from '@/kernel/types'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
-import { isImeComposingEvent } from '@/utils/imeGuard'
 import { useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
 const studio = useStudioStore()
 const stage = useStageStore()
@@ -51,7 +51,11 @@ function openEditor(event: MouseEvent, id: string) {
   }
   editingId.value = id
 }
-onBeforeUnmount(stopHold)
+let unregisterSaveShortcut: (() => void) | null = null
+onBeforeUnmount(() => {
+  stopHold()
+  unregisterSaveShortcut?.()
+})
 
 function sourceName(sc: ScratchView) {
   if (!sc.sourceRef) return ''
@@ -110,6 +114,7 @@ const { scheduleResize, resetHeight } = useAutoResizeTextarea(inputEl, 160)
 watch(draft, (val) => scheduleResize(val))
 
 onMounted(() => {
+  unregisterSaveShortcut = registerCommand('scratch.save', () => { void createItem() }, inputEl.value)
   if (draft.value) {
     void nextTick(() => scheduleResize(draft.value))
   }
@@ -139,17 +144,10 @@ async function createItem() {
   }
 }
 
-function onInputKeydown(e: KeyboardEvent) {
-  if (isImeComposingEvent(e)) return
-  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-    e.preventDefault()
-    void createItem()
-  }
-}
 </script>
 
 <template>
-  <section class="live-canvas scratch-stage" @click="menu = ''" @keydown.esc="menu = ''">
+  <section class="live-canvas scratch-stage" @click="menu = ''" @keydown="runLocalShortcut($event, 'scratch')" @keydown.esc="menu = ''">
     <div class="canvas-header">
       <div class="sc-head-left">
         <button v-if="studio.isMobile" type="button" class="icon-btn sc-rail" :aria-label="tr('切换侧边栏')" @click="studio.railOpen = true">
@@ -263,7 +261,6 @@ function onInputKeydown(e: KeyboardEvent) {
               rows="1"
               class="sc-input"
               :placeholder="tr('随手记下一条灵感或待办…')"
-              @keydown="onInputKeydown"
             />
             <button
               type="button"

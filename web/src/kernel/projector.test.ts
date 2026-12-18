@@ -367,7 +367,7 @@ describe('Event-Sourced Client Projector', () => {
       threadId: 'th-opt',
       turnId: 'cid-user-1',
       actorId: 'u1',
-      payload: { content: 'hello' },
+      payload: { content: 'hello', isolatedTargets: ['isolated-test'] },
       ts,
     })
     reduceEvent(state, {
@@ -375,11 +375,13 @@ describe('Event-Sourced Client Projector', () => {
       id: 'e3',
       kind: 'turn.queued',
       threadId: 'th-opt',
-      payload: { id: 'cid-queue-1', content: 'queued msg' },
+      payload: { id: 'cid-queue-1', content: 'queued msg', isolatedTargets: ['isolated-test'] },
       ts,
     })
 
     expect(state.turnsByThread['th-opt']).toHaveLength(1)
+    expect(state.turnsByThread['th-opt'][0].isolatedTargets).toEqual(['isolated-test'])
+    expect(state.threads[0].queue[0].isolatedTargets).toEqual(['isolated-test'])
     expect(state.threads[0].queue).toHaveLength(1)
     expect(state.threads[0].queue[0].id).toBe('cid-queue-1')
   })

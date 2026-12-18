@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_thread ON events(thread_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_events_workspace ON events(workspace_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_tool_events_turn ON events(turn_id, seq ASC) WHERE kind = 'turn.tool';
 
 CREATE TABLE IF NOT EXISTS projection_checkpoints (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -533,6 +534,87 @@ func (e *Engine) ReplayRange(userID int64, afterSeq, upToSeq uint64, limit int) 
 		list = append(list, ev)
 	}
 	return list, rows.Err()
+}
+
+// ReplayRangeEach streams a bounded sequence range to fn without retaining a page of
+// event payloads in memory. The journal remains the source of truth while projections
+// build their read models. fn must not append to this journal.
+func (e *Engine) ReplayRangeEach(userID int64, afterSeq, upToSeq uint64, fn func(Event) error) error {
+	if fn == nil {
+		return errors.New("replay callback is required")
+	}
+	tl, err := e.acquireLog(userID)
+	if err != nil {
+		return err
+	}
+	defer e.releaseLog(tl)
+	if upToSeq == 0 || upToSeq <= afterSeq {
+		return nil
+	}
+	rows, err := tl.db.Query(
+		`SELECT seq, id, kind, workspace_id, thread_id, turn_id, actor_id, payload_json, created_at FROM events WHERE seq > ? AND seq <= ? ORDER BY seq ASC`,
+		afterSeq, upToSeq,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ev Event
+		var kindStr, payloadStr string
+		if err := rows.Scan(&ev.Seq, &ev.ID, &kindStr, &ev.WorkspaceID, &ev.ThreadID, &ev.TurnID, &ev.ActorID, &payloadStr, &ev.Timestamp); err != nil {
+			return err
+		}
+		ev.Kind = EventKind(kindStr)
+		ev.Payload = json.RawMessage(payloadStr)
+		if err := e.legacy.correct(&ev); err != nil {
+			return err
+		}
+		if err := fn(ev); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// ToolEvents returns the ordered journal updates for one tool call. Callers merge
+// these immutable facts to reconstruct the full detail on demand.
+func (e *Engine) ToolEvents(userID int64, threadID, turnID, toolCallID string) ([]json.RawMessage, error) {
+	if strings.TrimSpace(toolCallID) == "" || (strings.TrimSpace(threadID) == "" && strings.TrimSpace(turnID) == "") {
+		return nil, errors.New("threadId/turnId and toolCallId required")
+	}
+	tl, err := e.acquireLog(userID)
+	if err != nil {
+		return nil, err
+	}
+	defer e.releaseLog(tl)
+	query := `SELECT payload_json FROM events WHERE kind = 'turn.tool' AND thread_id = ? AND turn_id = (
+		SELECT turn_id FROM events WHERE kind = 'turn.tool' AND thread_id = ? AND json_extract(payload_json, '$.toolCallId') = ? ORDER BY seq ASC LIMIT 1
+	) AND json_extract(payload_json, '$.toolCallId') = ? ORDER BY seq ASC`
+	args := []any{threadID, threadID, toolCallID, toolCallID}
+	if turnID != "" {
+		query = `SELECT payload_json FROM events WHERE kind = 'turn.tool' AND turn_id = ? AND json_extract(payload_json, '$.toolCallId') = ?`
+		args = []any{turnID, toolCallID}
+		if threadID != "" {
+			query = `SELECT payload_json FROM events WHERE kind = 'turn.tool' AND thread_id = ? AND turn_id = ? AND json_extract(payload_json, '$.toolCallId') = ?`
+			args = []any{threadID, turnID, toolCallID}
+		}
+		query += ` ORDER BY seq ASC`
+	}
+	rows, err := tl.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var payloads []json.RawMessage
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		payloads = append(payloads, json.RawMessage(raw))
+	}
+	return payloads, rows.Err()
 }
 
 // LatestSeq returns the highest persisted seq for userID.

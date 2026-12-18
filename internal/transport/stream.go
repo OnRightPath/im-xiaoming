@@ -33,11 +33,11 @@ func slimStreamEvent(ev journal.Event) journal.Event {
 	if ev.Kind != journal.EventTurnToolEvent || len(ev.Payload) <= streamToolSlimBytes {
 		return ev
 	}
-	var tv projection.ToolView
+	var tv projection.ToolEvent
 	if err := json.Unmarshal(ev.Payload, &tv); err != nil {
 		return ev
 	}
-	slim := projection.SlimToolView(tv)
+	slim := projection.SlimToolEvent(tv)
 	raw, err := json.Marshal(slim)
 	if err != nil {
 		return ev

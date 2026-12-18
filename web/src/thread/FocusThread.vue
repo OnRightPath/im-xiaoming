@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowUpRight, FileCode2, GitCompare, Loader2, RotateCw, SearchCode, TerminalSquare, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import { isAskQuestionTool } from '@/kernel/askQuestion'
@@ -9,6 +9,7 @@ import { useThreadScroll } from '@/utils/useThreadScroll'
 import EventTurn from './EventTurn.vue'
 import ComposerBar from './ComposerBar.vue'
 import ThreadScrollControls from './ThreadScrollControls.vue'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
 const EMPTY_ASK_TOOL_IDS = new Set<string>()
 
@@ -22,6 +23,12 @@ const studio = useStudioStore()
 const scrollEl = ref<HTMLElement | null>(null)
 const contentEl = ref<HTMLElement | null>(null)
 const composer = ref<InstanceType<typeof ComposerBar> | null>(null)
+let unregisterLatestShortcut: (() => void) | null = null
+
+onMounted(() => {
+  unregisterLatestShortcut = registerCommand('dialogue.latest', scrollToBottom, scrollEl.value)
+})
+onBeforeUnmount(() => unregisterLatestShortcut?.())
 
 // Fade only the message layer behind the glass, including during expansion and wrapping.
 watch([scrollEl, composer], ([scroll, bar], _, onCleanup) => {
@@ -152,6 +159,7 @@ function retryLoadThread() {
     <div
       ref="scrollEl"
       class="timeline-scroll"
+      @keydown="runLocalShortcut($event, 'dialogue')"
     >
       <div ref="contentEl" class="timeline-inner">
         <div v-if="!studio.activeTurns.length && studio.loadingThreadId && studio.loadingThreadId === studio.activeThreadId" class="thread-state-stage">

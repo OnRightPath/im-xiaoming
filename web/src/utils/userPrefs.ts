@@ -14,12 +14,15 @@ export interface UserPrefs {
   lastAgentId?: string
   lastAutoApprove?: boolean
   agentPrefs?: Record<string, AgentPref>
+  shortcuts?: Record<string, string>
   railOpen?: boolean
   canvasOpen?: boolean
   canvasExpanded?: boolean
   activeLens?: CanvasLens
   reviewBaselineSeq?: number
   threadReviewedSeq?: Record<string, number>
+  completionSound?: boolean
+  completionNotifications?: boolean
 }
 
 const PREFS_PREFIX = 'imx_prefs_v1:'

@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"im-xiaoming/internal/kernel/tenant"
@@ -28,9 +29,20 @@ type pendingApproval struct {
 	threadID    string
 	turnID      string
 	ch          chan string
+	export      *projectApproval
 	reserved    bool
 	decided     bool
 	cancelled   bool
+}
+
+type ProjectSelection struct {
+	Files   []string `json:"files"`
+	History bool     `json:"history"`
+}
+
+type projectApproval struct {
+	candidates []string
+	selection  ProjectSelection
 }
 
 // ApprovalReservation represents an exclusive in-flight claim on a pending tool approval
@@ -42,6 +54,31 @@ type ApprovalReservation struct {
 	ThreadID    string
 	TurnID      string
 	pending     *pendingApproval
+	selection   *ProjectSelection
+}
+
+// SelectProject validates a subset of the frozen manifest before journaling.
+// Only CommitApproval publishes it to the waiting turn.
+func (r *ApprovalReservation) SelectProject(option string, selection *ProjectSelection) error {
+	export := r.pending.export
+	if export == nil || option != "allow_once" {
+		if selection != nil || export != nil && option != "reject_once" {
+			return ErrInvalidInput
+		}
+		return nil
+	}
+	if selection == nil || selection.Files == nil || len(selection.Files) > len(export.candidates) {
+		return ErrInvalidInput
+	}
+	seen := make(map[string]bool, len(selection.Files))
+	for _, name := range selection.Files {
+		if _, ok := slices.BinarySearch(export.candidates, name); !ok || seen[name] {
+			return ErrInvalidInput
+		}
+		seen[name] = true
+	}
+	r.selection = &ProjectSelection{Files: slices.Clone(selection.Files), History: selection.History}
+	return nil
 }
 
 // Gate is the single enforcement choke point for tenant authorization,
@@ -124,6 +161,16 @@ func (g *Gate) AuthorizePTY(tc *tenant.Context, cwd string) (string, error) {
 
 // RegisterApproval creates a wait channel for an asynchronous tool approval prompt.
 func (g *Gate) RegisterApproval(requestID string, userID int64, threadID string) <-chan string {
+	return g.registerApproval(requestID, userID, threadID, nil)
+}
+
+// The selection is readable after the approval channel returns allow_once.
+func (g *Gate) RegisterProjectApproval(requestID string, userID int64, threadID string, sortedFiles []string) (<-chan string, *ProjectSelection) {
+	export := &projectApproval{candidates: sortedFiles}
+	return g.registerApproval(requestID, userID, threadID, export), &export.selection
+}
+
+func (g *Gate) registerApproval(requestID string, userID int64, threadID string, export *projectApproval) <-chan string {
 	ch := make(chan string, 1)
 	g.mu.Lock()
 	g.approvals[requestID] = &pendingApproval{
@@ -131,6 +178,7 @@ func (g *Gate) RegisterApproval(requestID string, userID int64, threadID string)
 		userID:    userID,
 		threadID:  threadID,
 		ch:        ch,
+		export:    export,
 	}
 	g.mu.Unlock()
 	return ch
@@ -197,6 +245,14 @@ func (g *Gate) CommitApproval(resv *ApprovalReservation, optionID string) bool {
 	if !ok || p != resv.pending || !p.reserved || p.decided || p.cancelled {
 		g.mu.Unlock()
 		return false
+	}
+	if p.export != nil && optionID == "allow_once" {
+		if resv.selection == nil {
+			g.mu.Unlock()
+			g.RestoreApproval(resv)
+			return false
+		}
+		p.export.selection = *resv.selection
 	}
 	p.decided = true
 	delete(g.approvals, resv.RequestID)

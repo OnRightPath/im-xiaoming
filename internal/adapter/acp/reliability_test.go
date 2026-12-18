@@ -320,6 +320,26 @@ func TestACPHelperProcess(t *testing.T) {
 					},
 				})
 				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
+			case "codex-progress":
+				if !strings.Contains(promptText, "update_plan") || strings.Count(promptText, "<im-xiaoming-plan>") != 1 {
+					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "missing or repeated plan guidance"}})
+					continue
+				}
+				chunk := func(phase, text string) {
+					send(map[string]any{
+						"jsonrpc": "2.0", "method": "session/update",
+						"params": map[string]any{"sessionId": p.SessionID, "update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"_meta":         map[string]any{"codex": map[string]string{"phase": phase}},
+							"content":       map[string]string{"type": "text", "text": text},
+						}},
+					})
+				}
+				chunk("commentary", "<im-xiao")
+				chunk("commentary", `ming-plan>[{"content":"检查","status":"completed"},{"content":"验证","status":"in_progress"}]</im-`)
+				chunk("commentary", "xiaoming-plan>")
+				chunk("final_answer", "1. 普通列表\n2. 第二项")
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
 			case "plan-updates":
 				send(map[string]any{
 					"jsonrpc": "2.0",

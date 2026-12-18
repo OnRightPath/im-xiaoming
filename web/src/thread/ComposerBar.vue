@@ -23,6 +23,8 @@ import { buildEffortChoices, effortColorFor, formatEffortLabel } from './compose
 import AccountQuotaStatus from '@/components/AccountQuotaStatus.vue'
 import type { ComposerOpenMenu } from './ComposerPopovers.vue'
 import { formatFileSize, useComposerUpload } from './useComposerUpload'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
+import { shortcutTitle } from '@/shortcuts/preferences'
 
 const ComposerPopovers = defineAsyncComponent(() => import('./ComposerPopovers.vue'))
 const ComposerQueueDock = defineAsyncComponent(() => import('./ComposerQueueDock.vue'))
@@ -62,6 +64,7 @@ let effortCloseTimer: ReturnType<typeof setTimeout> | null = null
 let zapPulseTimer: ReturnType<typeof setTimeout> | null = null
 let refreshPulseTimer: ReturnType<typeof setTimeout> | null = null
 let unregisterOverlayCloser: (() => void) | null = null
+let unregisterShortcuts: (() => void)[] = []
 
 const {
   resetUpload,
@@ -660,6 +663,14 @@ watch(openMenu, (menu) => {
 })
 
 onMounted(() => {
+  const input = textareaEl.value
+  unregisterShortcuts = [
+    registerCommand('composer.send', () => submit(false), input),
+    registerCommand('composer.stash', () => stashDraftToScratch(), input),
+    registerCommand('composer.agent', () => { if (!isGroupThread.value) toggleMenu('agent') }),
+    registerCommand('composer.model', () => { if (!isGroupThread.value) toggleMenu('model') }),
+    registerCommand('composer.queue', () => { if (queueItems.value.length) queueExpanded.value = !queueExpanded.value }),
+  ]
   unregisterOverlayCloser = registerNativeOverlayCloser(() => {
     if (drawerOpen.value) {
       drawerOpen.value = false
@@ -682,6 +693,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unregisterShortcuts.forEach(unregister => unregister())
+  unregisterShortcuts = []
   setDismissListeners(false)
   unregisterOverlayCloser?.()
   unregisterOverlayCloser = null
@@ -829,11 +842,13 @@ function onKeydown(e: KeyboardEvent) {
       }
     }
   }
-  if (e.key === 'Enter' && !e.shiftKey) {
-    if (isCoarsePointer()) return
-    e.preventDefault()
-    void submit(false)
-  }
+  if (e.key === 'Enter' && !e.shiftKey && isCoarsePointer()) return
+  runLocalShortcut(e, 'composer')
+}
+
+function onShellKeydown(e: KeyboardEvent) {
+  if (e.target === textareaEl.value) return
+  runLocalShortcut(e, 'composer')
 }
 
 function pickSlash(name: string) {
@@ -968,8 +983,8 @@ async function reviseQueue(itemId: string, value: string | number, expected: Que
       threadId, itemId, expected,
       ...(typeof value === 'string' ? { content: value } : { position: value }),
     })
-  } catch {
-    studio.setError(tr('队列已变化，请重新操作'))
+  } catch (error) {
+    studio.setError(error instanceof Error && error.message ? error.message : tr('队列已变化，请重新操作'))
   }
 }
 
@@ -1184,7 +1199,7 @@ function refreshModelOptions() {
 </script>
 
 <template>
-  <div ref="shellEl" class="composer-shell">
+  <div ref="shellEl" class="composer-shell" @keydown="onShellKeydown">
     <!-- Subtle canvas-matched bottom lip feather (zero pre-blur so scrolled content refracts
          cleanly into ComposerCard's Kyant lens with zero redundant full-width blur pass) -->
     <div class="composer-glass-veil" aria-hidden="true">
@@ -1349,7 +1364,7 @@ function refreshModelOptions() {
               class="foot-left"
             >
               <button v-if="hasDraftText" type="button" class="icon-btn stash-chat" :disabled="stashing"
-                :title="tr('暂存草稿')" :aria-label="tr('暂存草稿')" @click="stashDraftToScratch">
+                :title="shortcutTitle('composer.stash', tr('暂存草稿'))" :aria-label="shortcutTitle('composer.stash', tr('暂存草稿'))" @click="stashDraftToScratch">
                 <BookmarkPlus :size="15" /><span>{{ tr('暂存') }}</span>
               </button>
               <QuickTools v-if="!studio.isMobile" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
@@ -1384,7 +1399,7 @@ function refreshModelOptions() {
                     type="button"
                     class="quiet-trigger muted-trigger mobile-model-trigger"
                     :class="{ open: openMenu === 'model', 'just-updated': modelUpdatedPulse }"
-                    :title="tr('切换模型与思考强度（{0}{1}）', [currentModelLabel, currentEffortLabel ? ' · ' + currentEffortLabel : ''])"
+                :title="shortcutTitle('composer.model', tr('切换模型与思考强度（{0}{1}）', [currentModelLabel, currentEffortLabel ? ' · ' + currentEffortLabel : '']))"
                     @click="toggleMenu('model')"
                   >
                     <AgentIcon :backend="currentAgent.backend || currentAgent.id" :name="currentAgent.name" :size="13" />
@@ -1408,7 +1423,7 @@ function refreshModelOptions() {
                     type="button"
                     class="quiet-trigger agent-trigger"
                     :class="{ open: openMenu === 'agent' }"
-                    :title="tr('切换 Coding Agent')"
+                    :title="shortcutTitle('composer.agent', tr('切换 Coding Agent'))"
                     @click="toggleMenu('agent')"
                   >
                     <AgentIcon :backend="currentAgent.backend || currentAgent.id" :name="currentAgent.name" :size="15" />
@@ -1423,7 +1438,7 @@ function refreshModelOptions() {
                     type="button"
                     class="quiet-trigger muted-trigger model-trigger"
                     :class="{ open: openMenu === 'model', 'just-updated': modelUpdatedPulse }"
-                    :title="tr('切换模型与思考强度（{0}{1}）', [currentModelLabel, currentEffortLabel ? ' · ' + currentEffortLabel : ''])"
+                    :title="shortcutTitle('composer.model', tr('切换模型与思考强度（{0}{1}）', [currentModelLabel, currentEffortLabel ? ' · ' + currentEffortLabel : '']))"
                     @click="toggleMenu('model')"
                   >
                     <span class="trigger-label model-label">
@@ -1500,7 +1515,7 @@ function refreshModelOptions() {
                   'impulse-queued': composerImpulse === 'queued',
                 }"
                 :disabled="(!hasPayload && composerImpulse === 'idle') || sending || uploading || switchingAgent"
-                :title="activeThread?.running ? tr('加入执行队列') : tr('发送 (Enter)')"
+                :title="shortcutTitle('composer.send', activeThread?.running ? tr('加入执行队列') : tr('发送'))"
                 @click="submit(false)"
               >
                 <span class="send-icon-clip">

@@ -1,12 +1,14 @@
 package workbench
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
@@ -14,10 +16,71 @@ import (
 	"github.com/google/uuid"
 
 	"im-xiaoming/internal/adapter/acp"
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
+
+func (s *Service) adminIsolatedProfileUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+	if err := s.policy.AuthorizeAdmin(tc); err != nil {
+		return nil, err
+	}
+	if s.isolatedRuntime == nil {
+		return nil, fmt.Errorf("%w: 隔离代理运行时不可用", policy.ErrInvalidInput)
+	}
+	var p isolated.Profile
+	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" {
+		return nil, fmt.Errorf("%w: 隔离代理 ID 必填", policy.ErrInvalidInput)
+	}
+	p.ID = strings.TrimSpace(p.ID)
+	p.Image = strings.TrimSpace(p.Image)
+	p.SSH = strings.TrimSpace(p.SSH)
+	p.SOCKS = strings.TrimSpace(p.SOCKS)
+	p.Credential = strings.TrimSpace(p.Credential)
+	// Derive inactive choices from the last saved version, never from a client.
+	s.systemUpdateMu.Lock()
+	defer s.systemUpdateMu.Unlock()
+	profiles := s.isolatedRuntime.IsolatedProfiles()
+	index := slices.IndexFunc(profiles, func(existing isolated.Profile) bool { return existing.ID == p.ID })
+	if index < 0 {
+		return nil, fmt.Errorf("%w: 隔离代理配置不存在", policy.ErrNotFound)
+	}
+	current := profiles[index]
+	p.Name = current.Name
+	p.Paused = isolated.PausedOptions{}
+	if p.SSH == "" {
+		p.Paused.SSH = cmp.Or(current.SSH, current.Paused.SSH)
+	}
+	if p.Credential == "" {
+		p.Paused.Credential = cmp.Or(current.Credential, current.Paused.Credential)
+	}
+	if p.SOCKS == "" {
+		p.Paused.SOCKS, p.Paused.Hosts = current.SOCKS, current.Hosts
+		if current.SOCKS == "" {
+			p.Paused.SOCKS, p.Paused.Hosts = current.Paused.SOCKS, current.Paused.Hosts
+		}
+	}
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: 隔离代理配置无效: %v", policy.ErrInvalidInput, err)
+	}
+	evicted := 0
+	if p.Image != current.Image || !slices.Equal(p.Command, current.Command) || p.SSH != current.SSH ||
+		p.SOCKS != current.SOCKS || !slices.Equal(p.Hosts, current.Hosts) || p.Credential != current.Credential {
+		var err error
+		evicted, err = s.isolatedRuntime.UpdateIsolatedProfile(p)
+		if err != nil {
+			return nil, fmt.Errorf("保存隔离代理配置失败: %w", err)
+		}
+		profiles[index] = p
+	}
+	return map[string]any{
+		"ok":                 true,
+		"profile":            p,
+		"profiles":           profiles,
+		"evictedConnections": evicted,
+	}, nil
+}
 
 func (s *Service) adminUserCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	if err := s.policy.AuthorizeAdmin(tc); err != nil {
@@ -269,11 +332,13 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 	if a.Backend == "" {
 		a.Backend = "acp"
 	}
+	if a.IsIsolated() && (existing == nil || !existing.IsIsolated() || !a.AdminOnly || a.Backend != existing.Backend || a.Command != existing.Command || len(a.Args) > 0 || len(a.Env) > 0) {
+		return nil, fmt.Errorf("%w: 隔离代理的运行环境由服务器管理", policy.ErrInvalidInput)
+	}
 	if err := s.control.UpsertAgent(&a); err != nil {
 		return nil, err
 	}
-	// Evict idle pooled subprocesses & clear cached metadata so edits take effect immediately.
-	s.evictAgentRuntime(a.ID, false)
+	s.evictAgentRuntime(a.ID, a.IsIsolated())
 	s.invalidateQuota(a.ID)
 	return map[string]any{"agent": s.EnrichAdminAgentView(tc, &a, nil)}, nil
 }
