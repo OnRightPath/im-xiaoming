@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"im-xiaoming/internal/config"
+	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/store"
 )
 
@@ -81,6 +82,32 @@ func TestScheduleHTTPIntegration(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	memberCookie := loginTestCookie(t, h, "member1", "member-pass-123")
+
+	t.Run("personal agenda survives refresh and rejects stale writes", func(t *testing.T) {
+		issue := func(kind string, payload any) *httptest.ResponseRecorder {
+			return apiJSONRequest(t, h, http.MethodPost, "/api/cmd", memberCookie, map[string]any{"type": kind, "payload": payload})
+		}
+		input := agenda.Command{RequestID: "create-agenda", Item: agenda.Item{Title: "meeting", Schedule: agenda.Schedule{Timezone: "Asia/Shanghai", Slot: agenda.Slot{Start: "2030-01-02T15:00"}}}}
+		created := issue("agenda.save", input)
+		require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+		var result struct {
+			Receipt agenda.Receipt `json:"receipt"`
+		}
+		require.NoError(t, json.Unmarshal(created.Body.Bytes(), &result))
+		require.NotEmpty(t, result.Receipt.ItemID)
+		move := agenda.Command{ItemID: result.Receipt.ItemID, Version: result.Receipt.Version, Operation: "move", Slot: agenda.Slot{Start: "2030-01-04T15:00"}, RequestID: "postpone"}
+		require.Equal(t, http.StatusOK, issue("agenda.occurrence", move).Code)
+		move.RequestID = "stale"
+		require.Equal(t, http.StatusConflict, issue("agenda.occurrence", move).Code)
+		window := "/api/query/agenda?from=2030-01-01T00:00:00Z&until=2030-01-06T00:00:00Z&snapshot=1"
+		own := apiJSONRequest(t, h, http.MethodGet, window, memberCookie, nil)
+		require.Equal(t, http.StatusOK, own.Code, own.Body.String())
+		require.Contains(t, own.Body.String(), "2030-01-04T07:00:00Z")
+		require.NotContains(t, own.Body.String(), "2030-01-02")
+		other := apiJSONRequest(t, h, http.MethodGet, window, adminCookie, nil)
+		require.Equal(t, http.StatusOK, other.Code)
+		require.NotContains(t, other.Body.String(), result.Receipt.ItemID)
+	})
 
 	// Preview cron schedule.
 	rec = apiJSONRequest(t, h, http.MethodGet, "/api/query/schedule/preview?scheduleKind=cron&cronExpr=30+8+*+*+*&timezone=Asia/Shanghai", memberCookie, nil)

@@ -67,10 +67,12 @@ import {
   type WhiteboardData,
   type WhiteboardInstanceRow,
 } from '@/kernel/whiteboard'
+import { whiteboardReflection } from '@/kernel/whiteboardReflection'
 import WhiteboardPath from './WhiteboardPath.vue'
 import WhiteboardStepActions from './WhiteboardStepActions.vue'
 import WhiteboardStepCaption from './WhiteboardStepCaption.vue'
 import { drillQuestion, lessonKey, type Drill } from '@/kernel/whiteboardLesson'
+import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
@@ -82,6 +84,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ ask: [prompt: string] }>()
 const studio = useStudioStore()
+const stage = useStageStore()
 const lesson = inject(lessonKey, null)
 const selectedLabel = ref('')
 const drillDisabled = computed(() => Boolean(props.data.streaming || lesson?.disabled.value))
@@ -354,6 +357,32 @@ const svgMaxWidth = computed(() => {
 
 // SVG data-say labels can be abbreviated or only annotate some pages.
 const currentStep = computed(() => props.data.kind === 'steps' ? props.data.steps[activeStep.value - 1] : undefined)
+
+const reflection = computed(() => whiteboardReflection(props.data, activeStep.value))
+const graphText = computed(() => props.data.streaming ? '' :
+  currentStep.value?.say || currentStep.value?.md || (props.data.kind === 'draw' ? props.data.alt : ''))
+function addToGraph() {
+  const thread = studio.activeThread
+  if (!thread || !graphText.value) return
+  stopPlay()
+  zoomed.value = false
+  const page = currentStep.value ? tr('第 {0} 步', [activeStep.value]) : ''
+  stage.practiceSeed = {
+    workspaceId: thread.workspaceId, threadId: thread.id, topic: selectedLabel.value || props.data.title,
+    graphDraft: { statement: graphText.value, source: [tr('白板'), props.data.title, page, props.cardKey].filter(Boolean).join(' · ') },
+  }
+}
+function practice() {
+  const thread = studio.activeThread
+  if (!thread || !reflection.value) return
+  stopPlay()
+  zoomed.value = false
+  const topic = [props.data.title, currentStep.value && tr('第 {0} 步', [activeStep.value]), selectedLabel.value].filter(Boolean).join(' · ')
+  stage.practiceSeed = {
+    workspaceId: thread.workspaceId, threadId: thread.id, topic,
+    reflection: { ...reflection.value, source: props.cardKey },
+  }
+}
 
 const compareRows = computed(() => (props.data.rows || []) as WhiteboardCompareRow[])
 const instanceRows = computed(() => (props.data.rows || []) as WhiteboardInstanceRow[])
@@ -829,7 +858,7 @@ function askQuizExplain() {
         </button>
       </div>
       <WhiteboardStepActions
-        v-if="safeSvg" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
+        v-if="safeSvg" :can-collect="Boolean(graphText && studio.activeThread)" @collect="addToGraph" :can-practice="Boolean(reflection && studio.activeThread)" @practice="practice" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
         @clear="selectedLabel = ''" @drill="drill"
       />
     </template>
@@ -988,6 +1017,8 @@ function askQuizExplain() {
     <div v-else-if="data.kind === 'quiz'" class="wb-struct-body wb-quiz-body">
       <div v-if="data.question && hasMathDelimiters(data.question)" class="quiz-q math-text" v-html="renderMathText(data.question)" />
       <div v-else class="quiz-q">{{ data.question }}</div>
+      <button type="button" v-if="studio.activeThread && reflection && !showAnswer" class="glass-pill-btn"
+        @click="practice">{{ tr('写下我的预测') }}</button>
       <div class="quiz-ops">
         <button
           v-if="data.hint && !showAnswer"
@@ -1021,6 +1052,10 @@ function askQuizExplain() {
       <div v-if="showAnswer && quizAnswerHtml" class="quiz-answer">
         <div class="prose" v-html="quizAnswerHtml" />
       </div>
+    </div>
+
+    <div v-if="studio.activeThread && reflection && !['draw', 'steps', 'quiz'].includes(data.kind)" class="reflection-action">
+      <button type="button" class="glass-pill-btn" @click="practice">{{ tr('我来试') }}</button>
     </div>
 
     <!-- Full-Screen Zoom Lightbox (with interactive step controls!) -->
@@ -1100,7 +1135,7 @@ function askQuizExplain() {
             </button>
           </div>
           <WhiteboardStepActions
-            v-if="safeSvg" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
+            v-if="safeSvg" :can-collect="Boolean(graphText && studio.activeThread)" @collect="addToGraph" :can-practice="Boolean(reflection && studio.activeThread)" @practice="practice" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
             @clear="selectedLabel = ''" @drill="drill"
           />
         </div>
@@ -1565,6 +1600,8 @@ function askQuizExplain() {
 .an-like { color: var(--vibrancy-text-primary, var(--ink-primary)); }
 
 /* Active Retrieval Quiz */
+.reflection-action { display: flex; justify-content: center; padding: 0 12px 12px; }
+.reflection-action button { min-height: 44px; }
 .quiz-q {
   font-size: 14px;
   font-weight: 600;

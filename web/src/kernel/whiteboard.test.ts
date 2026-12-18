@@ -344,6 +344,9 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     expect(retell.startsWith(WHITEBOARD_FOLLOWUP_HEADER)).toBe(true)
     expect(retell).not.toContain(WHITEBOARD_ANSWER_SPEC)
     expect(retell).toContain('费曼复述检验')
+    expect(retell).toContain('未提到的内容保持未知')
+    expect(retell).toContain('原讲解有误就先修正它')
+    expect(retell).not.toContain('作为评判基准')
   })
 
   it('keeps completed WhiteboardData object identity stable across subsequent streaming chunks', () => {

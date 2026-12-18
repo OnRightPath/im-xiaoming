@@ -153,15 +153,6 @@ func cloneToolActionContext(src *ToolActionContext) *ToolActionContext {
 	return &cp
 }
 
-// ToolEventFromView forks only the compact information already retained by the projection.
-func ToolEventFromView(view ToolView) ToolEvent {
-	return ToolEvent{
-		ToolCallID: view.ToolCallID, ParentToolCallID: view.ParentToolCallID,
-		Title: view.Title, Kind: view.Kind, Status: view.Status,
-		ActionContext: cloneToolActionContext(view.ActionContext), HasDetails: view.HasDetails,
-	}
-}
-
 // MergeToolDetails rebuilds one tool call from its ordered journal payloads.
 func MergeToolDetails(payloads []json.RawMessage, toolCallID string) (*ToolDetail, bool) {
 	var merged ToolDetail

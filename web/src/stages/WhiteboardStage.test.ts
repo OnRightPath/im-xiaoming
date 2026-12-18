@@ -17,6 +17,7 @@ it('keeps early and failed follow-ups, and preserves typing while sending', asyn
   setActivePinia(createPinia())
   useStageStore().openWhiteboard({ quote: 'seed' })
   const studio = useStudioStore()
+  studio.draftAgentId = 'codex'
   let created!: (id: string) => void
   vi.spyOn(studio, 'createThread').mockImplementation(() => new Promise(resolve => { created = resolve }))
   const send = vi.mocked(dispatchCommand)
@@ -42,6 +43,8 @@ it('keeps early and failed follow-ups, and preserves typing while sending', asyn
   done({})
   await flushPromises()
   expect(send).toHaveBeenCalledTimes(3)
+  expect(send.mock.calls[1][1]?.clientId).toBeTruthy()
+  expect(send.mock.calls[2][1]?.clientId).toBe(send.mock.calls[1][1]?.clientId)
   expect(input.element.value).toBe('another')
   wrapper.unmount()
 })

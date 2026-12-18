@@ -2,9 +2,11 @@ package projection
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
+	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projectbroker"
@@ -17,6 +19,18 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		s.LastSeq = ev.Seq
 	}
 	switch ev.Kind {
+	case journal.EventAgendaItemSaved,
+		journal.EventAgendaOccurrenceChanged,
+		journal.EventAgendaItemDeleted,
+		journal.EventAgendaRunClaimed,
+		journal.EventAgendaRunBound,
+		journal.EventAgendaRunFinished,
+		journal.EventAgendaItemImported,
+		journal.EventAgendaItemReturned:
+		var fact agenda.Fact
+		if json.Unmarshal(ev.Payload, &fact) == nil {
+			s.agenda.Apply(ev.Seq, fact)
+		}
 	case journal.EventWorkspaceRegistered:
 		var p struct {
 			ID       string `json:"id"`
@@ -52,9 +66,15 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 	case journal.EventWorkspaceDeleted:
 		delete(s.Workspaces, ev.WorkspaceID)
 
-	case journal.EventThreadCreated:
-		var p ThreadView
-		_ = json.Unmarshal(ev.Payload, &p)
+	case journal.EventThreadCreated, journal.EventThreadForked:
+		var created ThreadFork
+		_ = json.Unmarshal(ev.Payload, &created)
+		p := &created.ThreadView
+		p.Directory = nil
+		p.SavedTrees = nil
+		p.PendingWrite = ""
+		p.GuestPhase = ""
+		p.WriteNotice = ""
 		if p.ID == "" {
 			p.ID = ev.ThreadID
 		}
@@ -74,18 +94,60 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			p.UpdatedAt = ev.Timestamp
 		}
 		p.restoreQueueTargets(p.Queue)
-		s.Threads[p.ID] = &p
+		s.Threads[p.ID] = p
+		if ev.Kind == journal.EventThreadForked {
+			s.inheritTurns(created, ev.Seq)
+		}
 
 	case journal.EventThreadUpdated:
 		t := s.Threads[ev.ThreadID]
 		if t == nil {
 			return
 		}
+		previous := t.Directory
+		defer func() {
+			if previous != nil && previous.Tree != "" && (t.Directory == nil || previous.Tree != t.Directory.Tree) {
+				t.SavedTrees = append(t.SavedTrees, *previous)
+			}
+			if t.Directory != nil && t.Directory.Tree != "" {
+				t.SavedTrees = slices.DeleteFunc(t.SavedTrees, func(saved DirectoryGrant) bool { return saved.Tree == t.Directory.Tree })
+			}
+		}()
 		var patch map[string]any
 		_ = json.Unmarshal(ev.Payload, &patch)
+		if _, ok := patch["directory"]; ok {
+			var access struct {
+				Directory *DirectoryGrant `json:"directory"`
+			}
+			if json.Unmarshal(ev.Payload, &access) == nil {
+				t.Directory = access.Directory
+				if access.Directory != nil {
+					if assistant := s.turnByID[ev.TurnID]; assistant != nil && assistant.ThreadID == ev.ThreadID {
+						if user := s.turnByID[assistant.IsolatedUserTurn]; user != nil && user.ThreadID == ev.ThreadID {
+							user.AccessID = access.Directory.ID
+						}
+					}
+				}
+			}
+		}
+		if phase, ok := patch["guestPhase"].(string); ok {
+			t.GuestPhase = phase
+		}
+		if pending, ok := patch["pendingWrite"].(string); ok {
+			t.PendingWrite = pending
+			t.WriteNotice = ""
+		}
+		if done, ok := patch["finishedWrite"].(string); ok && done == t.PendingWrite {
+			t.PendingWrite = ""
+			t.WriteNotice = ""
+		}
+		if id, ok := patch["recoveringWrite"].(string); ok && id == t.PendingWrite {
+			t.WriteNotice, _ = patch["reason"].(string)
+		}
 		if v, ok := patch["workspaceId"].(string); ok && strings.TrimSpace(v) != "" {
 			nextWS := strings.TrimSpace(v)
 			if t.WorkspaceID != "" && nextWS != t.WorkspaceID {
+				t.Directory = nil
 				// Switching workspace invalidates all bound ACP sessions (CWD & mounts changed).
 				t.ACPSessionID = ""
 				t.ACPSessions = map[string]string{}
@@ -96,6 +158,9 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			t.Title = v
 		}
 		if v, ok := patch["agentId"].(string); ok {
+			if t.AgentID != v {
+				t.Directory = nil
+			}
 			if t.Kind != "group" && v != "" && t.AgentID != "" && v != t.AgentID {
 				// Hot-swap agent: retain the outgoing agent's session under ACPSessions and
 				// switch ACPSessionID to the incoming agent's saved session (or empty if first use).
@@ -280,12 +345,13 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			p.IsolatedTargets = s.Threads[ev.ThreadID].restoreTargets(p.IsolatedTargets, p.Content)
 		}
 		turn := &TurnView{
-			ID:              ev.TurnID,
-			CreatedSeq:      ev.Seq,
-			Revision:        ev.Seq,
-			WorkspaceID:     ev.WorkspaceID,
-			ThreadID:        ev.ThreadID,
-			Role:            "user",
+			ID:            ev.TurnID,
+			CreatedSeq:    ev.Seq,
+			Revision:      ev.Seq,
+			WorkspaceID:   ev.WorkspaceID,
+			ThreadID:      ev.ThreadID,
+			Role:          "user",
+			PracticeAgent: p.PracticeAgent, PracticeWorkspace: p.PracticeWorkspace, AccessID: p.AccessID,
 			IsolatedTargets: p.IsolatedTargets,
 			ActorID:         ev.ActorID,
 			Content:         p.Content,
@@ -389,6 +455,9 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		}
 
 	case journal.EventTurnPermissionAsked:
+		if thread := s.Threads[ev.ThreadID]; thread != nil && thread.ScheduledJobID != "" {
+			s.agenda.Permission(ev.Seq, ev.ThreadID, ev.TurnID, ev.Payload, true)
+		}
 		if turn := s.turnByID[ev.TurnID]; turn != nil {
 			var pv PermissionView
 			_ = json.Unmarshal(ev.Payload, &pv)
@@ -409,6 +478,9 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		}
 
 	case journal.EventTurnPermissionDecided:
+		if thread := s.Threads[ev.ThreadID]; thread != nil && thread.ScheduledJobID != "" {
+			s.agenda.Permission(ev.Seq, ev.ThreadID, ev.TurnID, ev.Payload, false)
+		}
 		if turn := s.turnByID[ev.TurnID]; turn != nil {
 			var p struct {
 				Project   *policy.ProjectSelection `json:"project,omitempty"`
@@ -512,14 +584,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 				turn.CostUSD = 0
 			}
 			turn.DurationMs = p.DurationMs
-			turn.writer = nil
-			if s.history.journal != nil {
-				for i := range turn.Blocks {
-					if turn.Blocks[i].FirstSeq != 0 {
-						turn.Blocks[i].Text = ""
-					}
-				}
-			}
+			s.releaseTurnText(turn)
 		}
 		if th := s.Threads[ev.ThreadID]; th != nil {
 			stillStreaming := false
@@ -829,22 +894,24 @@ func deriveAskCardsFromTool(threadTurns []*TurnView, current *TurnView, tool Too
 
 func (s *TenantState) addAssistantTurn(ev journal.Event) {
 	var p struct {
-		ActorName string `json:"actorName"`
-		Model     string `json:"model"`
+		IsolatedUserTurn string `json:"isolatedUserTurn"`
+		ActorName        string `json:"actorName"`
+		Model            string `json:"model"`
 	}
 	_ = json.Unmarshal(ev.Payload, &p)
 	turn := &TurnView{
-		ID:          ev.TurnID,
-		CreatedSeq:  ev.Seq,
-		Revision:    ev.Seq,
-		WorkspaceID: ev.WorkspaceID,
-		ThreadID:    ev.ThreadID,
-		Role:        "assistant",
-		ActorID:     ev.ActorID,
-		ActorName:   p.ActorName,
-		Model:       p.Model,
-		Status:      "streaming",
-		CreatedAt:   ev.Timestamp,
+		IsolatedUserTurn: p.IsolatedUserTurn,
+		ID:               ev.TurnID,
+		CreatedSeq:       ev.Seq,
+		Revision:         ev.Seq,
+		WorkspaceID:      ev.WorkspaceID,
+		ThreadID:         ev.ThreadID,
+		Role:             "assistant",
+		ActorID:          ev.ActorID,
+		ActorName:        p.ActorName,
+		Model:            p.Model,
+		Status:           "streaming",
+		CreatedAt:        ev.Timestamp,
 	}
 	s.Turns[ev.ThreadID] = append(s.Turns[ev.ThreadID], turn)
 	s.turnByID[turn.ID] = turn

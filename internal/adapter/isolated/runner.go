@@ -24,6 +24,7 @@ import (
 )
 
 type Profile struct {
+	KVM        *Machine      `json:"kvm,omitempty"`
 	ID         string        `json:"id"`
 	Name       string        `json:"name"`
 	Image      string        `json:"image"`
@@ -45,6 +46,11 @@ type PausedOptions struct {
 }
 
 func (p Profile) Clone() Profile {
+	if p.KVM != nil {
+		machine := *p.KVM
+		machine.Projects = slices.Clone(p.KVM.Projects)
+		p.KVM = &machine
+	}
 	p.Command = slices.Clone(p.Command)
 	p.Hosts = slices.Clone(p.Hosts)
 	p.Paused.Hosts = slices.Clone(p.Paused.Hosts)
@@ -57,6 +63,11 @@ var domain = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$`)
 var credentialName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,62}_(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|TOKEN|SECRET_KEY|PASSWORD)$`)
 
 func (p Profile) validate() error {
+	if p.KVM != nil {
+		if err := p.validateMachine(); err != nil {
+			return err
+		}
+	}
 	if !identifier.MatchString(p.ID) || !strings.HasPrefix(p.ID, "isolated-") || strings.TrimSpace(p.Name) == "" || len(p.Name) > 120 || !imageName.MatchString(p.Image) || len(p.Image) > 256 || len(p.Command) == 0 || len(p.Command) > 32 || strings.TrimSpace(p.Command[0]) == "" ||
 		p.SSH != "" && !identifier.MatchString(p.SSH) {
 		return errors.New("invalid isolated agent profile")
@@ -155,12 +166,10 @@ func (p Profile) ResolveImage(ctx context.Context) (string, error) {
 }
 
 func (p Profile) command(ctx context.Context) *exec.Cmd {
-	args := []string{"run", "--pull=never", "--rm", "-i", "--init", "--network=none", "--log-driver=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=1000:1000", "--pids-limit=256", "--memory=2g", "--cpus=2",
-		"--tmpfs=/tmp:rw,nosuid,nodev,size=512m,mode=1777",
-		"--tmpfs=" + runner.Workdir + ":rw,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700",
-		"--env=HOME=/tmp/home", "--entrypoint=/usr/local/bin/im-runner", p.Image}
-	args = append(args, p.Command...)
-	return p.docker(ctx, args)
+	if p.KVM != nil {
+		return p.machineCommand(ctx)
+	}
+	return p.docker(ctx, runner.DockerArgs(p.Image, p.Command, runner.BudgetMiB, nil))
 }
 
 func (p Profile) docker(ctx context.Context, args []string) *exec.Cmd {
@@ -182,6 +191,8 @@ func (p Profile) docker(ctx context.Context, args []string) *exec.Cmd {
 
 type Session struct {
 	net.Conn
+	access  runner.Access
+	waitErr error
 	control net.Conn
 	mux     *yamux.Session
 	cancel  context.CancelFunc
@@ -190,6 +201,9 @@ type Session struct {
 }
 
 func Open(ctx context.Context, p Profile, files map[string]runner.File, secret string, stderr io.Writer) (*Session, error) {
+	if p.KVM != nil {
+		return nil, errors.New("explicit guest launch required")
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
@@ -201,6 +215,13 @@ func Open(ctx context.Context, p Profile, files map[string]runner.File, secret s
 }
 
 func (p Profile) open(ctx context.Context, start runner.Start, gateway *modelGateway, stderr io.Writer) (*Session, error) {
+	return p.connect(ctx, start, gateway, stderr, nil)
+}
+
+func (p Profile) connect(ctx context.Context, start runner.Start, gateway *modelGateway, stderr io.Writer, launch *Invocation) (*Session, error) {
+	if (p.KVM != nil) != (launch != nil) {
+		return nil, errors.New("isolated target mismatch")
+	}
 	runCtx, cancel := context.WithTimeout(ctx, runner.Lifetime)
 	cmd := p.command(runCtx)
 	cmd.Stderr = stderr
@@ -221,8 +242,15 @@ func (p Profile) open(ctx context.Context, start runner.Start, gateway *modelGat
 		pipes.Close()
 		return nil, err
 	}
-	s := &Session{done: make(chan struct{}), cancel: cancel}
-	go func() { cmd.Wait(); close(s.done) }()
+	s := &Session{done: make(chan struct{}), cancel: cancel, access: start.Access}
+	go func() { s.waitErr = cmd.Wait(); close(s.done) }()
+	if launch != nil {
+		if err := launch.handshake(runCtx, pipes, &start, cancel); err != nil {
+			cancel()
+			pipes.Close()
+			return nil, err
+		}
+	}
 	s.mux, err = yamux.Client(pipes, runner.Config())
 	if err != nil {
 		cancel()
@@ -245,6 +273,9 @@ func (p Profile) open(ctx context.Context, start runner.Start, gateway *modelGat
 }
 
 func (s *Session) Collect() (map[string]*runner.File, error) {
+	if s.access != "" && s.access != runner.Copy {
+		return nil, errors.New("this guest cannot return patches")
+	}
 	s.control.SetDeadline(time.Now().Add(30 * time.Second))
 	if _, err := s.control.Write([]byte{1}); err != nil {
 		return nil, err
@@ -269,5 +300,13 @@ func (s *Session) Close() error {
 		}
 		s.cancel()
 	})
+	if s.access != "" {
+		select {
+		case <-s.done:
+			return s.waitErr
+		default:
+			return errors.New("guest shutdown unconfirmed")
+		}
+	}
 	return nil
 }

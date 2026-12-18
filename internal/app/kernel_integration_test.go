@@ -67,7 +67,7 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 	_ = resp.Body.Close()
 	require.NotEmpty(t, loginRes.Token)
 
-	doJSON := func(method, path string, body any) map[string]any {
+	requestJSON := func(method, path string, body any, expected int) map[string]any {
 		t.Helper()
 		var rdr *bytes.Reader
 		if body != nil {
@@ -83,10 +83,14 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 		res, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		defer res.Body.Close()
-		require.Equal(t, http.StatusOK, res.StatusCode, "request %s %s failed", method, path)
+		require.Equal(t, expected, res.StatusCode, "request %s %s failed", method, path)
 		var out map[string]any
 		require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
 		return out
+	}
+	doJSON := func(method, path string, body any) map[string]any {
+		t.Helper()
+		return requestJSON(method, path, body, http.StatusOK)
 	}
 
 	// 2. Bootstrap query returns default workspace & welcome thread.
@@ -129,7 +133,7 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 
 	doJSON("POST", "/api/cmd", map[string]any{
 		"type":    "workspace.snapshot.restore",
-		"payload": map[string]any{"workspaceId": "ws-default", "targetOid": snap["beforeOid"]},
+		"payload": map[string]any{"workspaceId": "ws-default", "targetOid": snap["beforeOid"], "snapshotId": snap["id"]},
 	})
 	_, statErr := os.Stat(filepath.Join(cfg.WorkspaceBaseDir, cfg.BootstrapAdmin, "notes/v3-snapshot-demo.md"))
 	require.True(t, os.IsNotExist(statErr), "time-travel rollback should remove newly created file")
@@ -188,7 +192,10 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 		"type":    "learn.retell",
 		"payload": map[string]any{"topicId": topic["id"], "input": "所有事实按单调序号写入事件日志，所有前端视图与查询都由事件日志确定性投影生成，从而消灭状态漂移。"},
 	})
-	require.GreaterOrEqual(t, int(retellRes["masteryScore"].(float64)), 90)
+	require.Zero(t, topic["masteryScore"])
+	require.Equal(t, true, retellRes["attempt"].(map[string]any)["unrated"])
+	require.Equal(t, topic["masteryScore"], retellRes["masteryScore"])
+	require.NotEmpty(t, retellRes["attempt"].(map[string]any)["feedback"])
 
 	// 7. Verify Workspace Create, Git Init, Deduplication, Archive, and Batch Archive/Restore.
 	projParent := filepath.Join(tmp, "my-projects")
@@ -203,6 +210,43 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 	ws1ID := ws1["id"].(string)
 	require.NotEmpty(t, ws1ID)
 	require.DirExists(t, filepath.Join(projParent, "alpha-app", ".git"))
+
+	save := func(content, version string, status int) map[string]any {
+		t.Helper()
+		return requestJSON("POST", "/api/cmd", map[string]any{
+			"type":    "workspace.file.write",
+			"payload": map[string]string{"workspaceId": ws1ID, "path": "file.txt", "content": content, "version": version},
+		}, status)
+	}
+	first := save("first", "", http.StatusOK)
+	fileURL := "/api/query/file?workspaceId=" + ws1ID + "&path=file.txt"
+	opened := doJSON("GET", fileURL, nil)
+	require.NotEmpty(t, opened["version"])
+	require.Equal(t, first["version"], opened["version"])
+	checkpoint := doJSON("POST", "/api/cmd", map[string]any{
+		"type": "workspace.snapshot.capture", "payload": map[string]string{"workspaceId": ws1ID},
+	})["snapshot"].(map[string]any)
+	save("second", opened["version"].(string), http.StatusOK)
+	save("stale", opened["version"].(string), http.StatusConflict)
+	save("overwrite", "", http.StatusConflict)
+	restore := func(snapshot map[string]any, whole bool, status int) {
+		t.Helper()
+		requestJSON("POST", "/api/cmd", map[string]any{
+			"type": "workspace.snapshot.restore",
+			"payload": map[string]any{
+				"workspaceId": ws1ID, "snapshotId": snapshot["id"], "targetOid": snapshot["beforeOid"], "wholeWorkspace": whole,
+			},
+		}, status)
+	}
+	restore(checkpoint, false, http.StatusBadRequest)
+	require.Equal(t, "second", doJSON("GET", fileURL, nil)["content"])
+	restore(checkpoint, true, http.StatusOK)
+	require.Equal(t, "first", doJSON("GET", fileURL, nil)["content"])
+	snapshots := doJSON("GET", "/api/query/bootstrap", nil)["bootstrap"].(map[string]any)["snapshots"].([]any)
+	backup := snapshots[len(snapshots)-1].(map[string]any)
+	require.Equal(t, "恢复前自动备份", backup["label"])
+	restore(backup, true, http.StatusOK)
+	require.Equal(t, "second", doJSON("GET", fileURL, nil)["content"])
 
 	ws2 := doJSON("POST", "/api/cmd", map[string]any{
 		"type": "workspace.register",

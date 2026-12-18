@@ -277,6 +277,7 @@ export class SeqEventStream {
     for (const event of events || []) {
       if (this.generation !== generation) return false
       if (event.seq > seq) break
+      event.payload ??= {}
       this.onEvent(event)
     }
     return this.getSeq() >= seq
@@ -370,6 +371,7 @@ export class SeqEventStream {
         ws.close()
         return
       }
+      ev.payload ??= {}
       this.onEvent(ev)
     }
 

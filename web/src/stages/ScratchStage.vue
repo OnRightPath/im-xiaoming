@@ -5,7 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUpRight, BookmarkPlus, Check, ChevronDown, ChevronRight, Ellipsis, PanelLeft, X } from 'lucide-vue-next'
 import { hasMathDelimiters, renderMathText } from '@/kernel/markdown'
 import type { ScratchView } from '@/kernel/types'
-import { useScratchStore } from '@/stores/scratchStore'
+import { scratchText, useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
@@ -114,6 +114,17 @@ const { scheduleResize, resetHeight } = useAutoResizeTextarea(inputEl, 160)
 watch(draft, (val) => scheduleResize(val))
 
 onMounted(() => {
+  const focusId = stage.scratchFocusId
+  if (focusId) {
+    stage.scratchFocusId = ''
+    const group = sections.value.find(section => section.items.some(item => item.id === focusId))
+    if (group?.history) expanded.value[group.key] = true
+    void nextTick(() => {
+      const target = Array.from(document.querySelectorAll<HTMLElement>('.sc-card')).find(card => card.dataset.noteId === focusId)
+      target?.querySelector<HTMLButtonElement>('.sc-text')?.focus({ preventScroll: true })
+      target?.scrollIntoView?.({ block: 'center' })
+    })
+  }
   unregisterSaveShortcut = registerCommand('scratch.save', () => { void createItem() }, inputEl.value)
   if (draft.value) {
     void nextTick(() => scheduleResize(draft.value))
@@ -155,11 +166,11 @@ async function createItem() {
         </button>
         <span class="sc-heading">
           <BookmarkPlus :size="14" class="sc-heading-ic" />
-          <span>{{ tr("灵感草稿") }}</span>
+          <span>{{ tr("随记") }}</span>
           <span v-if="count" class="sc-count mono">{{ count }}</span>
         </span>
 
-        <div v-if="studio.activeWorkspace?.id" class="scope-seg" role="tablist" :aria-label="tr('草稿范围')">
+        <div v-if="studio.activeWorkspace?.id" class="scope-seg" role="tablist" :aria-label="tr('随记范围')">
           <span
             class="scope-slider"
             aria-hidden="true"
@@ -181,7 +192,7 @@ async function createItem() {
       </div>
 
       <div class="canvas-ops">
-        <button type="button" class="icon-btn" :title="tr('关闭画布')" @click="stage.closeSpoke()">
+        <button type="button" class="icon-btn" :title="tr('关闭随记')" @click="stage.closeSpoke()">
           <X :size="15" />
         </button>
       </div>
@@ -195,11 +206,11 @@ async function createItem() {
 
       <div class="sc-scroll">
         <div class="sc-inner">
-          <input v-model="query" type="search" class="sc-search" :placeholder="tr('搜索草稿或来源')" :aria-label="tr('搜索草稿或来源')" />
+          <input v-model="query" type="search" class="sc-search" :placeholder="tr('搜索随记或来源')" :aria-label="tr('搜索随记或来源')" />
           <div v-if="!sections.length" class="sc-empty-card">
             <BookmarkPlus :size="18" />
             <div>
-              <div class="sc-empty-title">{{ keyword ? tr('没有匹配的草稿') : tr('暂无待处理草稿') }}</div>
+              <div class="sc-empty-title">{{ keyword ? tr('没有匹配的随记') : tr('暂无待处理随记') }}</div>
               <div v-if="!keyword" class="sc-empty-sub">{{ tr('在下方随手记下灵感或待办，不打断当前对话，随时一键带回执行。') }}</div>
             </div>
           </div>
@@ -211,7 +222,7 @@ async function createItem() {
             </button>
             <h3 v-else>{{ group.label }}</h3>
             <template v-if="!group.history || expanded[group.key] || keyword">
-              <article v-for="sc in group.items" :key="sc.id" class="sc-card">
+              <article v-for="sc in group.items" :key="sc.id" :data-note-id="sc.id" class="sc-card">
                 <ScratchEditor v-if="editingId === sc.id || scratch.edits[sc.id]" :item="sc" @done="editingId === sc.id && (editingId = '')" />
                 <template v-else>
                   <button type="button" class="sc-text" :title="tr('编辑')"
@@ -234,6 +245,9 @@ async function createItem() {
                       @click.stop="menu = menu === sc.id ? '' : sc.id"><Ellipsis :size="18" /></button>
                   </div>
                   <div v-if="menu === sc.id" class="options">
+                    <button type="button" @click="stage.openSchedule({
+                      text: scratchText(sc), source: { kind: 'scratch', ref: sc.id, workspaceId: sc.workspaceId }
+                    }, studio.isMobile)">{{ tr('加入日程') }}</button>
                     <button v-if="sc.status === 'open'" type="button" :disabled="scratch.sending"
                       @click="scratch.promoteToDialogue(sc, true)">{{ tr('立即发送') }}</button>
                     <button v-if="sc.status !== 'archived'" type="button" @click="changeStatus(sc)">
@@ -264,10 +278,10 @@ async function createItem() {
             />
             <button
               type="button"
-              class="sc-send-btn" :aria-label="tr('暂存草稿')"
+              class="sc-send-btn" :aria-label="tr('存入随记')"
               :class="{ ready: Boolean(draft.trim()) }"
               :disabled="!draft.trim() || saving"
-              :title="tr('暂存草稿')"
+              :title="tr('存入随记')"
               @click="createItem"
             >
               <Check :size="15" :stroke-width="2.2" />

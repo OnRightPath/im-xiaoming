@@ -6,10 +6,13 @@ import (
 	"io"
 	"net/http"
 
+	"im-xiaoming/internal/kernel/agenda"
+	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
 )
 
 const maxCommandBodyBytes = 4 * 1024 * 1024 // 4MB cap on command payloads
@@ -66,7 +69,11 @@ func writeDomainErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, policy.ErrQuotaExceeded):
 		writeErr(w, http.StatusTooManyRequests, err.Error())
-	case errors.Is(err, projectbroker.ErrConflict):
+	case errors.Is(err, store.ErrAgendaOwned):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, agenda.ErrConflict), errors.Is(err, journal.ErrSequenceChanged):
+		writeErr(w, http.StatusConflict, agenda.ErrConflict.Error())
+	case errors.Is(err, projectbroker.ErrConflict), errors.Is(err, tenant.ErrFileChanged):
 		writeErr(w, http.StatusConflict, "项目已变化，未覆盖本地修改。请刷新并检查冲突。")
 	case errors.Is(err, policy.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())

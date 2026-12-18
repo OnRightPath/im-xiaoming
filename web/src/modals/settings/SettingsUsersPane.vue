@@ -197,7 +197,7 @@ defineExpose({
           @keydown.esc.stop.prevent="closeEditor"
         >
           <span class="delete-message">
-            {{ tr("删除 @{0} 将撤销登录并清除定时任务。工作区文件会保留，用户名不能复用。", [u.username]) }}
+            {{ tr("删除 @{0} 将撤销登录并清除日程。工作区文件会保留，用户名不能复用。", [u.username]) }}
           </span>
           <button type="button" class="btn btn-ghost btn-sm" @click="closeEditor">{{ tr("取消") }}</button>
           <button

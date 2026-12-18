@@ -124,7 +124,7 @@ func (a *AuthService) EnsureBootstrapAdmin() (*store.UserRecord, error) {
 	if err := a.control.CreateUser(u); err != nil {
 		return nil, err
 	}
-	tc := a.toTenantContext(u)
+	tc := a.TenantContext(u)
 	_ = tc.EnsureDirs()
 	if generated {
 		slog.Warn("im 小明 generated first-boot bootstrap admin password (set IM_XIAOMING_ADMIN_PASS to customize)",
@@ -133,7 +133,7 @@ func (a *AuthService) EnsureBootstrapAdmin() (*store.UserRecord, error) {
 	return u, nil
 }
 
-func (a *AuthService) toTenantContext(u *store.UserRecord) *tenant.Context {
+func (a *AuthService) TenantContext(u *store.UserRecord) *tenant.Context {
 	return &tenant.Context{
 		UserID:        u.ID,
 		Username:      u.Username,
@@ -171,7 +171,7 @@ func (a *AuthService) AuthenticateRequest(r *http.Request) (*tenant.Context, *st
 	if err != nil || u.Disabled {
 		return nil, nil, false, tenant.ErrUnauthenticated
 	}
-	return a.toTenantContext(u), u, usedCookie, nil
+	return a.TenantContext(u), u, usedCookie, nil
 }
 
 func requestIsHTTPS(r *http.Request) bool {

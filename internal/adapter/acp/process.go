@@ -82,7 +82,7 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		}
 	}
 	var privacyExecToken string
-	if wantPrivacy && a.privacy != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-") {
+	if req.Profile != actor.ProfileTitle && wantPrivacy && a.privacy != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-") {
 		privacyExecToken = a.privacyExec.RegisterSession(req.Tenant, req.ThreadID, cwd)
 	}
 	cleanupPrivacyMount := func() {
@@ -190,6 +190,7 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		tc:               req.Tenant,
 		agent:            req.Agent,
 		threadID:         req.ThreadID,
+		titleOnly:        req.Profile == actor.ProfileTitle,
 		cwd:              cwd,
 		cmd:              cmd,
 		stdin:            stdinW,
@@ -226,6 +227,9 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		c.closePipes()
 	}()
 
+	if !c.hostToolsEnabled() {
+		return c.initialize(ctx, req, sdk.ClientCapabilities{})
+	}
 	return c.initialize(ctx, req, sdk.ClientCapabilities{Fs: sdk.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true}, Plan: &sdk.PlanCapabilities{}, Terminal: true})
 }
 func (c *connClient) initialize(ctx context.Context, req actor.RunRequest, caps sdk.ClientCapabilities) (*connClient, error) {

@@ -104,13 +104,17 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}
 	if strings.HasPrefix(prompt, "[Profile: learn:retell]") {
-		respJSON := buildLearnRetellJSON(prompt)
+		respJSON := `{"feedback":"请用一个具体例子检查自己的推理，再试着找出一个不适用的条件。"}`
 		a.stream(ctx, req.SessionId, respJSON)
 		a.emitUsage(ctx, req.SessionId, 240, 0.0006)
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}
 
-	lower := strings.ToLower(prompt)
+	command := ""
+	for word := range strings.FieldsSeq(prompt) {
+		command = strings.ToLower(word)
+		break
+	}
 
 	_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
 		SessionId: req.SessionId,
@@ -144,7 +148,7 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		},
 	})
 
-	if strings.Contains(lower, "/perm") || strings.Contains(lower, "审批") {
+	if command == "/perm" || command == "审批" {
 		title := "Run workspace verification command"
 		permResp, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 			SessionId: req.SessionId,
@@ -165,7 +169,7 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}
 
-	if strings.Contains(lower, "/edit") || strings.Contains(lower, "快照") {
+	if command == "/edit" || command == "快照" {
 		note := fmt.Sprintf("# im 小明 Snapshot Demo\n\nUpdated at %s\n\nPrompt: %s\n", time.Now().Format(time.RFC3339), strings.TrimSpace(prompt))
 		_, err := a.conn.WriteTextFile(ctx, acp.WriteTextFileRequest{
 			SessionId: req.SessionId,
@@ -204,7 +208,7 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		}
 	}
 
-	if strings.Contains(lower, "/ask") || strings.Contains(lower, "提问卡") {
+	if command == "/ask" || command == "提问卡" {
 		reply := "请直接通过下方交互卡确认下一步策略：\n\n" +
 			"<im-xiaoming-ask-question>\n" +
 			"**画布协作模式**\n" +
@@ -296,54 +300,6 @@ func buildLearnGenerateJSON(prompt string) string {
 	}
 	b, _ := json.Marshal(doc)
 	return string(b)
-}
-
-func buildLearnRetellJSON(prompt string) string {
-	ref := extractSection(prompt, "Reference:", "User Retell:")
-	retell := extractSection(prompt, "User Retell:", "Return ONLY")
-	overlap := lexicalOverlapRatio(ref, retell)
-	runes := len([]rune(strings.TrimSpace(retell)))
-
-	score := 55
-	switch {
-	case runes < 12:
-		score = 45
-	case overlap >= 0.25 && runes >= 30:
-		score = 92
-	case overlap >= 0.15 || runes >= 35:
-		score = 84
-	default:
-		score = 68
-	}
-	feedback := "复述清晰，抓住了主要机制与因果链。"
-	if score < 60 {
-		feedback = "复述偏简略，建议补全因果机制和至少一个失效边界条件。"
-	} else if score < 88 {
-		feedback = "主线正确，可进一步补充原片段中的关键不变量与边界约束。"
-	}
-	b, _ := json.Marshal(map[string]any{"score": score, "feedback": feedback})
-	return string(b)
-}
-
-func lexicalOverlapRatio(ref, retell string) float64 {
-	refRunes := map[rune]bool{}
-	for _, r := range ref {
-		if r > ' ' {
-			refRunes[r] = true
-		}
-	}
-	if len(refRunes) == 0 {
-		return 0.3
-	}
-	hits := 0
-	seen := map[rune]bool{}
-	for _, r := range retell {
-		if r > ' ' && refRunes[r] && !seen[r] {
-			seen[r] = true
-			hits++
-		}
-	}
-	return float64(hits) / float64(len(refRunes))
 }
 
 func extractSection(text, startMark, endMark string) string {

@@ -199,12 +199,12 @@ function onNoteKeydown(e: KeyboardEvent) {
           <Sparkles :size="13.5" />
         </button>
 
-        <!-- 📌 灵感 → 零打断丢草稿区 -->
+        <!-- 📌 灵感 → 零打断丢随记 -->
         <button
           type="button"
           class="sym-btn"
-          :title="tr('📌 零打断丢进灵感草稿区')"
-          :aria-label="tr('存草稿')"
+          :title="tr('存入随记')"
+          :aria-label="tr('存入随记')"
           @click="emit('saveScratch')"
         >
           <BookmarkPlus :size="13.5" />

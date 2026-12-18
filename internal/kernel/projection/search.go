@@ -35,7 +35,7 @@ func (s *TenantState) SearchSince(after uint64) SearchChanges {
 		changes.LiveIDs = make(map[string]bool, len(s.turnByID))
 	}
 	for id, t := range s.turnByID {
-		if s.Threads[t.ThreadID] == nil {
+		if s.Threads[t.ThreadID] == nil || s.Threads[t.ThreadID].ScheduledJobID != "" {
 			continue
 		}
 		if changes.LiveIDs != nil {
@@ -44,7 +44,7 @@ func (s *TenantState) SearchSince(after uint64) SearchChanges {
 		if t.Revision <= after {
 			continue
 		}
-		cp := &TurnView{ThreadID: t.ThreadID, ID: t.ID, Revision: t.Revision, Role: t.Role, Status: t.Status, Content: t.Content}
+		cp := &TurnView{ThreadID: t.ThreadID, ID: t.ID, Revision: t.Revision, Role: t.Role, Status: t.Status, Content: t.Content, TextSource: t.TextSource}
 		for _, b := range t.Blocks {
 			if b.Kind == "text" {
 				cp.Blocks = append(cp.Blocks, b)
@@ -74,7 +74,7 @@ func (s *TenantState) SearchCurrent(thread, id string, revision uint64, cloud bo
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	t := s.turnByID[id]
-	if t == nil || t.ThreadID != thread || s.Threads[thread] == nil || t.Revision != revision {
+	if t == nil || t.ThreadID != thread || s.Threads[thread] == nil || s.Threads[thread].ScheduledJobID != "" || t.Revision != revision {
 		return false
 	}
 	if !cloud {

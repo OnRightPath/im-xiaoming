@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   ArrowUp,
   Brain,
+  CalendarPlus,
   ChevronDown,
   ExternalLink,
   Eye,
@@ -25,6 +26,8 @@ import {
 import WhiteboardPath from '@/thread/WhiteboardPath.vue'
 import { provideWhiteboardLesson } from '@/kernel/whiteboardLesson'
 import EventTurn from '@/thread/EventTurn.vue'
+import { dayOf, shiftDay } from './schedule/planning'
+import { makeClientId } from '@/stores/threadModule'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
@@ -32,6 +35,14 @@ import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTex
 
 const studio = useStudioStore()
 const stage = useStageStore()
+
+let pending: { threadId: string; content: string; clientId: string } | undefined
+async function sendBoard(threadId: string, content: string) {
+  if (pending?.threadId !== threadId || pending.content !== content) pending = { threadId, content, clientId: makeClientId() }
+  const message = pending
+  await dispatchCommand('thread.send', { ...message, interrupt: false })
+  if (pending === message) pending = undefined
+}
 
 const wbThreadId = ref('')
 const draft = ref('')
@@ -61,7 +72,7 @@ const lesson = provideWhiteboardLesson(
     const threadId = wbThreadId.value
     sending.value = true
     try {
-      await dispatchCommand('thread.send', { threadId, content: prompt, interrupt: false })
+      await sendBoard(threadId, prompt)
     } finally {
       if (threadId === wbThreadId.value) sending.value = false
     }
@@ -105,8 +116,14 @@ async function launchSeed() {
   peekOriginal.value = false
   quoteExpanded.value = false
   try {
+    if (seed.threadId) {
+      await studio.selectThread(seed.threadId, { persist: false, waitForHistory: true })
+      if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) wbThreadId.value = seed.threadId
+      return
+    }
     const wsId = studio.activeWorkspace?.id || 'ws-default'
-    const agentId = studio.activeThread?.agentId || studio.agents[0]?.id || 'codex'
+    const agentId = studio.activeThread?.agentId || studio.draftAgentId
+    if (!agentId) throw new Error(tr('请先选择讲解的 Agent'))
     const ag = studio.agents.find((a) => a.id === agentId)
     const agPref = agentId ? studio.getAgentPref(agentId) : {}
     const snippet = seed.quote.replace(/\s+/g, ' ').slice(0, 18)
@@ -128,11 +145,7 @@ async function launchSeed() {
       surroundingContext: seed.surroundingContext,
       sourceTitle: seed.sourceTitle,
     })
-    await dispatchCommand('thread.send', {
-      threadId: createdId,
-      content: prompt,
-      interrupt: false,
-    })
+    await sendBoard(createdId, prompt)
   } catch (e: any) {
     if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(e.message)
   } finally {
@@ -164,7 +177,7 @@ async function sendFollowUp(question: string, mode: 'normal' | 'quiz' | 'analogy
       })
   sending.value = true
   try {
-    await dispatchCommand('thread.send', { threadId, content: prompt, interrupt: false })
+    await sendBoard(threadId, prompt)
     return !disposed && threadId === wbThreadId.value
   } catch (e: any) {
     if (!disposed && threadId === wbThreadId.value) studio.setError(e.message)
@@ -282,6 +295,16 @@ watch(
           </button>
 
           <div v-if="modesOpen" class="popover-menu wb-modes-menu">
+            <button type="button" class="popover-item" @click="modesOpen = false; stage.practiceSeed = {
+              workspaceId: wbThread?.workspaceId || studio.activeWorkspaceId, threadId: wbThreadId, topic: lesson.current.value
+            }"><Brain :size="13" />{{ tr('我来试') }}</button>
+            <button type="button" class="popover-item" @click="stage.openSchedule({
+              text: tr('复习 {0}', [lesson.current.value || stage.whiteboardSeed?.quote || '']),
+              due: dayOf(shiftDay(new Date(), 1)),
+              source: { kind: 'learn', ref: wbThreadId, workspaceId: studio.activeWorkspaceId }
+            }, studio.isMobile)">
+              <CalendarPlus :size="13" />{{ tr('安排复习') }}
+            </button>
             <button
               type="button"
               class="popover-item"

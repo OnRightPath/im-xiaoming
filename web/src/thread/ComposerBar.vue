@@ -28,6 +28,7 @@ import { shortcutTitle } from '@/shortcuts/preferences'
 
 const ComposerPopovers = defineAsyncComponent(() => import('./ComposerPopovers.vue'))
 const ComposerQueueDock = defineAsyncComponent(() => import('./ComposerQueueDock.vue'))
+const DirectoryBar = defineAsyncComponent(() => import('./DirectoryBar.vue'))
 const ComposerSlashPalette = defineAsyncComponent(() => import('./ComposerSlashPalette.vue'))
 
 const { t: tr, locale } = useI18n()
@@ -279,7 +280,13 @@ const slashActiveIdx = ref(0)
 
 const slashOpen = computed(() => !drawerOpen.value && !slashDismissed.value && /^\/[^\s/]*$/u.test(draft.value))
 const slashQuery = computed(() => slashOpen.value ? draft.value.slice(1).toLowerCase() : '')
+const agendaCommand = computed(() => {
+  if (quotes.value.length || uploadedFiles.value.length) return
+  const match = /^\/(日程|agenda)\s+([\s\S]*)$/i.exec(draft.value)
+  if (match && !slashCommands.value.some(command => command.name.toLowerCase() === match[1].toLowerCase())) return match[2].trim()
+})
 const slashInputHint = computed(() => {
+  if (agendaCommand.value !== undefined) return tr('回车预览日程，保存后生效')
   if (slashOpen.value && draft.value === '/' && !slashCommands.value.length) {
     return studio.probingAgent ? tr('正在获取命令…') : tr('未获取到命令列表，仍可直接输入 /命令')
   }
@@ -723,6 +730,15 @@ async function submit(interrupt = false) {
   const epoch = studio.sessionEpoch
   const files = uploadedFiles.value.slice()
   if ((!text && files.length === 0) || sending.value || uploading.value || switchingAgent.value) return
+  if (agendaCommand.value !== undefined && draft.value === originalDraft) {
+    stage.openSchedule({
+      text: agendaCommand.value,
+      source: { kind: 'thread', ref: studio.activeThreadId, workspaceId: workspace },
+    }, studio.isMobile)
+    applyTextareaSnapshot(el, '', 0)
+    resetHeight()
+    return
+  }
   const wasRunning = Boolean(activeThread.value?.running)
   sending.value = true
   if (hadUncommittedIme) {
@@ -942,7 +958,7 @@ async function stashDraftToScratch() {
     if (draft.value === raw && textareaEl.value?.value === raw) {
       applyTextareaSnapshot(textareaEl.value, '', 0)
       resetHeight()
-      scratch.flash(tr('已存入草稿区'), async () => {
+      scratch.flash(tr('已存入随记'), async () => {
         if (!textareaEl.value || studio.activeThreadId !== thread) throw new Error()
         const saved = scratch.openScratches.find(sc => sc.id === item.id)
         if (saved && scratchText(saved) !== raw.trim()) throw new Error()
@@ -974,6 +990,24 @@ watch(
     }
   },
 )
+
+const pendingDirectory = computed(() => {
+  const thread = activeThread.value
+  const item = queueItems.value[0]
+  if (!thread?.directory || !item || item.accessId || item.isolatedTargets?.length !== 1 ||
+      item.isolatedTargets[0] !== thread.directory.agent) return
+  return { threadId: thread.id, accessId: thread.directory.id, itemId: item.id, content: item.content }
+})
+
+async function confirmDirectory() {
+  const request = pendingDirectory.value
+  if (!request) return
+  try {
+    await dispatchCommand('thread.directory.confirm', request)
+  } catch {
+    studio.setError(tr('队列已变化，请重新操作'))
+  }
+}
 
 async function reviseQueue(itemId: string, value: string | number, expected: QueueItem[]) {
   const threadId = activeThread.value?.id
@@ -1207,6 +1241,24 @@ function refreshModelOptions() {
     </div>
 
     <div class="composer-inner">
+      <div v-if="activeThread?.running && activeThread.guestPhase" class="hint" role="status">
+        {{ tr(activeThread.guestPhase) }}
+      </div>
+      <div v-if="activeThread?.pendingWrite && (!activeThread.running || !activeThread.directory)" class="hint" role="status">
+        {{ tr(activeThread.writeNotice || '正在确认容器已停止并保存快照，目录暂不可写。') }}
+      </div>
+      <DirectoryBar
+        v-if="activeThread?.directory"
+        :key="activeThread.directory.id"
+        :thread-id="activeThread.id"
+        :access="activeThread.directory"
+        :running="!!(activeThread.running || activeThread.pendingWrite)"
+      />
+      <div v-if="pendingDirectory" class="directory-confirm">
+        <div>{{ tr('这条消息在目录授权前排队，请确认发送范围。') }}</div>
+        <bdi>{{ pendingDirectory.content }}</bdi>
+        <button type="button" class="btn" @click="confirmDirectory">{{ tr('按当前目录授权发送') }}</button>
+      </div>
       <ComposerQueueDock
         v-if="queueItems.length > 0"
         v-model:expanded="queueExpanded"
@@ -1280,6 +1332,9 @@ function refreshModelOptions() {
           @refresh-models="refreshModelOptions"
           @trigger-upload="triggerUploadPicker"
           @open-draft="toggleDrawer()"
+          @practice="openMenu = null; stage.practiceSeed = {
+            workspaceId: activeThread?.workspaceId || studio.activeWorkspaceId, threadId: activeThread?.id
+          }"
           @trigger-mention="triggerMentionFromMenu"
           @mention-member="openMenu = null; insertMention($event)"
           @close="openMenu = null; (studio.isMobile ? mobilePlusTrigger : usageTrigger)?.focus({ preventScroll: true })"
@@ -1364,8 +1419,8 @@ function refreshModelOptions() {
               class="foot-left"
             >
               <button v-if="hasDraftText" type="button" class="icon-btn stash-chat" :disabled="stashing"
-                :title="shortcutTitle('composer.stash', tr('暂存草稿'))" :aria-label="shortcutTitle('composer.stash', tr('暂存草稿'))" @click="stashDraftToScratch">
-                <BookmarkPlus :size="15" /><span>{{ tr('暂存') }}</span>
+                :title="shortcutTitle('composer.stash', tr('存入随记'))" :aria-label="shortcutTitle('composer.stash', tr('存入随记'))" @click="stashDraftToScratch">
+                <BookmarkPlus :size="15" /><span>{{ tr('存入随记') }}</span>
               </button>
               <QuickTools v-if="!studio.isMobile" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
                 @draft="toggleDrawer()" @open="openMenu = null" />
@@ -1532,6 +1587,9 @@ function refreshModelOptions() {
 </template>
 
 <style scoped>
+.directory-confirm { overflow-wrap: anywhere; font-size: 14px; }
+.directory-confirm bdi { display: block; white-space: pre-wrap; max-height: 6em; overflow: auto; }
+.directory-confirm button { min-height: 44px; }
 .quotes { max-height: 18dvh; overflow: auto; }
 .quote-chip { display:flex; align-items:center; background:var(--accent-soft); border-radius:10px; margin-bottom:4px; }
 .quote-chip button { padding:8px; color:var(--ink-secondary); }

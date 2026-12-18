@@ -70,6 +70,7 @@ type RevisionSummary struct {
 
 // DocumentModel is the structured JSON representation returned to the frontend and AI agents.
 type DocumentModel struct {
+	Version   string          `json:"version"`
 	Blocks    []Block         `json:"blocks"`
 	Revisions RevisionSummary `json:"revisions"`
 }
@@ -131,7 +132,7 @@ func ParseRoot(rootDir, relPath string) (*DocumentModel, error) {
 }
 
 // ApplyEditsRoot safely edits relPath strictly inside rootDir via os.OpenRoot.
-func ApplyEditsRoot(rootDir, relPath string, edits []BlockEdit, redline bool, author string) (*DocumentModel, error) {
+func ApplyEditsRoot(rootDir, relPath, version string, edits []BlockEdit, redline bool, author string) (*DocumentModel, error) {
 	if len(edits) == 0 {
 		return ParseRoot(rootDir, relPath)
 	}
@@ -141,6 +142,9 @@ func ApplyEditsRoot(rootDir, relPath string, edits []BlockEdit, redline bool, au
 	rawZip, _, err := tenant.ReadRegularFileInRoot(rootDir, relPath, maxDocxArchiveBytes)
 	if err != nil {
 		return nil, err
+	}
+	if tenant.FileVersion(rawZip) != version {
+		return nil, tenant.ErrFileChanged
 	}
 	docXML, err := readZipEntry(rawZip, documentXMLPath)
 	if err != nil {
@@ -161,14 +165,15 @@ func ApplyEditsRoot(rootDir, relPath string, edits []BlockEdit, redline bool, au
 	if err != nil {
 		return nil, err
 	}
-	if err := tenant.AtomicWriteFileInRoot(rootDir, relPath, nextZip, 0o644); err != nil {
+	if err := tenant.SaveVersionInRoot(rootDir, relPath, nextZip, version); err != nil {
 		return nil, err
 	}
+	model.Version = tenant.FileVersion(nextZip)
 	return model, nil
 }
 
 // ResolveRevisionsRoot safely resolves tracked changes inside rootDir via os.OpenRoot.
-func ResolveRevisionsRoot(rootDir, relPath, action string, revIDs []string, all bool) (*DocumentModel, error) {
+func ResolveRevisionsRoot(rootDir, relPath, version, action string, revIDs []string, all bool) (*DocumentModel, error) {
 	if action != "accept" && action != "reject" {
 		return nil, ErrInvalidOperation
 	}
@@ -178,6 +183,9 @@ func ResolveRevisionsRoot(rootDir, relPath, action string, revIDs []string, all 
 	rawZip, _, err := tenant.ReadRegularFileInRoot(rootDir, relPath, maxDocxArchiveBytes)
 	if err != nil {
 		return nil, err
+	}
+	if tenant.FileVersion(rawZip) != version {
+		return nil, tenant.ErrFileChanged
 	}
 	docXML, err := readZipEntry(rawZip, documentXMLPath)
 	if err != nil {
@@ -195,9 +203,10 @@ func ResolveRevisionsRoot(rootDir, relPath, action string, revIDs []string, all 
 	if err != nil {
 		return nil, err
 	}
-	if err := tenant.AtomicWriteFileInRoot(rootDir, relPath, nextZip, 0o644); err != nil {
+	if err := tenant.SaveVersionInRoot(rootDir, relPath, nextZip, version); err != nil {
 		return nil, err
 	}
+	model.Version = tenant.FileVersion(nextZip)
 	return model, nil
 }
 
@@ -216,7 +225,12 @@ func ParseBytes(rawZip []byte) (*DocumentModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseDocumentXML(docXML)
+	model, err := parseDocumentXML(docXML)
+	if err != nil {
+		return nil, err
+	}
+	model.Version = tenant.FileVersion(rawZip)
+	return model, nil
 }
 
 // ApplyEdits applies direct paragraph updates (`redline=false`) or ECMA-376

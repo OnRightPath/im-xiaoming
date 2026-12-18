@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useStageStore } from '@/stores/stageStore'
 import { t as tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -40,6 +41,7 @@ import { loadWhiteboardSeed, type WhiteboardSeed } from '@/utils/userPrefs'
 import { useThreadScroll } from '@/utils/useThreadScroll'
 
 const auth = useAuthStore()
+const stage = useStageStore()
 const studio = useStudioStore()
 
 const params = new URLSearchParams(window.location.search)
@@ -352,6 +354,7 @@ onMounted(async () => {
       return
     }
 
+    if (!seed.value.agentId) throw new Error(tr('请先选择讲解的 Agent'))
     const snippet = seed.value.quote.replace(/\$\$?/g, '').replace(/\s+/g, ' ').trim().slice(0, 22)
     const tid = await studio.createThread({
       workspaceId: seed.value.workspaceId || studio.activeWorkspace?.id || 'ws-default',
@@ -440,6 +443,10 @@ onBeforeUnmount(() => {
 
       <!-- 10x Cognitive Mode Controls -->
       <div class="wb-bar-right" data-native-no-drag="true">
+        <button v-if="activeThread && !retellMode" type="button" class="glass-pill-btn" :aria-label="tr('我来试')" :title="tr('我来试')"
+          @click="stage.practiceSeed = {workspaceId: activeThread.workspaceId, threadId: activeThread.id, topic: lesson.current.value}">
+          <Brain :size="13" /><span>{{ tr('我来试') }}</span>
+        </button>
         <button
           v-if="visibleTurns.length"
           type="button"
@@ -1108,7 +1115,8 @@ onBeforeUnmount(() => {
   .wb-bar { gap:4px; padding-inline:max(6px, var(--safe-left)) max(6px, var(--safe-right)) }
   .wb-bar-left { gap:2px }
   .wb-mark, .wb-agent-tag { display:none }
-  .wb-bar-right { gap:0 }
+  .wb-bar-right { gap:0; max-width: 70vw; overflow-x: auto; scrollbar-width: none }
+  .wb-bar-right > button { flex-shrink: 0 }
   .wb-bar-right .glass-pill-btn, .wb-bar-right .icon-btn { width:44px; height:44px }
   .wb-model-anchor { min-width:0 }
   .wb-model-btn { max-width:100% }

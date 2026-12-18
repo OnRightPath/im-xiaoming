@@ -44,7 +44,17 @@ export const useStudioStore = defineStore('studio', () => {
   const wsConnected = ref(false)
   const kernelInfo = shallowRef<KernelInfo>({})
   const lastTurnCompleted = shallowRef<TurnCompletedSignal | null>(null)
-  const scheduleRevision = ref(0)
+  type AgendaNotice = { itemId: string, runId: string, approval?: boolean, title: string }
+  const agendaNotices = shallowRef<AgendaNotice[]>([])
+  const agendaNotice = computed(() => agendaNotices.value[0])
+  function queueAgendaNotice(notice: AgendaNotice) {
+    if (!agendaNotices.value.some(entry => entry.runId === notice.runId && entry.approval === notice.approval)) {
+      agendaNotices.value = [...agendaNotices.value, notice]
+    }
+  }
+  function dismissAgendaNotice() {
+    agendaNotices.value = agendaNotices.value.slice(1)
+  }
 
   const draftAgentId = ref('')
   const draftModel = ref('')
@@ -332,7 +342,9 @@ export const useStudioStore = defineStore('studio', () => {
     }
     projected.lastSeq = nextSeq
     projected.workspaces = b.workspaces || []
-    projected.threads = b.threads || []
+    projected.agenda = b.agenda || createEmptyState().agenda
+    projected.scheduledThreads = new Set([...(b.scheduledThreads || []), ...(b.threads || []).filter(t => t.scheduledJobId).map(t => t.id)])
+    projected.threads = (b.threads || []).filter(t => !t.scheduledJobId)
     projected.artifacts = (b.artifacts || []).map((a) => markRaw(a))
     projected.anchors = b.anchors || []
     projected.scratches = b.scratches || []
@@ -433,8 +445,14 @@ export const useStudioStore = defineStore('studio', () => {
         if (result === 'applied') thMod.onThreadEvent(ev)
         if (result === 'gap') {
           void triggerResync()
-        } else if (result === 'applied' && ev.kind === 'schedule.updated') {
-          scheduleRevision.value++
+        } else if (result === 'applied' && ev.kind === 'agenda.run.finished') {
+          const run = ev.payload.run
+          if (run?.changed && run.status === 'succeeded') {
+            queueAgendaNotice({ itemId: run.itemId, runId: run.id, title: run.summary || run.name })
+          }
+        } else if (result === 'applied' && ev.kind === 'turn.permission.requested' && ev.threadId && projected.scheduledThreads.has(ev.threadId)) {
+          const run = Object.values(projected.agenda.runs).flat().find(entry => entry.threadId === ev.threadId && entry.status === 'running')
+          if (run) queueAgendaNotice({ itemId: run.itemId, runId: run.id, approval: true, title: run.name })
         } else if (result === 'applied' && ev.threadId && (ev.kind === 'turn.completed' || ev.kind === 'turn.interrupted')) {
           const th = thMod.threadById.value.get(ev.threadId)
           lastTurnCompleted.value = {
@@ -565,7 +583,7 @@ export const useStudioStore = defineStore('studio', () => {
     agents.value = []
     kernelInfo.value = {}
     lastTurnCompleted.value = null
-    scheduleRevision.value = 0
+    agendaNotices.value = []
     lastStablePulse = null
     wsMod.resetWorkspaces()
     thMod.resetThreads()
@@ -632,7 +650,8 @@ export const useStudioStore = defineStore('studio', () => {
     selectedModel,
     activeThreadPulse,
     lastTurnCompleted,
-    scheduleRevision,
+    agendaNotice,
+    dismissAgendaNotice,
     probingAgent,
     wsConnected,
     kernelInfo,

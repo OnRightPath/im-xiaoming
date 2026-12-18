@@ -3,8 +3,9 @@ import { t } from '@/i18n'
 import type { ThreadView } from '@/kernel/types'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { AtSign, Bookmark, ChevronDown } from 'lucide-vue-next'
+import { AtSign, Bookmark, Brain, ChevronDown } from 'lucide-vue-next'
 import { useStudioStore } from '@/stores/studio'
+import { useStageStore } from '@/stores/stageStore'
 import { useScratchStore } from '@/stores/scratchStore'
 import AgentIcon from '@/components/AgentIcon.vue'
 
@@ -12,6 +13,7 @@ const props = defineProps<{ thread?: ThreadView | null; drawerOpen?: boolean }>(
 const emit = defineEmits<{ open: []; draft: []; mention: [id: string] }>()
 const studio = useStudioStore()
 const scratch = useScratchStore()
+const stage = useStageStore()
 const membersOpen = ref(false)
 const trigger = ref<HTMLButtonElement>()
 const box = ref<HTMLElement>()
@@ -78,6 +80,11 @@ watch(() => props.thread?.id, close)
 </script>
 <template>
   <div class="compact-tools">
+    <button v-if="thread && thread.kind !== 'group'" type="button" class="quiet-trigger"
+      :aria-label="t('学习练习')" :title="t('学习练习')"
+      @click="close(); stage.practiceSeed = {workspaceId: thread.workspaceId, threadId: thread.id}">
+      <Brain :size="15" />
+    </button>
     <button
       v-if="thread?.kind === 'group'"
       ref="trigger"
@@ -91,13 +98,13 @@ watch(() => props.thread?.id, close)
     </button>
     <button
       type="button"
+      v-if="stage.activeSpoke !== 'scratch'"
       class="pick-idea quiet-trigger"
       :aria-expanded="drawerOpen"
-      :title="t('草稿')"
-      :aria-label="t('草稿')"
+      :title="t('插入随记')" :aria-label="t('插入随记')"
       @click="close(); emit('draft')"
     >
-      <Bookmark :size="14" /><span>{{ t('草稿') }}</span>
+      <Bookmark :size="14" /><span>{{ t('随记') }}</span>
       <span v-if="scratch.openCount" class="small-count">{{ scratch.openCount }}</span>
     </button>
   </div>

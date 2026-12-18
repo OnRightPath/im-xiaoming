@@ -9,6 +9,7 @@ import { useThreadScroll } from '@/utils/useThreadScroll'
 import EventTurn from './EventTurn.vue'
 import ComposerBar from './ComposerBar.vue'
 import ThreadScrollControls from './ThreadScrollControls.vue'
+import ThreadGuide from './ThreadGuide.vue'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
 const EMPTY_ASK_TOOL_IDS = new Set<string>()
@@ -117,6 +118,7 @@ const {
   hasUnreadBelow,
   scrollIntent,
   scrollToTop,
+  scrollToTurn,
   scrollToBottom,
   setControlHovered,
 } = useThreadScroll({
@@ -125,6 +127,14 @@ const {
   threadId: computed(() => studio.activeThreadId),
   turns: computed(() => studio.activeTurns),
   isRunning: computed(() => Boolean(studio.activeThread?.running)),
+})
+
+const runningPlan = computed(() => {
+  const turns = studio.activeTurns
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index]
+    if (turn.status === 'streaming' && turn.role === 'assistant' && turn.plan?.length) return turn
+  }
 })
 
 function runStarter(s: (typeof starters.value)[number]) {
@@ -177,6 +187,7 @@ async function loadEarlier() {
     <div
       ref="scrollEl"
       class="timeline-scroll"
+      :class="{ 'with-plan': runningPlan }"
       @keydown="runLocalShortcut($event, 'dialogue')"
     >
       <div ref="contentEl" class="timeline-inner">
@@ -257,6 +268,19 @@ async function loadEarlier() {
         </div>
       </div>
     </div>
+
+    <ThreadGuide
+      :key="studio.activeThreadId"
+      :plan-turn="runningPlan"
+      :turns="studio.activeTurns"
+      :viewport="scrollEl"
+      :browsing="canScroll && (!!scrollIntent || !atBottom)"
+      :preview="!!scrollIntent"
+      :earlier="studio.hasEarlierTurns"
+      :loading="studio.loadingEarlierTurns"
+      @jump="scrollToTurn"
+      @earlier="loadEarlier"
+    />
 
     <ThreadScrollControls
       :can-scroll="canScroll"
@@ -344,6 +368,10 @@ async function loadEarlier() {
     #000 calc(var(--field-edge) - 14px),
     transparent calc(var(--field-edge) + 6px)
   );
+}
+.timeline-scroll.with-plan {
+  --header-edge: calc(var(--topbar-height) + var(--safe-top) + 44px);
+  padding-top: calc(var(--header-edge) + 14px);
 }
 .timeline-inner {
   width: 100%;

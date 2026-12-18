@@ -44,7 +44,7 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote && !existingThreadId) return
     const wsId = activeWorkspace.value?.id || 'ws-default'
-    const agentId = activeThread.value?.agentId || agents.value[0]?.id || ''
+    const agentId = activeThread.value?.agentId || ''
     const ag = agents.value.find((a) => a.id === agentId)
     const agPref = agentId ? getAgentPref(agentId) : {}
     const urlParams = new URLSearchParams({ view: 'whiteboard' })

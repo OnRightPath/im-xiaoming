@@ -35,12 +35,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="panel" class="draft-preview" :aria-label="t('最近草稿')">
+  <section ref="panel" class="draft-preview" :aria-label="t('最近随记')">
     <header @touchstart.passive="startY = $event.touches[0].clientY"
       @touchend.passive="($event.changedTouches[0].clientY - startY > 48) && emit('close')">
-      <strong>{{ t('最近草稿') }}</strong>
+      <strong>{{ t('最近随记') }}</strong>
       <button type="button" class="all-drafts" @click="stage.openScratch(ui.isMobile); emit('close')">
-        {{ t('全部草稿') }}<ArrowRight :size="14" />
+        {{ t('全部随记') }}<ArrowRight :size="14" />
       </button>
       <button type="button" :aria-label="t('关闭')" @click="emit('close')"><X :size="16" /></button>
     </header>
@@ -61,7 +61,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </template>
-      <p v-if="!scratch.openCount">{{ t('还没有草稿') }}</p>
+      <p v-if="!scratch.openCount">{{ t('还没有随记') }}</p>
     </div>
   </section>
 </template>

@@ -166,7 +166,7 @@ func (t *acpTerm) kill() {
 }
 
 func (c *connClient) CreateTerminal(_ context.Context, req sdk.CreateTerminalRequest) (sdk.CreateTerminalResponse, error) {
-	if c.agent.IsIsolated() {
+	if !c.hostToolsEnabled() {
 		return sdk.CreateTerminalResponse{}, errors.New("host terminal disabled")
 	}
 	c.termMu.Lock()

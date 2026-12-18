@@ -22,7 +22,7 @@ type titleMockTransport struct{}
 
 func (t *titleMockTransport) RunTurn(_ context.Context, req actor.RunRequest) (*actor.RunResult, error) {
 	if req.OnEvent != nil {
-		if req.Profile == actor.ProfileReview && strings.Contains(req.Prompt, "chat session title generator") {
+		if req.Profile == actor.ProfileTitle && strings.Contains(req.Prompt, "chat session title generator") {
 			req.OnEvent(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": "「修复登录超时问题」\n"}})
 		} else {
 			req.OnEvent(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": "已定位超时原因并修复。"}})

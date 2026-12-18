@@ -50,6 +50,24 @@ func TestIsolatedBackgroundTurnRequiresProjectGrant(t *testing.T) {
 	}
 }
 
+func TestGuestProbeNeedsNoCredentials(test *testing.T) {
+	adapter := NewAdapter(policy.NewGate(nil), nil)
+	profiles, err := isolated.Load("../../../deploy/isolated/kvm/profiles.json")
+	require.NoError(test, err)
+	adapter.profiles = profiles
+	agent := &store.AgentRecord{ID: "isolated-claude-kvm", Backend: "isolated", Command: "isolated:isolated-claude-kvm", Enabled: true, AdminOnly: true}
+	admin := &tenant.Context{UserID: 1, Role: tenant.RoleAdmin}
+	plan, err := adapter.prepareIsolation(test.Context(), admin, agent, true)
+	require.NoError(test, err)
+	require.Empty(test, plan.secret)
+	require.Empty(test, plan.profile.Credential)
+	require.Empty(test, plan.profile.SOCKS)
+	require.Empty(test, plan.profile.Hosts)
+	require.NotNil(test, plan.profile.KVM)
+	_, err = adapter.IsolationTarget(test.Context(), admin, agent)
+	require.ErrorContains(test, err, "隔离凭据服务不可用")
+}
+
 func TestClaudeIsolatedHandshake(t *testing.T) {
 	config := os.Getenv("IM_TEST_ISOLATED")
 	if config == "" {
@@ -124,5 +142,7 @@ func TestIsolationRevisionAndLaunchInvalidation(t *testing.T) {
 	require.NotEqual(t, rev3, rev4)
 	release()
 	require.Empty(t, a.guestRuns)
-	require.Empty(t, a.guestSlots)
+	require.Empty(t, a.guestSlots.waiting)
+	require.Zero(t, a.guestSlots.active)
+	require.Zero(t, a.guestSlots.used)
 }

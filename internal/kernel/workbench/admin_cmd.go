@@ -47,6 +47,10 @@ func (s *Service) adminIsolatedProfileUpdate(tc *tenant.Context, raw json.RawMes
 		return nil, fmt.Errorf("%w: 隔离代理配置不存在", policy.ErrNotFound)
 	}
 	current := profiles[index]
+	p.KVM = current.KVM
+	if current.KVM != nil && (p.SSH != current.SSH || p.Image != current.Image || !slices.Equal(p.Command, current.Command)) {
+		return nil, fmt.Errorf("%w: KVM 启动参数由部署清单管理", policy.ErrInvalidInput)
+	}
 	p.Name = current.Name
 	p.Paused = isolated.PausedOptions{}
 	if p.SSH == "" {

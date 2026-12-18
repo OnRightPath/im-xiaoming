@@ -22,7 +22,7 @@ it('isolates snapshots and ignores late diffs and commits from the previous work
   vi.mocked(apiGet).mockImplementation(async url => {
     if (url.includes('status')) return { status: {} }
     if (url.includes('workspaceId=a')) return new Promise(resolve => { finish = resolve })
-    return { diff: '+right' }
+    return { diff: '+right', version: 'preview-b' }
   })
   const wrapper = mount(DiffSurface)
   await flushPromises()
@@ -42,9 +42,33 @@ it('isolates snapshots and ignores late diffs and commits from the previous work
   await input.trigger('keydown', { key: 'Enter' })
   await input.trigger('keydown', { key: 'Enter' })
   expect(dispatchCommand).toHaveBeenCalledTimes(1)
+  expect(dispatchCommand).toHaveBeenCalledWith('workspace.git.commit', {workspaceId: 'b', message: 'first', version: 'preview-b'})
   await input.setValue('new draft')
   commit({ oid: 'ok' })
   await flushPromises()
   expect((input.element as HTMLInputElement).value).toBe('new draft')
+  wrapper.unmount()
+})
+
+it('requires an explicit file selection for shared snapshots', async () => {
+  vi.clearAllMocks()
+  setActivePinia(createPinia())
+  const studio = useStudioStore()
+  studio.projected.workspaces = [{ id: 'ws', name: 'Workspace', path: '/ws', createdAt: '' }]
+  studio.activeWorkspaceId = 'ws'
+  studio.projected.snapshots = [{ id: 'snap', workspaceId: 'ws', directoryKey: 'key', beforeOid: 'old', afterOid: 'new' } as any]
+  studio.activeSnapshot = studio.projected.snapshots[0]
+  vi.mocked(apiGet).mockResolvedValue({ status: {}, files: ['main', 'notes'] })
+  vi.mocked(dispatchCommand).mockResolvedValue({ ok: true })
+  const wrapper = mount(DiffSurface)
+  await flushPromises()
+  const action = wrapper.get('.snap-banner button')
+  expect(action.attributes('disabled')).toBeDefined()
+  expect(wrapper.findAll('.restore-files input:checked')).toHaveLength(0)
+  await wrapper.get('.restore-files input').setValue(true)
+  await action.trigger('click')
+  expect(dispatchCommand).toHaveBeenCalledWith('workspace.snapshot.restore', {
+    workspaceId: 'ws', snapshotId: 'snap', targetOid: 'old', wholeWorkspace: false, files: ['main'],
+  })
   wrapper.unmount()
 })

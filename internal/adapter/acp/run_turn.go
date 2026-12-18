@@ -12,6 +12,7 @@ import (
 
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/pkg/runner"
 	"im-xiaoming/internal/store"
 )
 
@@ -29,6 +30,9 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 		binding = a.agentAuth.binding(tc, ag)
 	}
 	key := agentMetaKey(tc, ag.ID)
+	if profile, ok := a.isolatedProfile(ag.ID); ok && profile.KVM != nil {
+		cwd = runner.Workdir
+	}
 	dir := sessionCWD(tc, cwd)
 	a.mu.Lock()
 	if a.authChanging[binding] {
@@ -54,6 +58,9 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	}
 	if cacheMatches {
 		return cached.meta, nil
+	}
+	if profile, ok := a.isolatedProfile(ag.ID); ok && profile.KVM != nil {
+		return &actor.AgentMeta{AgentID: ag.ID}, nil
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -140,11 +147,11 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		}
 		switch req.Profile {
 		case actor.ProfileChat:
-			if req.Files == nil {
+			if (req.Files == nil) == (req.Guest == nil) || req.Guest != nil && req.Guest.Check == nil {
 				return nil, tenant.ErrForbidden
 			}
 		case actor.ProfileTitle:
-			if req.Files != nil || req.AutoApprove || req.FreshSessionPrompt != "" {
+			if req.Files != nil || req.Guest != nil || req.AutoApprove || req.FreshSessionPrompt != "" {
 				return nil, tenant.ErrForbidden
 			}
 		default:
@@ -388,8 +395,9 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	if req.ThinkingEffort != "" && finalEffort != "" && finalEffort != req.ThinkingEffort {
 		return nil, fmt.Errorf("acp requested thinking effort %q but session switched to %q", req.ThinkingEffort, finalEffort)
 	}
-	if freshSession && strings.TrimSpace(req.FreshSessionPrompt) != "" {
-		req.Prompt = req.FreshSessionPrompt
+	freshGuide, err := req.SelectSessionPrompt(ctx, freshSession)
+	if err != nil {
+		return nil, fmt.Errorf("prepare session prompt: %w", err)
 	}
 	turn := c.beginTurn(req)
 	defer c.endTurn()
@@ -438,6 +446,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		return nil, fmt.Errorf("acp prompt: %w", err)
 	}
 	result := turn.snapshot()
+	result.FreshSessionGuide = freshGuide
 	c.applyPromptUsageForTurn(turn, result, resp.Usage)
 	result.ACPSessionID = acpSID
 	result.StopReason = stopReason
@@ -446,7 +455,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if req.Profile == actor.ProfileChat && stopReason == "end_turn" {
+		if req.Profile == actor.ProfileChat && stopReason == "end_turn" && (req.Guest == nil || req.Guest.Launch.Access == runner.Copy) {
 			result.Changes, err = c.guest.Collect()
 			if err != nil {
 				return nil, err
@@ -468,6 +477,13 @@ func (c *connClient) applyPromptUsageForTurn(turn *turnTrack, result *actor.RunR
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	if c.turn != turn {
+		return
+	}
+	if provider := LookupProvider(turn.req.Agent); provider != nil && provider.ID == "codex" {
+		result.InputTokens = totals.InputTokens
+		result.OutputTokens = totals.OutputTokens
+		result.CachedReadTokens = totals.CachedReadTokens
+		result.TokenUsageReported = true
 		return
 	}
 	if !turn.tokenBaseMissing && totals.InputTokens >= turn.tokenBaseInput && totals.OutputTokens >= turn.tokenBaseOutput {

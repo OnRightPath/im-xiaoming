@@ -15,6 +15,7 @@ import (
 	"im-xiaoming/internal/adapter/pricing"
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/privacy"
@@ -84,6 +85,8 @@ type Service struct {
 	sandbox         *sandbox.Engine
 	scheduler       *scheduler.Service
 
+	practice        practiceCache
+	practiceClock   func() time.Time
 	autoArchiveDays atomic.Int32
 	archiveMu       sync.Mutex
 	archiveInterval time.Duration
@@ -168,6 +171,24 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	if tc == nil {
 		return nil, tenant.ErrUnauthenticated
 	}
+	if strings.HasPrefix(cmdType, "thread.") && cmdType != "thread.permission.decide" && cmdType != "thread.create" {
+		var target struct {
+			ThreadID  string   `json:"threadId"`
+			ThreadIDs []string `json:"threadIds"`
+		}
+		if err := json.Unmarshal(raw, &target); err != nil {
+			return nil, policy.ErrInvalidInput
+		}
+		state, err := s.proj.StateFor(tc.UserID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range append(target.ThreadIDs, target.ThreadID) {
+			if thread, ok := state.GetThread(strings.TrimSpace(id)); ok && thread.ScheduledJobID != "" {
+				return nil, policy.ErrNotFound
+			}
+		}
+	}
 	switch cmdType {
 	case "workspace.patch":
 		return s.reviewPatch(ctx, tc, raw)
@@ -203,7 +224,7 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		if req.Token != "" {
 			op = "restore"
 		}
-		_, err = s.journal.Append(tc, journal.EventWorkspaceFileMutated, req.WorkspaceID, "", "", tc.Username, map[string]string{"op": op, "path": req.Path})
+		_, err = s.journal.Append(tc, journal.EventWorkspaceFileMutated, req.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: op, Path: req.Path})
 		return map[string]any{"token": token, "journalFailed": err != nil}, nil
 	case "workspace.file.delete":
 		return s.fileDelete(tc, raw)
@@ -222,10 +243,37 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.threadCreate(tc, raw)
 	case "thread.update":
 		return s.threadUpdate(tc, raw)
+	case "thread.directory.confirm":
+		var req struct{ ThreadID, AccessID, ItemID, Content string }
+		if err := decodePayload(raw, &req); err != nil {
+			return nil, err
+		}
+		seq, err := s.actor.ConfirmQueuedDirectory(tc, req.ThreadID, req.AccessID, req.ItemID, req.Content)
+		return map[string]any{"seq": seq}, err
+	case "thread.directory.revoke", "thread.directory.preview", "thread.directory.merge":
+		var req struct{ ThreadID, AccessID, Version string }
+		if err := decodePayload(raw, &req); err != nil {
+			return nil, err
+		}
+		if cmdType == "thread.directory.revoke" {
+			seq, err := s.actor.RevokeDirectory(tc, req.ThreadID, req.AccessID)
+			return map[string]any{"seq": seq}, err
+		}
+		if (cmdType == "thread.directory.merge") != (req.Version != "") {
+			return nil, policy.ErrInvalidInput
+		}
+		preview, err := s.actor.MergeDirectory(ctx, tc, req.ThreadID, req.AccessID, req.Version)
+		if err != nil {
+			return nil, err
+		}
+		if req.Version != "" {
+			return map[string]any{"ok": true}, nil
+		}
+		return map[string]any{"preview": preview}, nil
 	case "thread.delete":
 		return s.threadDelete(tc, raw)
 	case "thread.fork":
-		return s.threadFork(tc, raw)
+		return s.threadFork(ctx, tc, raw)
 	case "thread.turn.delete_last":
 		return s.threadTurnDeleteLast(tc, raw)
 	case "thread.title.generate":
@@ -273,6 +321,10 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.scratchUpdate(tc, raw)
 	case "scratch.delete":
 		return s.scratchDelete(tc, raw)
+	case "learn.graph":
+		return s.graphCommand(tc, raw)
+	case "learn.practice":
+		return s.practiceCommand(tc, raw)
 	case "learn.generate":
 		return s.learnGenerate(ctx, tc, raw)
 	case "learn.retell":
@@ -286,6 +338,22 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	case "user.agent_defaults.set":
 		return s.userAgentDefaultsSet(tc, raw)
 
+	case "agenda.save", "agenda.occurrence", "agenda.complete", "agenda.reopen", "agenda.delete", "agenda.run", "agenda.retry", "agenda.verify":
+		if s.scheduler == nil {
+			return nil, fmt.Errorf("scheduler unavailable")
+		}
+		var cmd agenda.Command
+		if err := decodePayload(raw, &cmd); err != nil {
+			return nil, err
+		}
+		if cmdType == "agenda.retry" && cmd.RunID == "" {
+			return nil, policy.ErrInvalidInput
+		}
+		receipt, err := s.scheduler.AgendaCommand(tc, cmdType, cmd)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "receipt": receipt}, nil
 	case "schedule.upsert":
 		return s.scheduleUpsert(tc, raw)
 	case "schedule.toggle":

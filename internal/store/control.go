@@ -159,6 +159,25 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
 	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS agenda_ownership (
+ job_id TEXT PRIMARY KEY REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+ phase TEXT NOT NULL CHECK (phase IN ('frozen','agenda','returning','legacy'))
+);
+CREATE TABLE IF NOT EXISTS agenda_cursor (
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agenda_due (
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ item_id TEXT NOT NULL,
+ action_id TEXT NOT NULL,
+ revision INTEGER NOT NULL,
+ trigger_key TEXT NOT NULL,
+ due_ms INTEGER NOT NULL,
+ legacy_id TEXT NOT NULL,
+ PRIMARY KEY(user_id,item_id,action_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agenda_due ON agenda_due(due_ms);
 CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_user ON scheduled_jobs(user_id);
 CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_due ON scheduled_jobs(enabled, next_run_at);
 

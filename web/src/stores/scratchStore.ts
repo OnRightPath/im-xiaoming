@@ -85,7 +85,7 @@ export const useScratchStore = defineStore('scratch', () => {
       tags: input.tags || [],
     })
     if (epoch !== studio.sessionEpoch) return null
-    flash(t('已存入草稿区'))
+    flash(t('已存入随记'))
     return res.scratch
   }
 
@@ -116,7 +116,7 @@ export const useScratchStore = defineStore('scratch', () => {
     try {
       await dispatchCommand('scratch.delete', { id: sc.id })
       if (epoch !== studio.sessionEpoch) return
-      flash(t('已删除草稿'), async () => {
+      flash(t('已删除随记'), async () => {
         await dispatchCommand('scratch.create', copy)
       })
     } catch {
@@ -132,7 +132,7 @@ export const useScratchStore = defineStore('scratch', () => {
         current.id === sc.id && scratchText(current) === scratchText(sc)
       )).map(sc => updateScratch(sc.id, { status: 'promoted' })))
     } catch {
-      if (epoch === studio.sessionEpoch) studio.setError(t('消息已发送，草稿状态更新失败'))
+      if (epoch === studio.sessionEpoch) studio.setError(t('消息已发送，随记状态更新失败'))
     }
   }
 

@@ -3,6 +3,7 @@ package tenant
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 )
 
 var (
+	ErrFileChanged    = errors.New("file changed since it was opened")
 	ErrNotRegularFile = errors.New("target is not a regular file")
 	ErrFileTooLarge   = errors.New("file exceeds size limit")
 )
@@ -89,6 +91,47 @@ func AtomicWriteFileInRoot(rootDir, relPath string, data []byte, perm os.FileMod
 // AtomicWriteReaderInRoot streams up to maxBytes from r into a temporary sibling file inside
 // rootDir and atomically renames it onto relPath, preserving kernel-level root containment.
 func AtomicWriteReaderInRoot(rootDir, relPath string, r io.Reader, maxBytes int64, perm os.FileMode) (int64, error) {
+	return atomicWrite(rootDir, relPath, r, maxBytes, perm, nil)
+}
+
+func FileVersion(data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func SaveVersionInRoot(rootDir, relPath string, data []byte, version string) error {
+	perm := os.FileMode(0o600)
+	if version == "" {
+		perm = 0o644
+	}
+	_, err := atomicWrite(rootDir, relPath, bytes.NewReader(data), 0, perm, &version)
+	return err
+}
+
+func checkVersion(root *os.Root, rel, version string) (os.FileMode, error) {
+	info, err := root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, ErrFileChanged
+	}
+	current, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer current.Close()
+	actual, err := current.Stat()
+	if err != nil || !os.SameFile(info, actual) {
+		return 0, ErrFileChanged
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, current); err != nil {
+		return 0, err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != version {
+		return 0, ErrFileChanged
+	}
+	return actual.Mode().Perm(), nil
+}
+
+func atomicWrite(rootDir, relPath string, r io.Reader, maxBytes int64, perm os.FileMode, version *string) (int64, error) {
 	rel, err := sanitizeRelPath(relPath)
 	if err != nil || rel == "." {
 		return 0, ErrPathEscape
@@ -136,6 +179,17 @@ func AtomicWriteReaderInRoot(rootDir, relPath string, r io.Reader, maxBytes int6
 		_ = root.Remove(tmpRel)
 		return written, fmt.Errorf("%w (> %d bytes)", ErrFileTooLarge, maxBytes)
 	}
+	if version != nil && *version != "" {
+		mode, err := checkVersion(root, rel, *version)
+		if err == nil {
+			err = f.Chmod(mode)
+		}
+		if err != nil {
+			_ = f.Close()
+			_ = root.Remove(tmpRel)
+			return 0, err
+		}
+	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = root.Remove(tmpRel)
@@ -144,6 +198,16 @@ func AtomicWriteReaderInRoot(rootDir, relPath string, r io.Reader, maxBytes int6
 	if err := f.Close(); err != nil {
 		_ = root.Remove(tmpRel)
 		return 0, err
+	}
+	if version != nil && *version == "" {
+		defer root.Remove(tmpRel)
+		if err := root.Link(tmpRel, rel); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return 0, ErrFileChanged
+			}
+			return 0, err
+		}
+		return written, nil
 	}
 	if err := root.Rename(tmpRel, rel); err != nil {
 		_ = root.Remove(tmpRel)

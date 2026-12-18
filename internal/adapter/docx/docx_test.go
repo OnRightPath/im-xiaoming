@@ -178,7 +178,7 @@ func TestDocx_NestedTextboxMediaRunPreservedAndValidated(t *testing.T) {
 	require.Equal(t, "原图注说明", parsed.Blocks[0].Text)
 
 	// Edit caption via both redline and direct edit.
-	updated, err := ApplyEditsRoot(dir, "textbox.docx", []BlockEdit{
+	updated, err := ApplyEditsRoot(dir, "textbox.docx", parsed.Version, []BlockEdit{
 		{BlockID: "p-0", NewText: "新图注说明"},
 	}, true, "Tester")
 	require.NoError(t, err)
@@ -233,7 +233,7 @@ func TestDocx_EnforcesOutputEntryAndArchiveLimits(t *testing.T) {
 	require.Len(t, origModel.Blocks, 2)
 
 	// Editing p-1 to add > 2 KiB pushes word/document.xml past 20 MiB -> must be rejected!
-	_, err = ApplyEditsRoot(dir, "near-limit.docx", []BlockEdit{
+	_, err = ApplyEditsRoot(dir, "near-limit.docx", origModel.Version, []BlockEdit{
 		{BlockID: "p-1", NewText: strings.Repeat("b", 4096)},
 	}, false, "Tester")
 	require.Error(t, err)

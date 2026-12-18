@@ -15,6 +15,7 @@ import (
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/pkg/runner"
 )
 
 func (s *Service) defaultAdminProjectRoot(fallback string) string {
@@ -240,6 +241,7 @@ func (s *Service) fileWrite(tc *tenant.Context, raw json.RawMessage) (map[string
 		WorkspaceID string `json:"workspaceId"`
 		Path        string `json:"path"`
 		Content     string `json:"content"`
+		Version     string `json:"version"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.Path) == "" {
 		return nil, fmt.Errorf("%w: path required", policy.ErrInvalidInput)
@@ -248,18 +250,15 @@ func (s *Service) fileWrite(tc *tenant.Context, raw json.RawMessage) (map[string
 	if err != nil {
 		return nil, err
 	}
-	if err := s.workspace.WriteFile(tc, dir, p.Path, p.Content); err != nil {
+	if err := s.workspace.WriteFile(tc, dir, p.Path, p.Content, p.Version); err != nil {
 		return nil, err
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, map[string]any{
-		"op":   "write",
-		"path": p.Path,
-		"size": len(p.Content),
-	})
+	size := int64(len(p.Content))
+	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "write", Path: p.Path, Size: &size})
 	if err != nil {
 		return nil, fmt.Errorf("file written to workspace but journal persistence failed: %w", err)
 	}
-	return map[string]any{"ok": true, "path": p.Path, "seq": ev.Seq}, nil
+	return map[string]any{"ok": true, "path": p.Path, "seq": ev.Seq, "version": tenant.FileVersion([]byte(p.Content))}, nil
 }
 
 func (s *Service) dirCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
@@ -278,10 +277,7 @@ func (s *Service) dirCreate(tc *tenant.Context, raw json.RawMessage) (map[string
 	if err := s.workspace.MakeDir(tc, dir, cleanPath); err != nil {
 		return nil, err
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, map[string]any{
-		"op":   "mkdir",
-		"path": cleanPath,
-	})
+	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "mkdir", Path: cleanPath})
 	if err != nil {
 		return nil, fmt.Errorf("directory created in workspace but journal persistence failed: %w", err)
 	}
@@ -303,10 +299,7 @@ func (s *Service) fileDelete(tc *tenant.Context, raw json.RawMessage) (map[strin
 	if err := s.workspace.DeletePath(tc, dir, p.Path); err != nil {
 		return nil, err
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, map[string]any{
-		"op":   "delete",
-		"path": p.Path,
-	})
+	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "delete", Path: p.Path})
 	if err != nil {
 		return nil, fmt.Errorf("path deleted from workspace but journal persistence failed: %w", err)
 	}
@@ -318,6 +311,7 @@ func (s *Service) gitCommit(ctx context.Context, tc *tenant.Context, raw json.Ra
 		WorkspaceID string   `json:"workspaceId"`
 		Message     string   `json:"message"`
 		Files       []string `json:"files"`
+		Version     string   `json:"version"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
@@ -326,9 +320,9 @@ func (s *Service) gitCommit(ctx context.Context, tc *tenant.Context, raw json.Ra
 	if err != nil {
 		return nil, err
 	}
-	oid, err := s.workspace.GitCommit(ctx, tc, dir, p.Message, p.Files)
+	oid, err := s.workspace.GitCommit(ctx, tc, dir, p.Message, p.Version, p.Files...)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
 	return map[string]any{"ok": true, "oid": oid}, nil
 }
@@ -348,33 +342,44 @@ func (s *Service) snapshotCapture(ctx context.Context, tc *tenant.Context, raw j
 	if strings.TrimSpace(p.Label) == "" {
 		p.Label = "手动快照"
 	}
-	snap, err := s.workspace.CaptureSnapshot(ctx, tc, dir, p.Label)
+	view, seq, err := s.checkpoint(ctx, tc, dir, p.WorkspaceID, p.Label)
 	if err != nil {
 		return nil, err
+	}
+	return map[string]any{"snapshot": view, "seq": seq}, nil
+}
+
+func (s *Service) checkpoint(ctx context.Context, tc *tenant.Context, dir, workspaceID, label string) (*projection.SnapshotView, uint64, error) {
+	snap, err := s.workspace.CaptureSnapshot(ctx, tc, dir, label)
+	if err != nil {
+		return nil, 0, err
 	}
 	if snap == nil || strings.TrimSpace(snap.OID) == "" {
 		reason := "snapshot unavailable for this workspace"
 		if snap != nil && strings.TrimSpace(snap.SkipReason) != "" {
 			reason = snap.SkipReason
 		}
-		return nil, fmt.Errorf("%w: %s", policy.ErrInvalidInput, reason)
+		return nil, 0, fmt.Errorf("%w: %s", policy.ErrInvalidInput, reason)
 	}
 	view := projection.SnapshotView{
-		ID: uuid.NewString(), WorkspaceID: p.WorkspaceID,
+		ID: uuid.NewString(), WorkspaceID: workspaceID,
 		BeforeOID: snap.OID, AfterOID: snap.OID, Branch: snap.Branch,
-		ChangedFiles: []string{}, Label: p.Label,
+		ChangedFiles: []string{}, Label: label,
 	}
-	ev, err := s.journal.Append(tc, journal.EventSnapshotCreated, p.WorkspaceID, "", "", tc.Username, view)
+	ev, err := s.journal.Append(tc, journal.EventSnapshotCreated, workspaceID, "", "", tc.Username, view)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return map[string]any{"snapshot": view, "seq": ev.Seq}, nil
+	return &view, ev.Seq, nil
 }
 
 func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		WorkspaceID string `json:"workspaceId"`
-		TargetOID   string `json:"targetOid"`
+		WorkspaceID    string   `json:"workspaceId"`
+		SnapshotID     string   `json:"snapshotId,omitempty"`
+		TargetOID      string   `json:"targetOid"`
+		WholeWorkspace bool     `json:"wholeWorkspace,omitempty"`
+		Files          []string `json:"files,omitempty"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.TargetOID) == "" {
 		return nil, fmt.Errorf("%w: targetOid required", policy.ErrInvalidInput)
@@ -383,8 +388,44 @@ func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw j
 	if err != nil {
 		return nil, err
 	}
-	if err := s.workspace.RestoreSnapshot(ctx, tc, dir, p.TargetOID); err != nil {
-		return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
+	state, err := s.proj.StateFor(tc.UserID)
+	if err != nil {
+		return nil, err
+	}
+	snap := state.FindSnapshot(p.WorkspaceID, p.SnapshotID, p.TargetOID)
+	if snap == nil || p.WholeWorkspace != (snap.BeforeOID == snap.AfterOID) {
+		return nil, fmt.Errorf("%w: 请重新选择快照并确认恢复范围", policy.ErrInvalidInput)
+	}
+	after := snap.AfterOID
+	if snap.TreeID != "" {
+		if !tc.IsAdmin() || s.isolatedRuntime == nil || !runner.ValidID(snap.TreeID) || snap.DirectoryKey == "" {
+			return nil, tenant.ErrForbidden
+		}
+		var linked string
+		for _, profile := range s.isolatedRuntime.IsolatedProfiles() {
+			if profile.ID != snap.Agent || profile.KVM == nil {
+				continue
+			}
+			for _, project := range profile.KVM.Projects {
+				if project.ID == snap.Share && project.Root == dir && project.Trees != "" {
+					linked = filepath.Join(project.Trees, snap.TreeID)
+				}
+			}
+		}
+		if linked == "" {
+			return nil, tenant.ErrForbidden
+		}
+		dir = linked
+	}
+	if p.WholeWorkspace {
+		backup, _, err := s.checkpoint(ctx, tc, dir, p.WorkspaceID, "恢复前自动备份")
+		if err != nil {
+			return nil, err
+		}
+		after = backup.AfterOID
+	}
+	if err := s.workspace.UndoDirectoryChanges(ctx, tc, dir, snap.BeforeOID, after, snap.DirectoryKey, snap.TreeID != "", p.Files...); err != nil {
+		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
 	ev, err := s.journal.Append(tc, journal.EventSnapshotRestored, p.WorkspaceID, "", "", tc.Username, p)
 	if err != nil {
@@ -397,6 +438,7 @@ func (s *Service) docxApplyEdits(tc *tenant.Context, raw json.RawMessage) (map[s
 	var p struct {
 		WorkspaceID string           `json:"workspaceId"`
 		Path        string           `json:"path"`
+		Version     string           `json:"version"`
 		Redline     bool             `json:"redline"`
 		Edits       []docx.BlockEdit `json:"edits"`
 	}
@@ -415,16 +457,13 @@ func (s *Service) docxApplyEdits(tc *tenant.Context, raw json.RawMessage) (map[s
 	if err != nil {
 		return nil, tenant.ErrPathEscape
 	}
-	doc, err := docx.ApplyEditsRoot(safeRoot, relInside, p.Edits, p.Redline, tc.DisplayName)
+	defer s.workspace.LockWrites(safeRoot)()
+	doc, err := docx.ApplyEditsRoot(safeRoot, relInside, p.Version, p.Edits, p.Redline, tc.DisplayName)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, map[string]any{
-		"op":      "docx.apply_edits",
-		"path":    p.Path,
-		"redline": p.Redline,
-		"edits":   len(p.Edits),
-	})
+	count := len(p.Edits)
+	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "docx.apply_edits", Path: p.Path, Redline: &p.Redline, Edits: &count})
 	if err != nil {
 		return nil, fmt.Errorf("docx edits applied to workspace but journal persistence failed: %w", err)
 	}
@@ -436,6 +475,7 @@ func (s *Service) docxResolveRevisions(tc *tenant.Context, raw json.RawMessage) 
 		WorkspaceID string   `json:"workspaceId"`
 		Path        string   `json:"path"`
 		Action      string   `json:"action"`
+		Version     string   `json:"version"`
 		RevIDs      []string `json:"revIds"`
 		All         bool     `json:"all"`
 	}
@@ -454,15 +494,12 @@ func (s *Service) docxResolveRevisions(tc *tenant.Context, raw json.RawMessage) 
 	if err != nil {
 		return nil, tenant.ErrPathEscape
 	}
-	doc, err := docx.ResolveRevisionsRoot(safeRoot, relInside, p.Action, p.RevIDs, p.All)
+	defer s.workspace.LockWrites(safeRoot)()
+	doc, err := docx.ResolveRevisionsRoot(safeRoot, relInside, p.Version, p.Action, p.RevIDs, p.All)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
+		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, map[string]any{
-		"op":     "docx.resolve_revisions",
-		"path":   p.Path,
-		"action": p.Action,
-	})
+	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "docx.resolve_revisions", Path: p.Path, Action: p.Action})
 	if err != nil {
 		return nil, fmt.Errorf("docx revisions resolved in workspace but journal persistence failed: %w", err)
 	}

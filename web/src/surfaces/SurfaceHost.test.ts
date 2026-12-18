@@ -39,7 +39,7 @@ const DocStub = defineComponent({
     filePath: String,
     content: String,
   },
-  emits: ['pick', 'directEdit', 'focusAnchor', 'openFileRef', 'toggleDiff'],
+  emits: ['pick', 'directEdit', 'dirty', 'focusAnchor', 'openFileRef', 'toggleDiff'],
   template: '<div class="doc-stub" :data-content="content" />',
 })
 
@@ -242,7 +242,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     await nextTick()
     await wrapper.get('.anchor-verify-card .btn-outline').trigger('click')
     await flushPromises()
-    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', targetOid: 'right' })
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', snapshotId: 'snap', targetOid: 'right' })
     expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.update', { id: 'edit', status: 'open' })
     wrapper.unmount()
   })
@@ -418,6 +418,42 @@ describe('SurfaceHost safety & concurrency guards', () => {
     wrapper.unmount()
   })
 
+  it('refreshes the active workspace after a burst and keeps the draft version on conflict', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    let version = 'first'
+    apiGetMock.mockImplementation(async (path: string) => path.startsWith('/api/query/files')
+      ? { entries: [{ name: 'demo.ts', path: 'demo.ts', isDir: false, size: 10, modified: 0 }] }
+      : { path: 'demo.ts', kind: 'text', version, content: version })
+    const { wrapper, studio } = mountHost()
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    await wrapper.get('.entry-row').trigger('click')
+    await flushPromises()
+    const doc = wrapper.findComponent(DocStub)
+    expect(doc.props('content')).toBe('first')
+    const event = { id: 'one', seq: 1, ts: '', workspaceId: 'ws-1', kind: 'workspace.file.mutated', payload: { path: 'demo.ts', op: 'write' } } as const
+    version = 'second'
+    studio.projected.recentEvents.unshift({ ...event, id: 'two', seq: 2, workspaceId: 'ws-2' }, event)
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(doc.props('content')).toBe('second')
+    doc.vm.$emit('dirty', true)
+    version = 'third'
+    studio.projected.recentEvents.unshift({ ...event, id: 'three', seq: 3 })
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(doc.props('content')).toBe('second')
+    dispatchCommandMock.mockRejectedValueOnce(new Error('HTTP 409'))
+    doc.vm.$emit('directEdit', 'draft')
+    await flushPromises()
+    expect(studio.lastError).toContain('409')
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
+      workspaceId: 'ws-1', path: 'demo.ts', version: 'second', content: 'draft',
+    })
+    expect(doc.props('content')).toBe('second')
+  })
+
   it('uses pick.target.line in handleDirectDelete so earlier matching lines are preserved', async () => {
     apiGetMock.mockImplementation((path: string) => {
       if (path.startsWith('/api/query/files')) {
@@ -428,6 +464,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
       return Promise.resolve({
         path: 'demo.ts',
         kind: 'text',
+        version: 'original',
         content: 'const a = 1 // return\nfunction run() {\n  return\n}\n',
       })
     })
@@ -449,6 +486,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
       workspaceId: 'ws-1',
       path: 'demo.ts',
+      version: 'original',
       content: 'const a = 1 // return\nfunction run() {\n}\n',
     })
     wrapper.unmount()

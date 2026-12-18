@@ -562,6 +562,19 @@ export function useThreadScroll(options: UseThreadScrollOptions) {
     jumpRafId = requestAnimationFrame(step)
   }
 
+  function scrollToTurn(id: string) {
+    const viewport = scrollEl.value
+    const row = Array.from(contentEl.value?.querySelectorAll<HTMLElement>('[data-turn-id]') ?? [])
+      .find(element => element.dataset.turnId === id)
+    if (!viewport || !row) return
+    onUserUpwardIntent()
+    clearScrollIntent()
+    viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+      - parseFloat(getComputedStyle(viewport).paddingTop || '0')
+    updateMetrics()
+    autoFollow.value = atBottom.value
+  }
+
   function scrollToTop() {
     controlHovered = false
     clearScrollIntent()
@@ -1067,6 +1080,7 @@ export function useThreadScroll(options: UseThreadScrollOptions) {
     scrollIntent,
     jumpingDirection,
     scrollToTop,
+    scrollToTurn,
     scrollToBottom,
     setControlHovered,
     updateMetrics,

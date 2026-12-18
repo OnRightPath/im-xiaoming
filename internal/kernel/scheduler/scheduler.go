@@ -53,6 +53,7 @@ type JobUpsertInput struct {
 
 // ActiveRunInfo tracks an in-flight scheduled job execution for cancellation and concurrency control.
 type activeJobRun struct {
+	agenda bool
 	runID  string
 	jobID  string
 	userID int64
@@ -71,18 +72,20 @@ type Service struct {
 	policy    *policy.Gate
 	sandbox   *sandbox.Engine
 
-	mu           sync.Mutex
-	started      bool
-	closed       bool
-	stopCh       chan struct{}
-	doneCh       chan struct{}
-	wakeCh       chan struct{}
-	baseCtx      context.Context
-	baseCancel   context.CancelFunc
-	wg           sync.WaitGroup
-	activeByRun  map[string]*activeJobRun
-	activeByJob  map[string]map[string]*activeJobRun
-	activeByUser map[int64]int
+	agendaMu        sync.Mutex
+	lastAgendaCheck time.Time
+	mu              sync.Mutex
+	started         bool
+	closed          bool
+	stopCh          chan struct{}
+	doneCh          chan struct{}
+	wakeCh          chan struct{}
+	baseCtx         context.Context
+	baseCancel      context.CancelFunc
+	wg              sync.WaitGroup
+	activeByRun     map[string]*activeJobRun
+	activeByJob     map[string]map[string]*activeJobRun
+	activeByUser    map[int64]int
 }
 
 func NewService(
@@ -135,6 +138,7 @@ func (s *Service) Start(interval time.Duration) {
 	if n, err := s.control.MarkStaleRunningRunsFailed(now); err == nil && n > 0 {
 		slog.Info("scheduler reconciled interrupted runs on boot", "count", n)
 	}
+	s.tickAgenda(now, true)
 	s.reconcileMisfiresOnBoot(now)
 
 	go func() {
@@ -209,22 +213,18 @@ func (s *Service) Tick(now time.Time) int {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	dispatched := s.tickAgenda(now, false)
 	due, err := s.control.ListDueScheduledJobs(now, 64)
 	if err != nil {
 		slog.Warn("scheduler failed to query due jobs", "err", err)
-		return 0
+		return dispatched
 	}
-	dispatched := 0
 	for _, job := range due {
 		if job == nil || job.NextRunAt == nil {
 			continue
 		}
-		expected := *job.NextRunAt
 		var next *time.Time
-		disable := false
-		if job.ScheduleKind == store.ScheduleKindOnce {
-			disable = true
-		} else {
+		if job.ScheduleKind != store.ScheduleKindOnce {
 			computed, err := ComputeNextRun(job.ScheduleKind, job.CronExpr, job.IntervalSec, job.RunAt, job.Timezone, now)
 			if err != nil {
 				slog.Warn("scheduler failed to compute next run", "jobId", job.ID, "err", err)
@@ -233,15 +233,14 @@ func (s *Service) Tick(now time.Time) int {
 			next = computed
 		}
 
-		claimed, err := s.control.ClaimScheduledJob(job.ID, expected, next, disable)
-		if err != nil || !claimed {
-			continue
-		}
-		if _, err := s.dispatchJobRun(job, store.RunTriggerScheduled); err != nil {
+		run, err := s.dispatchJobRun(job, store.RunTriggerScheduled, next)
+		if err != nil {
 			slog.Warn("scheduler skipped/failed dispatch", "jobId", job.ID, "err", err)
 			continue
 		}
-		dispatched++
+		if run != nil {
+			dispatched++
+		}
 	}
 	return dispatched
 }
@@ -269,7 +268,7 @@ func (s *Service) buildTenantContext(userID int64) (*tenant.Context, error) {
 	}, nil
 }
 
-func (s *Service) dispatchJobRun(job *store.ScheduledJobRecord, triggerKind string) (*store.ScheduledRunRecord, error) {
+func (s *Service) dispatchJobRun(job *store.ScheduledJobRecord, triggerKind string, next *time.Time) (*store.ScheduledRunRecord, error) {
 	now := time.Now().UTC()
 	runID := "srun-" + uuid.NewString()[:12]
 
@@ -278,37 +277,32 @@ func (s *Service) dispatchJobRun(job *store.ScheduledJobRecord, triggerKind stri
 		s.mu.Unlock()
 		return nil, errors.New("scheduler closed")
 	}
-	if job.ConcurrencyPolicy != store.ConcurrencyAllow && len(s.activeByJob[job.ID]) > 0 {
-		s.mu.Unlock()
-		skipped := &store.ScheduledRunRecord{
-			ID:            runID,
-			JobID:         job.ID,
-			UserID:        job.UserID,
-			TriggerKind:   triggerKind,
-			Status:        store.RunStatusSkipped,
-			StartedAt:     now,
-			FinishedAt:    &now,
-			OutputSummary: "上一次运行尚未结束，已按防重叠策略跳过",
-		}
-		_ = s.control.CreateScheduledRun(skipped)
-		s.emitScheduleSignal(job.UserID, job.ID, runID, store.RunStatusSkipped)
-		return skipped, nil
+	runRec := &store.ScheduledRunRecord{
+		ID: runID, JobID: job.ID, UserID: job.UserID, TriggerKind: triggerKind,
+		Status: store.RunStatusRunning, StartedAt: now,
 	}
-	if s.activeByUser[job.UserID] >= maxConcurrentRunsPerUser {
+	if job.ConcurrencyPolicy != store.ConcurrencyAllow && len(s.activeByJob[job.ID]) > 0 {
+		runRec.OutputSummary = "上一次运行尚未结束，已按防重叠策略跳过"
+	} else if s.activeByUser[job.UserID] >= maxConcurrentRunsPerUser {
+		runRec.OutputSummary = fmt.Sprintf("同时运行中的定时任务已达上限（%d），本次已跳过", maxConcurrentRunsPerUser)
+	}
+	if runRec.OutputSummary != "" {
+		runRec.Status = store.RunStatusSkipped
+		runRec.FinishedAt = &now
+	}
+	var expected *time.Time
+	if triggerKind == store.RunTriggerScheduled {
+		expected = job.NextRunAt
+	}
+	claimed, err := s.control.BeginScheduledRun(runRec, expected, next)
+	if err != nil || !claimed {
 		s.mu.Unlock()
-		skipped := &store.ScheduledRunRecord{
-			ID:            runID,
-			JobID:         job.ID,
-			UserID:        job.UserID,
-			TriggerKind:   triggerKind,
-			Status:        store.RunStatusSkipped,
-			StartedAt:     now,
-			FinishedAt:    &now,
-			OutputSummary: fmt.Sprintf("同时运行中的定时任务已达上限（%d），本次已跳过", maxConcurrentRunsPerUser),
-		}
-		_ = s.control.CreateScheduledRun(skipped)
-		s.emitScheduleSignal(job.UserID, job.ID, runID, store.RunStatusSkipped)
-		return skipped, nil
+		return nil, err
+	}
+	if runRec.Status == store.RunStatusSkipped {
+		s.mu.Unlock()
+		s.emitScheduleSignal(job.UserID, job.ID, runID, runRec.Status)
+		return runRec, nil
 	}
 
 	timeoutSec := job.TimeoutSec
@@ -332,20 +326,6 @@ func (s *Service) dispatchJobRun(job *store.ScheduledJobRecord, triggerKind stri
 	s.wg.Add(1)
 	s.mu.Unlock()
 
-	runRec := &store.ScheduledRunRecord{
-		ID:          runID,
-		JobID:       job.ID,
-		UserID:      job.UserID,
-		TriggerKind: triggerKind,
-		Status:      store.RunStatusRunning,
-		StartedAt:   now,
-	}
-	if err := s.control.CreateScheduledRun(runRec); err != nil {
-		s.releaseActiveRun(active)
-		s.wg.Done()
-		cancel()
-		return nil, err
-	}
 	_ = s.control.UpdateScheduledJobLastRun(job.ID, runID, store.RunStatusRunning, "", now)
 	s.emitScheduleSignal(job.UserID, job.ID, runID, store.RunStatusRunning)
 
@@ -431,7 +411,7 @@ func (s *Service) emitScheduleSignal(userID int64, jobID, runID, status string) 
 
 // --- Tenant-facing CRUD & Runtime Controls ---
 
-func (s *Service) UpsertJob(tc *tenant.Context, in JobUpsertInput) (*store.ScheduledJobRecord, error) {
+func (s *Service) validateJob(tc *tenant.Context, in JobUpsertInput, now time.Time) (*store.ScheduledJobRecord, error) {
 	if tc == nil {
 		return nil, tenant.ErrUnauthenticated
 	}
@@ -458,7 +438,6 @@ func (s *Service) UpsertJob(tc *tenant.Context, in JobUpsertInput) (*store.Sched
 		runAt = &u
 	}
 
-	now := time.Now().UTC()
 	nextRun, err := ComputeNextRun(scheduleKind, in.CronExpr, in.IntervalSec, runAt, tzName, now)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
@@ -567,20 +546,8 @@ func (s *Service) UpsertJob(tc *tenant.Context, in JobUpsertInput) (*store.Sched
 		timeoutSec = MaxJobTimeoutSec
 	}
 
-	id := strings.TrimSpace(in.ID)
-	if id != "" {
-		if _, err := s.control.GetScheduledJobForUser(tc.UserID, id); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return nil, fmt.Errorf("%w: scheduled job not found", policy.ErrNotFound)
-			}
-			return nil, err
-		}
-	} else {
-		id = "sjob-" + uuid.NewString()[:12]
-	}
-
-	rec := &store.ScheduledJobRecord{
-		ID:                id,
+	return &store.ScheduledJobRecord{
+		ID:                strings.TrimSpace(in.ID),
 		UserID:            tc.UserID,
 		Name:              name,
 		Description:       strings.TrimSpace(in.Description),
@@ -597,6 +564,25 @@ func (s *Service) UpsertJob(tc *tenant.Context, in JobUpsertInput) (*store.Sched
 		ConcurrencyPolicy: concurrency,
 		TimeoutSec:        timeoutSec,
 		NextRunAt:         nextRun,
+	}, nil
+}
+
+func (s *Service) UpsertJob(tc *tenant.Context, in JobUpsertInput) (*store.ScheduledJobRecord, error) {
+	rec, err := s.validateJob(tc, in, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	id := rec.ID
+	if id != "" {
+		if _, err := s.control.GetScheduledJobForUser(tc.UserID, id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, fmt.Errorf("%w: scheduled job not found", policy.ErrNotFound)
+			}
+			return nil, err
+		}
+	} else {
+		id = "sjob-" + uuid.NewString()[:12]
+		rec.ID = id
 	}
 	if err := s.control.UpsertScheduledJob(rec); err != nil {
 		return nil, err
@@ -678,7 +664,7 @@ func (s *Service) TriggerManualRun(tc *tenant.Context, jobID string) (*store.Sch
 		}
 		return nil, err
 	}
-	return s.dispatchJobRun(job, store.RunTriggerManual)
+	return s.dispatchJobRun(job, store.RunTriggerManual, nil)
 }
 
 func (s *Service) CancelRun(tc *tenant.Context, runID string) bool {

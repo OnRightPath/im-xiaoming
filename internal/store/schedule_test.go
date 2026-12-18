@@ -63,16 +63,6 @@ func TestScheduledJobsClaimAndRuns(t *testing.T) {
 	require.Len(t, due, 1)
 	require.Equal(t, "job-1", due[0].ID)
 
-	// Optimistic claim succeeds once and rejects duplicate claim.
-	ok, err := cs.ClaimScheduledJob("job-1", t0, &t1, false)
-	require.NoError(t, err)
-	require.True(t, ok)
-
-	ok2, err := cs.ClaimScheduledJob("job-1", t0, &t1, false)
-	require.NoError(t, err)
-	require.False(t, ok2)
-
-	// Run lifecycle + stale recovery.
 	run := &ScheduledRunRecord{
 		ID:          "run-1",
 		JobID:       "job-1",
@@ -81,7 +71,22 @@ func TestScheduledJobsClaimAndRuns(t *testing.T) {
 		Status:      RunStatusRunning,
 		StartedAt:   t0,
 	}
-	require.NoError(t, cs.CreateScheduledRun(run))
+	_, err = cs.db.Exec(`CREATE TRIGGER fail_run BEFORE INSERT ON scheduled_runs BEGIN SELECT RAISE(ABORT, 'cannot store run'); END`)
+	require.NoError(t, err)
+	claimed, err := cs.BeginScheduledRun(run, &t0, nil)
+	require.ErrorContains(t, err, "cannot store run")
+	require.False(t, claimed)
+	due, err = cs.ListDueScheduledJobs(t0, 10)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	_, err = cs.db.Exec("DROP TRIGGER fail_run")
+	require.NoError(t, err)
+	claimed, err = cs.BeginScheduledRun(run, &t0, &t1)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	claimed, err = cs.BeginScheduledRun(run, &t0, &t1)
+	require.NoError(t, err)
+	require.False(t, claimed)
 	require.NoError(t, cs.UpdateScheduledJobLastRun("job-1", "run-1", RunStatusRunning, "", t0))
 
 	recovered, err := cs.MarkStaleRunningRunsFailed(t0.Add(time.Minute))

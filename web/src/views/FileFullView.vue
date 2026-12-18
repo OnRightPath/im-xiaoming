@@ -81,6 +81,7 @@ const lineChunks = computed(() => {
 const highlightedLines = shallowRef<string[] | null>(null)
 let highlightSeq = 0
 let loadSeq = 0
+let baseVersion: string | undefined
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 const saveError = ref('')
 let loadAbortCtrl: AbortController | null = null
@@ -178,6 +179,7 @@ async function loadPath(pathToLoad = currentPath.value, lineToJump = targetLine.
       dirty.value = false
       updatePageMeta()
     } else {
+      baseVersion = res.version
       const inlineContent = typeof res.content === 'string'
       currentPath.value = resolvedPath
       targetLine.value = lineToJump
@@ -240,17 +242,21 @@ async function saveFile() {
   if (kind.value === 'spreadsheet' && !hasInlineContent.value) return
   if (loading.value || !hasInlineContent.value) return
   const submitted = content.value
+  const seq = loadSeq
   saveError.value = ''
   saving.value = true
   try {
-    await dispatchCommand('workspace.file.write', {
+    const saved = await dispatchCommand<{ version: string }>('workspace.file.write', {
       workspaceId: workspaceId.value,
       path: currentPath.value,
       content: submitted,
+      version: baseVersion,
     })
+    if (seq !== loadSeq) return
+    baseVersion = saved.version
     dirty.value = content.value !== submitted
   } catch (e: any) {
-    saveError.value = e?.message || tr("保存失败")
+    if (seq === loadSeq) saveError.value = e?.message || tr("保存失败")
   } finally {
     saving.value = false
   }

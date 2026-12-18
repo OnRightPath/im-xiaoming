@@ -1,0 +1,2 @@
+demo /srv/im/demo virtiofs rw,nosuid,nodev 0 0
+demo-trees /srv/im/demo-trees virtiofs rw,nosuid,nodev 0 0

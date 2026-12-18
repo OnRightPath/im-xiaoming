@@ -33,6 +33,15 @@ func run() error {
 	if len(os.Args) < 2 {
 		return errors.New("missing ACP command")
 	}
+	mode := runner.Access(os.Getenv("IM_GUEST_MODE"))
+	if mode != "" {
+		if err := guestReady(); err != nil {
+			return err
+		}
+		for _, key := range []string{"IM_GUEST_MODE", "IM_GUEST_ID", "IM_GUEST_MIB", "IM_GUEST_TAG"} {
+			os.Unsetenv(key)
+		}
+	}
 	mux, err := yamux.Server(runner.Pipes{ReadCloser: os.Stdin, WriteCloser: os.Stdout}, runner.Config())
 	if err != nil {
 		return err
@@ -46,11 +55,16 @@ func run() error {
 	if err = runner.Receive(control, &start, runner.MaxTotal*6+8<<20); err != nil {
 		return err
 	}
-	if start.Version != 1 && start.Version != runner.GatewayVersion {
-		return errors.New("unsupported snapshot protocol")
-	}
-	if err = runner.Materialize(start.Files); err != nil {
+	if err = start.Validate(); err != nil {
 		return err
+	}
+	if start.Access != mode {
+		return errors.New("guest access mode mismatch")
+	}
+	if start.Access == "" || start.Access == runner.Copy {
+		if err = runner.Materialize(start.Files); err != nil {
+			return err
+		}
 	}
 	acp, err := mux.Accept()
 	if err != nil {
@@ -82,7 +96,7 @@ func run() error {
 	cmd := exec.Command(os.Args[1], os.Args[2:]...)
 	cmd.Dir = runner.Workdir
 	proxy := "http://" + listener.Addr().String()
-	if start.Version == runner.GatewayVersion {
+	if start.Version == runner.GatewayVersion || start.Gateway {
 		if start.Env["ANTHROPIC_API_KEY"] == "" {
 			return errors.New("missing gateway credential")
 		}
@@ -104,6 +118,9 @@ func run() error {
 	var op [1]byte
 	if _, err = io.ReadFull(control, op[:]); err != nil || op[0] != 1 {
 		return err
+	}
+	if start.Access == runner.Shared || start.Access == runner.Empty {
+		return errors.New("patch collection disabled")
 	}
 	// Freeze this process group while collecting. The host independently
 	// validates the returned bytes and never trusts a guest-provided baseline.

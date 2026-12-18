@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
-import { AtSign, BookmarkPlus, Check, Loader2, Paperclip, RefreshCw, Shield, Star, Zap } from 'lucide-vue-next'
+import { AtSign, Brain, BookmarkPlus, Check, Loader2, Paperclip, RefreshCw, Shield, Star, Zap } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import UsageMenu from './UsageMenu.vue'
 import SolarEffortSlider, { type EffortChoice } from '@/components/SolarEffortSlider.vue'
@@ -49,6 +49,7 @@ const emit = defineEmits<{
   refreshModels: []
   triggerUpload: []
   openDraft: []
+  practice: []
   triggerMention: []
   mentionMember: [agentId: string]
 }>()
@@ -275,11 +276,14 @@ const isEffortVisualDefault = computed(
         >
           <BookmarkPlus :size="15" />
           <span class="mobile-tile-label">
-            <span>{{ tr("草稿") }}</span>
+            <span>{{ tr("插入随记") }}</span>
             <em v-if="scratchCount" class="mobile-tile-count mono">{{ scratchCount }}</em>
           </span>
         </button>
 
+        <button type="button" v-if="!isGroupThread" class="mobile-act-tile" @click="emit('practice')">
+          <Brain :size="15" /><span>{{ tr('学习练习') }}</span>
+        </button>
         <button
           v-if="showMobileMentionTile"
           type="button"
@@ -642,7 +646,7 @@ const isEffortVisualDefault = computed(
 @media (max-width: 768px) {
   .mobile-actions-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 76px), 1fr));
     gap: 7px;
   }
   .mobile-act-tile {
@@ -729,4 +733,7 @@ const isEffortVisualDefault = computed(
 .effort-quick {display:flex;flex-wrap:wrap;gap:3px;}
 .effort-quick button {flex:1;padding:6px;font-size:var(--ui-font-control);border-radius:10px;color:var(--ink-secondary);}
 .effort-quick button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent-color);}
+@media (max-width: 380px) {
+  .mobile-actions-grid:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

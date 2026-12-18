@@ -3,6 +3,7 @@ package actor
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -206,7 +207,7 @@ func (q *queueTestTransport) snapshotExecuted() []string {
 	return out
 }
 
-func newQueueTestEnv(t *testing.T, tr Transport) (*Runtime, *journal.Engine, *projection.Engine, *tenant.Context, string) {
+func newQueueTestEnv(t testing.TB, tr Transport) (*Runtime, *journal.Engine, *projection.Engine, *tenant.Context, string) {
 	t.Helper()
 	dir := t.TempDir()
 	ctrl, err := store.NewControlStore(dir)
@@ -467,6 +468,34 @@ func TestQueuePrioritizeNeverCancelsNewlyPromotedMessage(t *testing.T) {
 		ctxDone, _ := r.nextQueuedPrompt(tc, "th")
 		require.Nil(t, ctxDone)
 	})
+}
+
+func TestPrioritizeResumesIdleQueueInOrder(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupt=%t", interrupt), func(t *testing.T) {
+			transport := &queueTestTransport{}
+			engine, log, projectionEngine, user, _ := newQueueTestEnv(t, transport)
+			for _, id := range []string{"first", "second"} {
+				_, err := log.Append(user, journal.EventTurnQueued, "ws", "th", "", user.Username, projection.QueueItem{
+					ID: id, Content: id, IsolatedTargets: []string{},
+				})
+				require.NoError(t, err)
+			}
+			_, noop, err := engine.PrioritizeQueuedMessage(user, "th", "second", interrupt)
+			require.NoError(t, err)
+			require.False(t, noop)
+			require.Eventually(t, func() bool {
+				return !engine.IsThreadActive(user.UserID, "th")
+			}, 3*time.Second, 10*time.Millisecond)
+			require.Len(t, transport.snapshotExecuted(), 2)
+			state, err := projectionEngine.StateFor(user.UserID)
+			require.NoError(t, err)
+			turns, _ := state.ThreadTimeline("th")
+			require.Len(t, turns, 4)
+			require.Equal(t, "second", turns[0].ID)
+			require.Equal(t, "first", turns[2].ID)
+		})
+	}
 }
 
 // [K-05]: Transient dequeue failure retries through runThreadLoop and recovers

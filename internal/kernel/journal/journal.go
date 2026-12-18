@@ -25,6 +25,7 @@ import (
 )
 
 var ErrJournalClosed = errors.New("journal engine closed")
+var ErrSequenceChanged = errors.New("journal advanced since read")
 
 const insertEventSQL = `INSERT INTO events (id, kind, workspace_id, thread_id, turn_id, actor_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 
@@ -46,6 +47,19 @@ CREATE INDEX IF NOT EXISTS idx_turn_deltas ON events(turn_id, kind, seq)
 CREATE INDEX IF NOT EXISTS idx_events_workspace ON events(workspace_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_tool_events_turn ON events(turn_id, seq ASC) WHERE kind = 'turn.tool';
+
+CREATE INDEX IF NOT EXISTS idx_learn_graph ON events(workspace_id,seq) WHERE kind = 'learn.graph.revised';
+CREATE INDEX IF NOT EXISTS idx_practice_by_task ON events(workspace_id,json_extract(payload_json,'$.id'),seq)
+ WHERE kind = 'learn.practice.changed';
+CREATE INDEX IF NOT EXISTS idx_practice_by_question ON events(workspace_id,json_extract(payload_json,'$.fingerprint'),seq)
+ WHERE kind = 'learn.practice.changed';
+CREATE INDEX IF NOT EXISTS idx_practice_by_time ON events(workspace_id,seq)
+ WHERE kind = 'learn.practice.changed';
+
+CREATE TABLE IF NOT EXISTS agenda_results (
+ run_id TEXT PRIMARY KEY,
+ body TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS projection_checkpoints (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -312,30 +326,54 @@ func (e *Engine) Append(tc *tenant.Context, kind EventKind, workspaceID, threadI
 
 // AppendForUser appends directly by userID (used during V1 migration, startup recovery, or internal hooks).
 func (e *Engine) AppendForUser(userID int64, kind EventKind, workspaceID, threadID, turnID, actorID string, payload any) (Event, error) {
+	return e.appendEvent(userID, BatchEvent{
+		Kind: kind, WorkspaceID: workspaceID, ThreadID: threadID, TurnID: turnID, ActorID: actorID, Payload: payload,
+	}, nil)
+}
+
+// AppendAtSeq commits a fact derived from a projection only if it still
+// describes the state immediately before the new event, including on replay.
+func (e *Engine) AppendAtSeq(userID int64, after uint64, item BatchEvent) (Event, error) {
+	return e.appendEvent(userID, item, &after)
+}
+
+func (e *Engine) appendEvent(userID int64, item BatchEvent, after *uint64) (Event, error) {
 	tl, err := e.acquireLog(userID)
 	if err != nil {
 		return Event{}, err
 	}
 	defer e.releaseLog(tl)
 
-	raw, err := marshalPayload(payload)
+	raw, err := marshalPayload(item.Payload)
 	if err != nil {
 		return Event{}, err
 	}
+	if item.Timestamp.IsZero() {
+		item.Timestamp = time.Now()
+	}
 	ev := Event{
 		ID:          uuid.NewString(),
-		Kind:        kind,
-		WorkspaceID: workspaceID,
-		ThreadID:    threadID,
-		TurnID:      turnID,
-		ActorID:     actorID,
+		Kind:        item.Kind,
+		WorkspaceID: item.WorkspaceID,
+		ThreadID:    item.ThreadID,
+		TurnID:      item.TurnID,
+		ActorID:     item.ActorID,
 		Payload:     raw,
-		Timestamp:   time.Now().UTC(),
+		Timestamp:   item.Timestamp.UTC(),
 	}
 
 	// Strict lock order: tl.wmu -> e.mu.RLock (released immediately) -> listeners -> non-blocking fanout.
 	tl.wmu.Lock()
 	defer tl.wmu.Unlock()
+	if after != nil {
+		seq, err := latestSeqLocked(tl.db)
+		if err != nil {
+			return Event{}, err
+		}
+		if seq != *after {
+			return Event{}, ErrSequenceChanged
+		}
+	}
 	res, err := tl.db.Exec(
 		insertEventSQL,
 		ev.ID, string(ev.Kind), ev.WorkspaceID, ev.ThreadID, ev.TurnID, ev.ActorID, string(ev.Payload), ev.Timestamp,
@@ -397,7 +435,7 @@ func (e *Engine) appendBatch(userID int64, items []BatchEvent, receiptID string)
 	now := time.Now().UTC()
 	evs := make([]Event, len(items))
 	for i, it := range items {
-		raw, err := json.Marshal(it.Payload)
+		raw, err := marshalPayload(it.Payload)
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode batch event %d (%s): %w", i, it.Kind, err)
 		}
@@ -671,6 +709,17 @@ func (e *Engine) ToolEvents(userID int64, threadID, turnID, toolCallID string) (
 		payloads = append(payloads, json.RawMessage(raw))
 	}
 	return payloads, rows.Err()
+}
+
+func (e *Engine) HasQueueHistory(userID int64) (bool, error) {
+	tl, err := e.acquireLog(userID)
+	if err != nil {
+		return false, err
+	}
+	defer e.releaseLog(tl)
+	var found bool
+	err = tl.db.QueryRow("SELECT EXISTS(SELECT 1 FROM events WHERE kind IN (?, ?))", EventTurnQueued, EventTurnQueueRevised).Scan(&found)
+	return found, err
 }
 
 // LatestSeq returns the highest persisted seq for userID.

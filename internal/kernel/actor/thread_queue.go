@@ -116,6 +116,9 @@ func (r *Runtime) PrioritizeQueuedMessage(tc *tenant.Context, threadID, itemID s
 	if interrupt && target != nil {
 		r.cancelRunIfActive(tc.UserID, threadID, target)
 	}
+	if target == nil {
+		r.kickStrandedQueueLocked(tc, th)
+	}
 	return ev.Seq, false, nil
 }
 
@@ -155,7 +158,41 @@ func (r *Runtime) RemoveQueuedMessage(tc *tenant.Context, threadID, itemID strin
 	if err != nil {
 		return 0, false, err
 	}
+	if len(th.Queue) > 1 && th.Queue[0].ID == itemID {
+		r.kickStrandedQueueLocked(tc, th)
+	}
 	return ev.Seq, true, nil
+}
+
+func (r *Runtime) ConfirmQueuedDirectory(tc *tenant.Context, threadID, accessID, itemID, content string) (uint64, error) {
+	var seq uint64
+	err := r.WithThreadLock(tc.UserID, threadID, func() error {
+		fresh, err := r.refreshTenantContext(tc)
+		if err != nil || !fresh.IsAdmin() || accessID == "" {
+			return tenant.ErrForbidden
+		}
+		state, err := r.proj.StateFor(tc.UserID)
+		if err != nil {
+			return err
+		}
+		thread, ok := state.GetThread(threadID)
+		if !ok || len(thread.Queue) == 0 {
+			return errIsolationChanged
+		}
+		next := &thread.Queue[0]
+		if next.ID != itemID || next.Content != content || next.AccessID != "" || directoryID(thread, next.IsolatedTargets) != accessID || thread.AgentID != thread.Directory.Agent {
+			return errIsolationChanged
+		}
+		next.AccessID = accessID
+		event, err := r.journal.Append(fresh, journal.EventTurnQueueRevised, thread.WorkspaceID, threadID, "", fresh.Username, map[string]any{"items": thread.Queue})
+		if err != nil {
+			return err
+		}
+		seq = event.Seq
+		r.kickStrandedQueueLocked(fresh, thread)
+		return nil
+	})
+	return seq, err
 }
 
 // ClearQueuedMessages clears all queued messages on threadID atomically under the
@@ -238,15 +275,16 @@ func (r *Runtime) UndoClear(tc *tenant.Context, threadID string, seq uint64) ([]
 
 var errClientIDConflict = fmt.Errorf("%w: clientId already used for a different message", policy.ErrInvalidInput)
 
-func (r *Runtime) commitSend(userID int64, id, content string, events []journal.BatchEvent) (SendResult, error) {
+func (r *Runtime) commitSend(userID int64, item projection.QueueItem, events []journal.BatchEvent) (SendResult, error) {
+	id, content := item.ID, item.Content
 	previous, err := r.journal.AppendMessage(userID, id, events)
 	if err != nil {
 		return SendResult{}, err
 	}
 	kind := events[0].Kind
 	if previous != nil {
-		var original struct{ Content string }
-		if previous.ThreadID != events[0].ThreadID || json.Unmarshal(previous.Payload, &original) != nil || original.Content != content {
+		var original projection.QueueItem
+		if previous.ThreadID != events[0].ThreadID || json.Unmarshal(previous.Payload, &original) != nil || original.Content != content || original.PracticeAgent != item.PracticeAgent || original.PracticeWorkspace != item.PracticeWorkspace {
 			return SendResult{}, errClientIDConflict
 		}
 		kind = previous.Kind
@@ -274,7 +312,7 @@ func (r *Runtime) enqueue(tc *tenant.Context, th *projection.ThreadView, item pr
 			ActorID: tc.Username, Payload: map[string]bool{"archived": false},
 		})
 	}
-	return r.commitSend(tc.UserID, item.ID, item.Content, events)
+	return r.commitSend(tc.UserID, item, events)
 }
 
 type queuedTurn struct {
@@ -379,6 +417,9 @@ func (r *Runtime) dequeue(tc *tenant.Context, threadID string) (queuedTurn, bool
 		return queuedTurn{}, false, nil
 	}
 	next := th.Queue[0]
+	if next.AccessID == "" && directoryID(th, next.IsolatedTargets) != "" {
+		return queuedTurn{}, false, nil
+	}
 	if hook := r.beforeDequeueCommit; hook != nil {
 		hook(threadID, next.ID)
 	}
@@ -418,7 +459,7 @@ func (r *Runtime) kickStrandedQueueLocked(tc *tenant.Context, th *projection.Thr
 	r.wg.Add(1)
 	r.mu.Unlock()
 
-	go r.runThreadLoop(ctx, tc, th.ID, projection.QueueItem{})
+	go r.runThreadLoop(ctx, tc, th.ID, projection.QueueItem{}, nil)
 	return true
 }
 
@@ -465,6 +506,9 @@ func (r *Runtime) resumeQueuedThread(tc *tenant.Context, threadID string) (bool,
 func (r *Runtime) ResumeQueuedThreads(tc *tenant.Context) (int, error) {
 	refreshedTC, err := r.refreshTenantContext(tc)
 	if err != nil {
+		return 0, err
+	}
+	if queued, err := r.journal.HasQueueHistory(refreshedTC.UserID); err != nil || !queued {
 		return 0, err
 	}
 	st, err := r.proj.StateFor(refreshedTC.UserID)

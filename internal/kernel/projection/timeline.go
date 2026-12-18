@@ -13,6 +13,36 @@ type TimelineOptions struct {
 	Slim   bool
 }
 
+func (s *TenantState) HasSnapshot(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, snap := range s.Snapshots {
+		if snap.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *TenantState) FindSnapshot(workspaceID, snapshotID, beforeOID string) *SnapshotView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var match *SnapshotView
+	for _, snapshot := range s.Snapshots {
+		if snapshot.WorkspaceID != workspaceID || snapshot.BeforeOID != beforeOID {
+			continue
+		}
+		if snapshotID != "" && snapshot.ID != snapshotID {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = snapshot
+	}
+	return match.cloneSlim()
+}
+
 type TimelinePage struct {
 	history textHistory
 	Turns   []*TurnView
@@ -128,6 +158,10 @@ func (s *TenantState) ReadThinking(ctx context.Context, threadID, turnID string)
 	s.mu.RLock()
 	t := s.turnByID[turnID]
 	if t == nil || (threadID != "" && t.ThreadID != threadID) {
+		s.mu.RUnlock()
+		return "", nil, false, nil
+	}
+	if thread := s.Threads[t.ThreadID]; thread != nil && thread.ScheduledJobID != "" {
 		s.mu.RUnlock()
 		return "", nil, false, nil
 	}

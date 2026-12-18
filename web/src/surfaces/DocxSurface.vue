@@ -44,14 +44,18 @@ const props = withDefaults(
 const emit = defineEmits<{
   pick: [p: PointPick]
   updated: [doc: any]
+  dirty: [value: boolean]
 }>()
 
 const mode = ref<ViewMode>(props.rawUrl ? 'render' : props.previewUrl ? 'pdf' : 'edit')
 const editingBlockId = ref('')
 const editDraft = ref('')
+let editVersion = ''
+let documentGeneration = 0
 const redlineMode = ref(true)
 const busy = ref(false)
 const statusMsg = ref('')
+watch(() => !!editingBlockId.value || busy.value, value => emit('dirty', value), { flush: 'sync' })
 
 // High-fidelity docx-preview state
 const renderScrollEl = ref<HTMLElement | null>(null)
@@ -250,46 +254,50 @@ function onSelectBlock(blk: DocxBlock) {
 }
 
 function startDirectEdit(blk: DocxBlock) {
-  if (props.readOnly) return
+  if (props.readOnly || busy.value) return
   editingBlockId.value = blk.id
+  editVersion = props.documentModel.version
   editDraft.value = blk.text || ''
 }
 
-async function saveBlockEdit(blk: DocxBlock) {
-  if (!props.workspaceId || !blk.id || busy.value || props.readOnly) return
+function saveBlockEdit(blk: DocxBlock) {
+  if (!blk.id || editingBlockId.value !== blk.id) return
+  return updateDocument('docx.apply_edits', {
+    version: editVersion,
+    redline: redlineMode.value,
+    edits: [{ blockId: blk.id, newText: editDraft.value }],
+  }, redlineMode.value ? tr("已写入修订红线") : tr("已直接保存段落"))
+}
+
+function resolveAllRevisions(action: 'accept' | 'reject') {
+  if (editingBlockId.value) return
+  return updateDocument('docx.resolve_revisions', {
+    version: props.documentModel.version,
+    action,
+    all: true,
+  }, action === 'accept' ? tr("已接受全部修订") : tr("已拒绝全部修订"))
+}
+
+async function updateDocument(command: string, changes: Record<string, unknown>, success: string) {
+  if (!props.workspaceId || busy.value || props.readOnly) return
+  const generation = documentGeneration
   busy.value = true
   statusMsg.value = ''
   try {
-    const res = await dispatchCommand<{ document: any }>('docx.apply_edits', {
+    const res = await dispatchCommand<{ document: any }>(command, {
       workspaceId: props.workspaceId,
       path: props.filePath,
-      redline: redlineMode.value,
-      edits: [{ blockId: blk.id, newText: editDraft.value }],
+      ...changes,
     })
+    if (generation !== documentGeneration) return
     editingBlockId.value = ''
     rawVersion.value++
     if (res.document) emit('updated', res.document)
-    statusMsg.value = redlineMode.value ? tr("已写入修订红线") : tr("已直接保存段落")
+    statusMsg.value = success
+  } catch (err) {
+    if (generation === documentGeneration) statusMsg.value = err instanceof Error ? err.message : tr("保存失败")
   } finally {
-    busy.value = false
-  }
-}
-
-async function resolveAllRevisions(action: 'accept' | 'reject') {
-  if (!props.workspaceId || busy.value || props.readOnly) return
-  busy.value = true
-  try {
-    const res = await dispatchCommand<{ document: any }>('docx.resolve_revisions', {
-      workspaceId: props.workspaceId,
-      path: props.filePath,
-      action,
-      all: true,
-    })
-    rawVersion.value++
-    if (res.document) emit('updated', res.document)
-    statusMsg.value = action === 'accept' ? tr("已接受全部修订") : tr("已拒绝全部修订")
-  } finally {
-    busy.value = false
+    if (generation === documentGeneration) busy.value = false
   }
 }
 
@@ -322,8 +330,10 @@ function blockAlignStyle(align?: string): Record<string, string> {
 }
 
 watch(
-  () => [props.filePath, props.rawUrl],
+  () => [props.workspaceId, props.filePath, props.rawUrl],
   () => {
+    documentGeneration++
+    busy.value = false
     editingBlockId.value = ''
     statusMsg.value = ''
     rawVersion.value = 0
@@ -449,11 +459,11 @@ onBeforeUnmount(() => {
         <template v-else-if="mode === 'edit'">
           <span v-if="statusMsg" class="ok-msg">{{ statusMsg }}</span>
           <template v-if="revisionCount > 0 && !readOnly">
-            <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="resolveAllRevisions('accept')">
+            <button type="button" class="btn btn-primary btn-sm" :disabled="busy || !!editingBlockId" @click="resolveAllRevisions('accept')">
               <CheckCheck :size="12.5" />
               <span>{{ tr("接受修订 (") }}{{ revisionCount }})</span>
             </button>
-            <button type="button" class="btn btn-outline btn-sm" :disabled="busy" @click="resolveAllRevisions('reject')">
+            <button type="button" class="btn btn-outline btn-sm" :disabled="busy || !!editingBlockId" @click="resolveAllRevisions('reject')">
               <X :size="12.5" />
               <span>{{ tr("拒绝") }}</span>
             </button>
@@ -515,7 +525,7 @@ onBeforeUnmount(() => {
                       @mouseup="onSelectBlock(blk)"
                     >
                       <div v-if="editingBlockId === blk.id" class="blk-editor">
-                        <textarea v-model="editDraft" class="blk-ta" rows="2" />
+                        <textarea v-model="editDraft" :disabled="busy" class="blk-ta" rows="2" />
                         <div class="blk-ops">
                           <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="saveBlockEdit(blk)">
                             <Save :size="12" />
@@ -554,7 +564,7 @@ onBeforeUnmount(() => {
 
           <div v-else class="docx-blk" @mouseup="onSelectBlock(item.block)">
             <div v-if="editingBlockId === item.block.id" class="blk-editor">
-              <textarea v-model="editDraft" class="blk-ta" rows="3" />
+              <textarea v-model="editDraft" :disabled="busy" class="blk-ta" rows="3" />
               <div class="blk-ops">
                 <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="saveBlockEdit(item.block)">
                   <Save :size="12" />

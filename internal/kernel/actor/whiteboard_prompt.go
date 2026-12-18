@@ -128,6 +128,12 @@ func buildFreshSessionPromptWithWorkspace(systemPrompt, workspaceContext, priorC
 }
 
 func buildFreshSessionPromptFull(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt string) string {
+	return assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, false)
+}
+
+const practiceTextGuide = "请用文字回应这次练习追问，保留题目约定，只讲清当前卡点。"
+
+func assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt string, practiceText bool) string {
 	var prefixParts []string
 	if strings.TrimSpace(systemPrompt) != "" {
 		prefixParts = append(prefixParts, "[System Instructions]\n"+systemPrompt)
@@ -138,6 +144,8 @@ func buildFreshSessionPromptFull(systemPrompt, collaborationGuide, workspaceCont
 		if isDedicatedWhiteboardFollowUp(userPrompt) {
 			prefixParts = append(prefixParts, dedicatedWhiteboardRecoveryGuide)
 		}
+	} else if practiceText {
+		prefixParts = append(prefixParts, practiceTextGuide)
 	} else if shouldInjectFullInlineWhiteboardGuide(userPrompt, priorContext) {
 		prefixParts = append(prefixParts, inlineWhiteboardGuide)
 	} else {

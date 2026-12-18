@@ -22,7 +22,7 @@
 .schedule-ui .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
 .schedule-ui label { color: var(--ink-secondary); font-size: var(--ui-font-sub); }
 .schedule-ui label:not(.check) { gap: 5px; }
-.schedule-ui :is(small, p) { font-size: var(--ui-font-sub); color: var(--ink-muted); }
+.schedule-ui :is(small, p) { font-size: var(--ui-font-sub); color: var(--ink-secondary); }
 .schedule-ui :is(input:not([type=checkbox]), select, textarea, button) {
   font: inherit;
   color: var(--ink-primary);
@@ -55,3 +55,10 @@
 .schedule-ui :is(.danger, .failed) { color: var(--danger); }
 .schedule-ui .succeeded { color: var(--success); }
 .schedule-ui .running { color: var(--accent-color); }
+.schedule-ui :is(details, .grid > *, .content > *) { min-width: 0; }
+.schedule-ui summary { color: var(--ink-secondary); cursor: pointer; padding: 8px 0; }
+.schedule-ui :is(input, select, textarea, button) { box-sizing: border-box; }
+@media (max-width: 768px), (pointer: coarse) {
+  .schedule-ui :is(button, input:not([type=checkbox]), select, .check) { min-height: 44px; }
+  .schedule-ui :is(input, textarea, select) { font-size: 16px; }
+}

@@ -62,10 +62,10 @@ func TestCaptureSnapshot_CachesIndexAndSkipsDisallowedRoot(t *testing.T) {
 	require.NotEmpty(t, s2.OID)
 	require.NotEqual(t, s1.OID, s2.OID)
 
-	changed, diff, err := mgr.DiffSnapshots(context.Background(), tc, dir, s1.OID, s2.OID)
+	preview, err := mgr.PreviewChanges(context.Background(), tc, dir, s1.OID, s2.OID)
 	require.NoError(t, err)
-	require.Equal(t, []string{"a.txt"}, changed)
-	require.Contains(t, diff, "+v2")
+	require.Equal(t, []string{"a.txt"}, preview.Files)
+	require.Contains(t, preview.Diff, "+v2")
 
 	// Disallowed root ($HOME) must be skipped immediately without error.
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -121,13 +121,12 @@ func TestCaptureTreeAndFinalizeTurnSnapshot_SkipsCommitsWhenUnchanged(t *testing
 	require.NotEmpty(t, snap.BeforeOID)
 	require.NotEmpty(t, snap.AfterOID)
 
-	// Verify DiffSnapshots and RestoreSnapshot work seamlessly with finalized OIDs.
-	changed, diff, err := mgr.DiffSnapshots(context.Background(), tc, dir, snap.BeforeOID, snap.AfterOID)
+	preview, err := mgr.PreviewChanges(context.Background(), tc, dir, snap.BeforeOID, snap.AfterOID)
 	require.NoError(t, err)
-	require.Equal(t, []string{"a.txt"}, changed)
-	require.Contains(t, diff, "+v2")
+	require.Equal(t, []string{"a.txt"}, preview.Files)
+	require.Contains(t, preview.Diff, "+v2")
 
-	require.NoError(t, mgr.RestoreSnapshot(context.Background(), tc, dir, snap.BeforeOID))
+	require.NoError(t, mgr.UndoChanges(context.Background(), tc, dir, snap.BeforeOID, snap.AfterOID))
 	raw, err := os.ReadFile(filepath.Join(dir, "a.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "v1\n", string(raw))
@@ -189,7 +188,7 @@ func TestCaptureAndFinalizeSnapshot_PropagateTreeCommitAndUpdateRefErrors(t *tes
 	})
 }
 
-func TestRestoreSnapshot_AbortsBeforeReadTreeWhenAddFails(t *testing.T) {
+func TestCaptureSnapshot_LeavesFilesIntactWhenGitAddFails(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1\n"), 0o644))
 
@@ -221,7 +220,7 @@ func TestRestoreSnapshot_AbortsBeforeReadTreeWhenAddFails(t *testing.T) {
 	})
 	defer mgr.setGitExecFn(nil)
 
-	err = mgr.RestoreSnapshot(context.Background(), tc, dir, s1.OID)
+	_, err = mgr.CaptureSnapshot(context.Background(), tc, dir, "backup")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "injected git add failure")
 	require.False(t, readTreeCalled, "read-tree must not run when git add fails")

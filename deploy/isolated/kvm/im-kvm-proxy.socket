@@ -1,0 +1,8 @@
+[Socket]
+ListenStream=/run/im-kvm-proxy.sock
+SocketMode=0660
+SocketGroup=im-xiaoming
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

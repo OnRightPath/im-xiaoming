@@ -21,9 +21,30 @@ type turnPrompts struct {
 	current        string
 	fresh          string
 	sentGuide      bool
-	freshGuide     bool
+	buildFresh     func(context.Context) (string, bool, error)
 	sentCollabSig  string
 	freshCollabSig string
+}
+
+func (req *RunRequest) SelectSessionPrompt(ctx context.Context, fresh bool) (bool, error) {
+	build := req.buildFresh
+	req.buildFresh = nil
+	if !fresh {
+		return false, nil
+	}
+	text := req.FreshSessionPrompt
+	var guide bool
+	if build != nil {
+		var err error
+		text, guide, err = build(ctx)
+		if err != nil {
+			return false, err
+		}
+	}
+	if strings.TrimSpace(text) != "" {
+		req.Prompt = text
+	}
+	return guide, nil
 }
 
 type promptTimeline struct {
@@ -77,6 +98,7 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	}
 	wsIndex := r.buildWorkspacePathIndex(tc.UserID, th, cwd)
 	dedicatedWB := isDedicatedWhiteboardPrompt(prompt)
+	practiceText := tl.userIdx >= 0 && tl.allPrior[tl.userIdx].PracticeAgent != "" && !dedicatedWB
 
 	workspaceAnchor := ""
 	collabGuide := ""
@@ -104,96 +126,96 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	}
 	handoffBlock := formatRelayHandoffBlock(relay)
 
-	// Always build the canonical fresh-session prompt (workspace anchor + peer roster +
-	// budgeted history + whiteboard guide). Passing FreshSessionPrompt alongside Prompt
-	// guarantees that even if an existing ACP session cannot be resumed (e.g., idle eviction,
-	// server restart, or LoadSession fallback), the newly spawned session receives the full
-	// deterministic handoff cleanly.
-	hist, err := history.format(ctx, tl.beforeUser, freshHistoryMaxRunes)
-	if err != nil {
-		return turnPrompts{}, err
+	systemPrompt := ag.SystemPrompt
+	buildFresh := func(ctx context.Context) (string, bool, error) {
+		hist, err := history.format(ctx, tl.beforeUser, freshHistoryMaxRunes)
+		if err != nil {
+			return "", false, err
+		}
+		text := assembleSessionPrompt(systemPrompt, collabGuide, workspaceAnchor, hist, prompt, practiceText)
+		if peerSection != "" {
+			text += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
+		}
+		if handoffBlock != "" {
+			text += "\n\n" + handoffBlock
+		}
+		return text, !practiceText && !dedicatedWB && shouldInjectFullInlineWhiteboardGuide(prompt, hist), nil
 	}
-	freshPrompt := buildFreshSessionPromptFull(ag.SystemPrompt, collabGuide, workspaceAnchor, hist, prompt)
-	if peerSection != "" {
-		freshPrompt += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
+	if acpSID == "" {
+		text, guide, err := buildFresh(ctx)
+		if err != nil {
+			return turnPrompts{}, err
+		}
+		return turnPrompts{current: text, fresh: text, sentGuide: guide, sentCollabSig: collabSig}, nil
 	}
-	if handoffBlock != "" {
-		freshPrompt += "\n\n" + handoffBlock
-	}
-	freshGuide := !dedicatedWB && shouldInjectFullInlineWhiteboardGuide(prompt, hist)
+
 	sentFullInlineGuide := false
 	sentCollabSig := ""
-
 	finalPrompt := prompt
-	if acpSID == "" {
-		finalPrompt = freshPrompt
-		sentFullInlineGuide = freshGuide
+	var resumePrefix []string
+	if strings.TrimSpace(ag.SystemPrompt) != "" {
+		resumePrefix = append(resumePrefix, "[System Instructions]\n"+ag.SystemPrompt)
+	}
+	if practiceText {
+		resumePrefix = append(resumePrefix, practiceTextGuide)
+	} else if shouldUpgradeResumeWithFullWhiteboardGuide(prompt) && !r.hasSentFullWhiteboardGuide(tc.UserID, th.ID, ag.ID) {
+		resumePrefix = append(resumePrefix, inlineWhiteboardGuide)
+		sentFullInlineGuide = true
+	}
+	if collabGuide != "" && r.sentCollabGuideSignature(tc.UserID, th.ID, ag.ID) != collabSig {
+		resumePrefix = append(resumePrefix, collabGuide)
 		sentCollabSig = collabSig
-	} else {
-		var resumePrefix []string
-		if strings.TrimSpace(ag.SystemPrompt) != "" {
-			resumePrefix = append(resumePrefix, "[System Instructions]\n"+ag.SystemPrompt)
-		}
-		if shouldUpgradeResumeWithFullWhiteboardGuide(prompt) && !r.hasSentFullWhiteboardGuide(tc.UserID, th.ID, ag.ID) {
-			resumePrefix = append(resumePrefix, inlineWhiteboardGuide)
-			sentFullInlineGuide = true
-		}
-		if collabGuide != "" && r.sentCollabGuideSignature(tc.UserID, th.ID, ag.ID) != collabSig {
-			resumePrefix = append(resumePrefix, collabGuide)
-			sentCollabSig = collabSig
-		}
+	}
 
-		lastOwnIdx := lastCompletedActorTurnIdx(tl.allPrior, ag.ID)
-		repliedInCurrentRound := tl.userIdx >= 0 && lastOwnIdx > tl.userIdx
-		if repliedInCurrentRound {
-			// Hop 2+ bounce-back in the same user round: this agent's active ACP session
-			// already holds the user prompt and its own earlier reply, so deliver only the
-			// subsequent peer replies, modified-file warning, and handoff directive.
-			afterOwnStart := lastOwnIdx + 1
-			if filesBlock := formatDeltaModifiedFilesBlock(tl.allPrior, afterOwnStart, len(tl.allPrior), wsIndex, allowOutsideRoot); filesBlock != "" {
-				resumePrefix = append(resumePrefix, filesBlock)
-			}
-			afterOwnText, err := history.format(ctx, tl.allPrior[afterOwnStart:], peerRepliesMaxRunes)
-			if err != nil {
-				return turnPrompts{}, err
-			}
-			if afterOwnText != "" {
-				resumePrefix = append(resumePrefix, "[Peer Replies Since Your Last Reply]\n"+afterOwnText)
-			}
-			if handoffBlock != "" {
-				resumePrefix = append(resumePrefix, handoffBlock)
-			}
-			if len(resumePrefix) > 0 {
-				finalPrompt = strings.Join(resumePrefix, "\n\n")
-			}
-		} else {
-			delta, err := history.delta(ctx, tl, ag.ID)
-			if err != nil {
-				return turnPrompts{}, err
-			}
-			if delta != "" {
-				resumePrefix = append(resumePrefix, delta)
-			}
-			if len(resumePrefix) > 0 {
-				finalPrompt = strings.Join(resumePrefix, "\n\n") + "\n\n[User]\n" + prompt
-			} else if peerSection != "" || handoffBlock != "" {
-				finalPrompt = "[User]\n" + prompt
-			}
-			if peerSection != "" {
-				finalPrompt += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
-			}
-			if handoffBlock != "" {
-				finalPrompt += "\n\n" + handoffBlock
-			}
+	lastOwnIdx := lastCompletedActorTurnIdx(tl.allPrior, ag.ID)
+	repliedInCurrentRound := tl.userIdx >= 0 && lastOwnIdx > tl.userIdx
+	if repliedInCurrentRound {
+		// Hop 2+ bounce-back in the same user round: this agent's active ACP session
+		// already holds the user prompt and its own earlier reply, so deliver only the
+		// subsequent peer replies, modified-file warning, and handoff directive.
+		afterOwnStart := lastOwnIdx + 1
+		if filesBlock := formatDeltaModifiedFilesBlock(tl.allPrior, afterOwnStart, len(tl.allPrior), wsIndex, allowOutsideRoot); filesBlock != "" {
+			resumePrefix = append(resumePrefix, filesBlock)
+		}
+		afterOwnText, err := history.format(ctx, tl.allPrior[afterOwnStart:], peerRepliesMaxRunes)
+		if err != nil {
+			return turnPrompts{}, err
+		}
+		if afterOwnText != "" {
+			resumePrefix = append(resumePrefix, "[Peer Replies Since Your Last Reply]\n"+afterOwnText)
+		}
+		if handoffBlock != "" {
+			resumePrefix = append(resumePrefix, handoffBlock)
+		}
+		if len(resumePrefix) > 0 {
+			finalPrompt = strings.Join(resumePrefix, "\n\n")
+		}
+	} else {
+		delta, err := history.delta(ctx, tl, ag.ID)
+		if err != nil {
+			return turnPrompts{}, err
+		}
+		if delta != "" {
+			resumePrefix = append(resumePrefix, delta)
+		}
+		if len(resumePrefix) > 0 {
+			finalPrompt = strings.Join(resumePrefix, "\n\n") + "\n\n[User]\n" + prompt
+		} else if peerSection != "" || handoffBlock != "" {
+			finalPrompt = "[User]\n" + prompt
+		}
+		if peerSection != "" {
+			finalPrompt += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
+		}
+		if handoffBlock != "" {
+			finalPrompt += "\n\n" + handoffBlock
 		}
 	}
 
 	return turnPrompts{
 		sessionID:      acpSID,
 		current:        finalPrompt,
-		fresh:          freshPrompt,
+		buildFresh:     buildFresh,
 		sentGuide:      sentFullInlineGuide,
-		freshGuide:     freshGuide,
 		sentCollabSig:  sentCollabSig,
 		freshCollabSig: collabSig,
 	}, nil
@@ -326,7 +348,7 @@ func (h promptHistory) delta(ctx context.Context, tl promptTimeline, actorID str
 
 func splitTimelineAroundCurrentTurn(turns []*projection.TurnView, userTurnID, excludeTurnID, currentPrompt string) promptTimeline {
 	if len(turns) == 0 {
-		return promptTimeline{}
+		return promptTimeline{userIdx: -1}
 	}
 	// Exclude currently streaming turns at the tail (including excludeTurnID).
 	end := len(turns)
@@ -335,7 +357,7 @@ func splitTimelineAroundCurrentTurn(turns []*projection.TurnView, userTurnID, ex
 	}
 	allPrior := turns[:end]
 	if len(allPrior) == 0 {
-		return promptTimeline{}
+		return promptTimeline{userIdx: -1}
 	}
 
 	userIdx := -1

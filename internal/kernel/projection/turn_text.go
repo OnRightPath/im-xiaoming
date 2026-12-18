@@ -72,6 +72,17 @@ type textHistory struct {
 	userID  int64
 }
 
+func (s *TenantState) releaseTurnText(turn *TurnView) {
+	turn.writer = nil
+	if s.history.journal != nil {
+		for i := range turn.Blocks {
+			if turn.Blocks[i].FirstSeq != 0 {
+				turn.Blocks[i].Text = ""
+			}
+		}
+	}
+}
+
 // Refill only the requested blocks on private copies. A missing fragment
 // must fail the read rather than quietly changing a fork or an agent prompt.
 func (h textHistory) read(ctx context.Context, turns []*TurnView, through uint64, kind string) error {
@@ -84,19 +95,27 @@ func (h textHistory) read(ctx context.Context, turns []*TurnView, through uint64
 		blocks []*TurnBlock
 		buf    strings.Builder
 	}
-	pending := make(map[string]*cursor)
+	// A search batch can contain both a parent and several branches at
+	// different cutoffs of the same stream. Read each source only once.
+	pending := make(map[string][]*cursor)
 	var ids []string
 	for _, t := range turns {
+		var c *cursor
 		for i := range t.Blocks {
 			b := &t.Blocks[i]
 			if b.Kind != kind || b.FirstSeq == 0 || b.Omitted || b.Text != "" {
 				continue
 			}
-			c := pending[t.ID]
 			if c == nil {
-				ids = append(ids, t.ID)
-				c = &cursor{thread: t.ThreadID}
-				pending[t.ID] = c
+				id, thread := t.ID, t.ThreadID
+				if t.TextSource.TurnID != "" {
+					id, thread = t.TextSource.TurnID, t.TextSource.ThreadID
+				}
+				if len(pending[id]) == 0 {
+					ids = append(ids, id)
+				}
+				c = &cursor{thread: thread}
+				pending[id] = append(pending[id], c)
 			}
 			c.blocks = append(c.blocks, b)
 		}
@@ -106,36 +125,39 @@ func (h textHistory) read(ctx context.Context, turns []*TurnView, through uint64
 			return fmt.Errorf("history unavailable for %s blocks", kind)
 		}
 		err := h.journal.TextDeltas(ctx, h.userID, ids, event, through, func(thread, id string, seq uint64, delta string) error {
-			c := pending[id]
-			if c == nil || thread != c.thread || len(c.blocks) == 0 || seq < c.blocks[0].FirstSeq {
-				return nil
-			}
-			block := c.blocks[0]
-			if c.buf.Len() == 0 {
-				if seq != block.FirstSeq {
-					return fmt.Errorf("missing start of %s block at %d", kind, block.FirstSeq)
+			for _, c := range pending[id] {
+				if thread != c.thread || len(c.blocks) == 0 || seq < c.blocks[0].FirstSeq {
+					continue
 				}
-				if len(delta) == block.TextBytes {
-					block.Text = delta
+				block := c.blocks[0]
+				if c.buf.Len() == 0 {
+					if seq != block.FirstSeq {
+						return fmt.Errorf("missing start of %s block at %d", kind, block.FirstSeq)
+					}
+					if len(delta) == block.TextBytes {
+						block.Text = delta
+						c.blocks = c.blocks[1:]
+						continue
+					}
+					c.buf.Grow(block.TextBytes)
+				}
+				c.buf.WriteString(delta)
+				if c.buf.Len() == block.TextBytes {
+					block.Text = c.buf.String()
+					c.buf.Reset()
 					c.blocks = c.blocks[1:]
-					return nil
 				}
-				c.buf.Grow(block.TextBytes)
-			}
-			c.buf.WriteString(delta)
-			if c.buf.Len() == block.TextBytes {
-				block.Text = c.buf.String()
-				c.buf.Reset()
-				c.blocks = c.blocks[1:]
 			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		for _, c := range pending {
-			if len(c.blocks) != 0 {
-				return fmt.Errorf("incomplete %s block at %d", kind, c.blocks[0].FirstSeq)
+		for _, cursors := range pending {
+			for _, c := range cursors {
+				if len(c.blocks) != 0 {
+					return fmt.Errorf("incomplete %s block at %d", kind, c.blocks[0].FirstSeq)
+				}
 			}
 		}
 	}

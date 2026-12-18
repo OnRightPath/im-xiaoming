@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小明白板 · 张量形状里的 2</title>
+<style>
+:root:not([data-theme]) {
+  color-scheme: light;
+  --ink: #16202b; --ink-2: #465363; --rule: #dce1e7;
+  --sheet: #fff; --paper: #f2f4f7; --accent: #2e44c6; --accent-soft: #e8ebfb;
+  --marker: #ffe07a; --ok: #1c7a51; --r-causes: #a04b08;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --ink: #e4e9ef; --ink-2: #abb5c5; --rule: #39404d;
+    --sheet: #191d25; --paper: #11141a; --accent: #91b4ff; --accent-soft: #23304d;
+    --marker: #e3be4a; --ok: #4ec992; --r-causes: #f0a35e;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; color: var(--ink); font: 16px/1.65 var(--font-sans, system-ui, "Noto Sans CJK SC", sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+:root:not([data-theme]) body {
+  padding: clamp(10px, 6vw, 70px) 10px;
+  background: radial-gradient(ellipse at 25% 0%, var(--accent-soft), transparent 70%), var(--paper);
+  background-attachment: fixed;
+}
+main { max-width: 576px; margin: auto; padding: 0 clamp(12px, 5vw, 34px) 18px }
+:root:not([data-theme]) main {
+  background: var(--sheet); border: 1px solid var(--rule); border-radius: 24px;
+  box-shadow: 0 16px 52px #203a6610, 0 2px 6px #203a6606;
+}
+:root[data-theme] main { padding: 0 }
+header, .row, .shape, .tools, .record { display: flex; align-items: center; gap: 10px }
+header { color: var(--ink-2); font-size: 13px; border-bottom: 1px solid var(--rule); padding: 5px 0 }
+.brand { font-weight: 700; color: var(--accent); display: inline-flex; gap: 8px; align-items: center }
+.brand::before { content: ""; width: 13px; height: 13px; border: 2px solid; border-radius: 5px 5px 5px 1px; box-shadow: 3px -3px var(--accent-soft) }
+#reset { margin-left: auto }
+h1 { font-size: clamp(19px, 4.1vw, 24px); letter-spacing: -.025em; line-height: 1.42; margin: 22px 0 8px; text-wrap: balance }
+h1:focus { outline: none }
+p { margin: 0; color: var(--ink-2); font-size: 15px; overflow-wrap: anywhere }
+strong { color: var(--ink) }
+button, input {
+  color: var(--ink); background: var(--sheet); border: 1px solid var(--rule);
+  border-radius: 13px; min-height: 46px; font: inherit; padding: 9px 13px; cursor: pointer;
+}
+button:hover, button:focus-visible, input:focus-visible { border-color: var(--accent); color: var(--accent) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+button:active { background: var(--accent-soft) }
+.link { background: transparent; border: 0; border-radius: 7px; padding: 6px 4px; font-size: 14px; color: var(--ink-2) }
+button.primary { color: var(--sheet); background: var(--accent); border-color: transparent; font-weight: 600 }
+button.primary:hover, button.primary:focus-visible { background: var(--accent); color: var(--sheet) }
+.tools { flex-wrap: wrap; justify-content: center; gap: 0 16px; margin-top: 5px }
+.board {
+  margin: 20px 0; padding: 20px clamp(8px, 4vw, 24px); border-radius: 16px;
+  background: var(--paper) radial-gradient(color-mix(in srgb, var(--ink-2) 14%, transparent) .8px, transparent .9px) center / 15px 15px;
+}
+.record { max-width: 370px; margin: auto; justify-content: center; align-items: stretch; gap: 0 }
+.field {
+  border: 1px solid var(--rule); background: var(--sheet); text-align: center;
+  padding: 9px 1px; min-width: 0; flex: 1; border-radius: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+.field:first-child { border-radius: 12px 0 0 12px }
+.field:last-child { border-radius: 0 12px 12px 0 }
+.field + .field { margin-left: -1px }
+.field span { font-size: 14px; color: var(--ink-2) }
+.field b, .shape, input, .number { font: 600 23px/1.6 var(--font-mono, ui-monospace, monospace) }
+.field small { color: var(--accent); font-size: 13px }
+button.field { position: relative; color: var(--accent) }
+button.field:focus-visible { z-index: 1 }
+button.add { background: var(--accent-soft); border: 1px dashed var(--accent) }
+del { color: var(--ink-2); font-size: 16px; font-weight: 400 }
+mark {
+  background: linear-gradient(transparent 69%, color-mix(in srgb, var(--marker) 65%, transparent) 69%);
+  padding: 0 .12em; color: var(--ink);
+}
+.shape { justify-content: center; gap: 9px; margin-top: 14px }
+.shape b { color: var(--accent) }
+.row > * { flex: 1; min-width: 0 }
+.stack { display: grid; gap: 10px }
+.why { text-align: left; font-size: 15px }
+.note { text-align: center; margin-top: 10px; color: var(--ink-2); font-size: 14px }
+.hint { color: var(--r-causes) }
+input { min-width: 0; width: 24%; max-width: 72px; text-align: center; padding: 4px 0; cursor: text }
+.entry .shape { margin: 0; gap: 4px }
+.entry button { width: 100% }
+footer { margin: 16px auto; color: var(--ink-2); text-align: center; font-size: 12px }
+:root[data-theme] footer { display: none }
+@media(max-width:380px) {
+  .board { padding: 14px 6px; margin: 16px 0 }
+  header { gap: 6px }
+  .field span, .field small { font-size: 12px }
+  .field b, .shape { font-size: 20px }
+  .tools { gap: 0 10px }
+  .link { font-size: 13px }
+  h1 { margin-top: 16px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header><span class="brand">小明白板</span>张量形状<button class="link" id="reset">重新开始</button></header>
+  <section id="lesson" aria-labelledby="question"></section>
+  <noscript>请启用 JavaScript 体验这节课。</noscript>
+</main>
+<footer>离线教学样例 · 使用预设分支，不保存作答</footer>
+<script>
+const lesson = document.getElementById('lesson')
+const initial = () => ({
+  page: 'predict', run: 8, read: 5, prediction: '', helped: false, answers: [], retry: false, result: '', focus: 0,
+})
+let state = initial()
+
+function show(title, detail, body, actions, links = []) {
+  lesson.innerHTML = '<h1 id="question" tabindex="-1">' + title + '</h1><p>' + detail + '</p>' + body
+  for (const [layout, items] of [actions, ['tools', links]]) {
+    if (!items.length) continue
+    const group = document.createElement('div')
+    group.className = layout
+    for (const [label, next, style] of items) {
+      const button = document.createElement('button')
+      button.className = style || (layout === 'tools' ? 'link' : '')
+      button.textContent = label
+      button.onclick = () => go(next)
+      group.append(button)
+    }
+    lesson.append(group)
+  }
+}
+
+function go(next) {
+  state = { ...state, ...(typeof next === 'string' ? { page: next } : next) }
+  render()
+  document.getElementById('question').focus({ preventScroll: true })
+  if (document.querySelector('header').getBoundingClientRect().top < 0) lesson.scrollIntoView({ block: 'start' })
+}
+
+function record(last, change = '', caption = '') {
+  const field = (label, value, key, old) => {
+    let digit = value
+    if (change === key) digit = '<del>' + old + '</del> → <mark>' + value + '</mark>'
+    if (change === 'cover') digit = '＿'
+    const inside = '<span>' + label + '</span><b>' + digit + '</b>'
+    if (change === 'edit' && state.run !== 3 && state.read !== 3) {
+      return '<button class="field" data-edit="' + key + '">' + inside + '<small>改为 3</small></button>'
+    }
+    return '<div class="field">' + inside + '</div>'
+  }
+  const extra = change === 'edit'
+    ? '<button class="field add" data-edit="add"><b>＋</b><small>加一栏</small></button>'
+    : last === 3 ? field('跳绳 / 次', 12, 'skip') : ''
+  return '<div class="board"><div class="record">' +
+    field('跑步 / 圈', state.run, 'run', 2) + field('阅读 / 页', state.read, 'read', 5) + extra +
+    '</div><div class="shape">[ B, T, <b>' + last + '</b> ]</div>' +
+    (caption ? '<p class="note">' + caption + '</p>' : '') + '</div>'
+}
+
+function render() {
+  const demo = ['直接看讲解', 'explain']
+  const help = ['还没想好', 'cover']
+  const apply = ['收起原图，换个例子', 'transfer', 'primary']
+  const end = ['到这里就好', 'finish']
+  switch (state.page) {
+    case 'predict':
+      return show('跑步改成 8 圈，末位填几？',
+        'B 个人各记 T 天。每人每天填两栏，所以原来的形状是 <strong>[B, T, 2]</strong>。',
+        record('?', 'run'), ['row', [2, 5, 8].map(value =>
+          [value, { prediction: value, page: value === 2 ? 'reason' : 'clarify' }, 'number'])], [help, demo])
+    case 'reason':
+      return show('你是怎么得到 2 的？', '选一个最接近你想法的理由。', record(2),
+        ['stack', [['每天要填两栏', 'edit', 'why'], ['这行有两个不同的数', { page: 'same', read: 8 }, 'why']]],
+        [['我是猜的', 'cover'], demo])
+    case 'clarify':
+      return show('你在图里看的是哪一处？', '你填了 ' + state.prediction + '。先弄清楚你数的是什么。', record(state.prediction, '', '这是你刚写的形状'),
+        ['stack', [['我看的是格子里的读数', 'cover', 'why'], ['我在数每天要填几栏', 'count', 'why']]],
+        [['刚刚点错了', 'predict'], demo])
+    case 'count':
+      return show('数栏的思路对了', '从左往右对一次。跑步是第一栏，阅读是第二栏。', record(2),
+        ['stack', [['自己改一次栏数', 'edit', 'primary']]], [end])
+    case 'same':
+      return show('两个数相同了，末位填几？', '你刚才数的是不同的数。现在只把阅读从 5 页改成 8 页。', record('?', 'read'),
+        ['row', [1, 2, 8].map(value => [value, { prediction: value, page: value === 2 ? 'edit' : 'cover' }, 'number'])], [help, demo])
+    case 'cover':
+      return show('盖住数字，还要填几栏？', state.read === 8
+        ? '两个 8 分别记着跑步和阅读。只看栏名，数一数需要填写的位置。'
+        : '先把读数盖住。跑了多少圈可以变，看看每天要填的位置。', record('?', 'cover'),
+        ['row', [1, 2, 8].map(value => [value, value === 2 ? 'edit' : 'explain', 'number'])], [demo])
+    case 'explain':
+      return show('末位的 2 数的是两栏', '跑步占一栏，阅读占一栏。即使两栏都填 8，也要分别记下两个读数。',
+        record(2, '', '形状依次写人数、天数、每天的栏数。'),
+        ['stack', [['我来改一笔', 'edit', 'primary']]], [apply.slice(0, 2), end])
+    case 'edit':
+      show('怎么让末位变成 3？', state.run === 3 || state.read === 3
+        ? '<span class="hint">你把读数改成了 3，每天仍然只填两栏。试试改变栏数。</span>'
+        : state.read === 8 ? '两个 8 仍占两栏。保持人数和天数不变，直接点图修改。' : '保持人数和天数不变，直接点图修改。',
+        record(2, 'edit'), ['row', []], [demo, end])
+      for (const button of lesson.querySelectorAll('[data-edit]')) {
+        const key = button.dataset.edit
+        button.onclick = () => go(key === 'add' ? 'added' : { [key]: 3 })
+      }
+      return
+    case 'added':
+      return show('多记一项，末位就多 1', '你给每人每天加了「跳绳」一栏。现在要填三个位置，人数和天数都没变。',
+        record(3), ['stack', [apply]], [end])
+    case 'transfer':
+    case 'preview':
+      return exercise(state.page === 'preview')
+    case 'finish':
+      return show('先学到这里', '你可以随时回来，在没有原图时试试用这个规律。', '', ['tools', [apply.slice(0, 2)]])
+  }
+}
+
+function exercise(preview) {
+  const problem = preview ? {
+    title: '预览一周后的题',
+    question: '4 本相册各有 7 张照片。每张照片只存宽和高。按「属性、相册、照片」排列，形状怎么写？',
+    axes: ['属性', '相册', '照片'],
+    hints: ['先想一张照片要写几个属性。', '数一共有几本相册。', '只数一本相册里的照片。'],
+    solution: [2, 4, 7],
+    detail: '宽和高占两项，题目把属性放在第一位。再写相册数和每本的照片数。'
+  } : {
+    title: '气象站的数据是什么形状？',
+    question: '6 座气象站各采样 9 次。每次都记录气温、湿度和风速。按「站点、采样次数、指标」排列，写出形状。',
+    axes: ['站点', '采样次数', '指标'],
+    hints: ['先数有几座站。', '只看一座站，它采样几次？', '只看一次采样，要记录哪几项？'],
+    solution: [6, 9, 3],
+    detail: '6 座站，每站 9 次。每次分别填气温、湿度、风速，所以要留 3 个位置。'
+  }
+  if (state.result) {
+    const solved = state.result === 'correct'
+    const status = solved
+      ? state.helped ? '有了提示，你写对了形状' : '这道新题，你独立写对了'
+      : state.result === 'shown' ? '一起看这道题' : '把三个位置逐一对上'
+    const actions = preview
+      ? [['回到开头', initial(), 'primary']]
+      : [['预览一周后的题', { ...initial(), page: 'preview' }, 'primary']]
+    const legend = problem.axes.map((label, index) =>
+      '<div class="field"><span>' + label + '</span><b>' + problem.solution[index] + '</b></div>').join('')
+    const previous = state.result === 'missed'
+      ? '<p class="note">你写的是 [ ' + state.answers.map(Number).join(', ') + ' ]</p>' : ''
+    const boundary = preview ? '这里只是预览。过一周还能不能用，要到时才知道。'
+      : solved ? '刚才数的是每天的栏数，这次是每次采样的指标数。' : '这次看过了解法，可以下次再独立试。'
+    return show(status, problem.detail,
+      '<div class="board"><div class="record">' + legend + '</div><div class="shape">[ ' +
+      problem.solution.join(', ') + ' ]</div>' + previous + '</div><p class="note">' + boundary + '</p>',
+      ['tools', actions])
+  }
+  const fields = problem.axes.map((axis, index) =>
+    '<input id="axis' + index + '" inputmode="numeric" autocomplete="off" required maxlength="3" aria-label="' +
+    axis + '" placeholder="?">').join(', ')
+  const hint = state.helped ? '<p role="status" class="note hint">' +
+    (state.retry ? '再看「' + problem.axes[state.focus] + '」这一位。' : '') +
+    problem.hints[state.focus] + '</p>' : ''
+  show(problem.title, problem.question,
+    '<div class="entry"><div class="board"><div class="shape">[ ' + fields + ' ]</div>' + hint +
+    '</div><button class="primary" type="button">' + (state.retry ? '再核对一次' : '核对我的答案') + '</button></div>',
+    ['tools', []], [...(state.helped ? [] : [['给点提示', { helped: true, focus: preview ? 0 : 2 }]]),
+      ['直接看讲解', { result: 'shown' }]])
+  const inputs = Array.from(lesson.querySelectorAll('input'))
+  for (const [index, input] of inputs.entries()) {
+    input.value = state.answers[index] || ''
+    input.oninput = () => {
+      input.value = input.value.normalize('NFKC').replace(/[^0-9]/g, '')
+      state.answers[index] = input.value
+    }
+    input.onkeydown = event => {
+      if (event.key === 'Enter' && !event.isComposing) checkAnswer()
+    }
+  }
+  function checkAnswer() {
+    if (inputs.some(input => !input.reportValidity())) return
+    const answers = inputs.map(input => input.value)
+    const focus = problem.solution.findIndex((value, index) => Number(answers[index]) !== value)
+    if (focus < 0) return go({ result: 'correct', answers })
+    if (state.retry) return go({ result: 'missed', answers })
+    go({ answers, focus, retry: true, helped: true })
+    document.getElementById('axis' + focus).select()
+  }
+  lesson.querySelector('.entry button').onclick = checkAnswer
+}
+
+document.getElementById('reset').onclick = () => go(initial())
+window.wbGetState = () => state
+window.wbSetState = saved => {
+  state = { ...initial(), ...saved }
+  render()
+}
+render()
+</script>
+</body>
+</html>

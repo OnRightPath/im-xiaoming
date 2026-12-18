@@ -194,10 +194,12 @@ func Build(cfg config.Config) (*Container, error) {
 	}
 
 	// Hydrate persisted per-user privacy toggles into privacyGuard.
-	if users, err := ctrl.ListUsers(); err == nil {
-		for _, u := range users {
-			privacyGuard.SetUserEnabled(u.ID, u.PrivacyEnabled)
-		}
+	users, err := ctrl.ListUsers()
+	if err != nil {
+		return nil, fmt.Errorf("load tenant settings: %w", err)
+	}
+	for _, user := range users {
+		privacyGuard.SetUserEnabled(user.ID, user.PrivacyEnabled)
 	}
 
 	// Production seeds ONLY real verified host ACP agents; studio-agent is only seeded in tests.
@@ -206,6 +208,10 @@ func Build(cfg config.Config) (*Container, error) {
 		slog.Error("isolated profiles unavailable", "err", err)
 	}
 	rt.SetPatchDir(filepath.Join(cfg.DataDir, "private-patches"))
+	if err := rt.RecoverGuestWrites(); err != nil {
+		rt.Close()
+		return nil, fmt.Errorf("recover isolated writes: %w", err)
+	}
 	acp.SeedRelayProfilesFromAgents(ctrl)
 	if cfg.StudioAgentBin == "" {
 		acp.SeedDefaultMCPServers(ctrl)
@@ -218,8 +224,6 @@ func Build(cfg config.Config) (*Container, error) {
 
 	// Start periodic auto-archiving for inactive chat threads (default > 15 days).
 	wb.StartAutoArchive(workbench.DefaultThreadAutoArchiveInterval)
-	// Start kernel-native multi-tenant job scheduler.
-	schedSvc.Start(scheduler.DefaultTickInterval)
 
 	if seq, err := j.LatestSeq(adminUser.ID); err == nil && seq == 0 {
 		firstWSID := "ws-default"
@@ -288,6 +292,15 @@ func Build(cfg config.Config) (*Container, error) {
 	srv := transport.NewServer(cfg, auth, ctrl, j, proj, ws, gate, sb, privacyGuard, rt, wb, pricingSync, quotaReader)
 	srv.SetAgentAuth(agentAuth)
 	srv.SetScheduler(schedSvc)
+	for _, user := range users {
+		if user.Disabled {
+			continue
+		}
+		if _, err := rt.ResumeQueuedThreads(auth.TenantContext(user)); err != nil {
+			slog.Error("resume queued messages", "userID", user.ID, "err", err)
+		}
+	}
+	schedSvc.Start(scheduler.DefaultTickInterval)
 	reaperStop := make(chan struct{})
 	reaperDone := make(chan struct{})
 	startIdleReaper(reaperStop, reaperDone, ctrl, acpAdapter, j, cfg.ACPIdleTTL, cfg.JournalIdleTTL)

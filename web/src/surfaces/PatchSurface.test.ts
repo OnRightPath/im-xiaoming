@@ -44,8 +44,13 @@ it('disables writeback on conflicts and ignores stale previews', async () => {
 it('projects the same review after turn completion, including recovery and rollback', () => {
   const state = createEmptyState()
   const base = { threadId: 'thread', turnId: 'turn', workspaceId: 'ws', actorId: 'worker', ts: review.expires }
-  const kinds = ['turn.started', 'turn.patch', 'turn.completed', 'turn.patch', 'turn.patch']
-  const payloads = [{}, review, {status:'done'}, {...review,status:'applying'}, {...review,status:'reverted'}]
-  kinds.forEach((kind, i) => reduceEvent(state, { ...base, id: String(i), seq: i + 1, kind, payload: payloads[i] }))
+  const events = [
+    { kind: 'turn.started', payload: {} },
+    { kind: 'turn.patch', payload: review },
+    { kind: 'turn.completed', payload: { status: 'done' } },
+    { kind: 'turn.patch', payload: { ...review, status: 'applying' } },
+    { kind: 'turn.patch', payload: { ...review, status: 'reverted' } },
+  ] as const
+  events.forEach((event, index) => reduceEvent(state, { ...base, id: String(index), seq: index + 1, ...event }))
   expect(state.turnsByThread.thread[0].patch?.status).toBe('reverted')
 })

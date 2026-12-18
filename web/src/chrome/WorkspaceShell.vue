@@ -12,6 +12,7 @@ import { useShortcutPreferences } from '@/shortcuts/preferences'
 import { executeCommand, onGlobalKeydown as dispatchGlobalKeydown, registerCommand } from '@/shortcuts/registry'
 import type { CommandId } from '@/shortcuts/bindings'
 import { dispatchCommand } from '@/kernel/protocol'
+import AgendaNotice from './AgendaNotice.vue'
 import FocusThread from '@/thread/FocusThread.vue'
 import ChatSelectionBar from './ChatSelectionBar.vue'
 import LeftRail from './LeftRail.vue'
@@ -212,6 +213,7 @@ onBeforeUnmount(() => {
       <button v-if="scratch.canUndo" type="button" @click="scratch.undo">{{ tr('撤销') }}</button>
     </div>
 
+    <AgendaNotice />
     <ChatSelectionBar />
     <SearchPaletteModal v-if="studio.searchOpen" @close="studio.searchOpen = false" />
     <CreateGroupModal v-if="studio.createGroupOpen" @close="studio.createGroupOpen = false" />

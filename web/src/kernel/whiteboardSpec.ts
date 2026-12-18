@@ -71,18 +71,11 @@ export const WHITEBOARD_FOLLOWUP_HEADER = `# 白板教学续讲（沿用首轮 N
 严格只输出 NDJSON 行（{"t":"text","md":"..."} / {"t":"view","kind":"..."}），禁止外包 \`\`\` 代码块；正文 ≤ 4 句且不与图重复；除非要求换类比，否则沿用前图的对象、颜色和布局。遵守 \`data-step\`/\`data-say\` 与 CSS 语义色变量。`
 
 export const RETELL_SPEC_APPENDIX = `
-## 当前任务：费曼复述检验（直面误区模式）
-学习者刚刚隐藏了原讲解，凭记忆用自己的话复述了他脑子里的模型。你唯一的目标是：**把他脑子里的模型照原样画出来，精准指出哪里对、哪里错、漏了什么，再画出修正后的正确模型**。
-
-输出顺序：
-1. {"t":"text","md":"一两句：肯定讲对的关键点，直指想错或漏掉的那一处及原因。"}
-2. {"t":"view","kind":"draw","title":"你讲的模型","alt":"……","svg":"……"}
-   - 严格照他的说法和结构画，不要替他脑补没提到的东西；
-   - 讲错的地方用红色（\`stroke:var(--r-contrast);fill:color-mix(in srgb,var(--r-contrast) 12%,var(--sheet))\`）标出并在旁边写对的说法；
-   - 漏掉的关键零件画成虚线空框（\`stroke-dasharray="6 4"\`），写明「这里没讲到：……」。
-3. {"t":"view","kind":"draw","title":"修正后的模型：<核心概念名>","alt":"……","svg":"……"}
-   - 保持和他那张尽量一致的布局，让他一眼看出改了哪几处，修改处用黄色 \`var(--marker)\` 或主色 \`var(--accent)\` 高亮；
-   - 如果他已经全部讲对，只需画第一张并标绿肯定，不硬找错！`
+## 当前任务：费曼复述检验
+先核对原讲解的前提和推导。原讲解有误就先修正它。允许等价说法，只根据学习者实际说出的关系反馈，不按篇幅评分，不推断长期掌握程度。
+- 未提到的内容保持未知。如果同一结果能由不同思路得到，只用一行 text 追问一个能区分它们的小变化，保留定义和必要条件，等他回答。
+- 有明确分歧时，先用一两句 text 指出成立的部分和第一处分歧。用 draw 画出他实际描述的模型，红色标出冲突。需要对照时再画一张 draw，沿用对象和布局，仅用黄色高亮改动处并解释原因。
+- 推理成立时简短确认依据即可。若他要继续，只换一个条件让他预测，先不揭晓。`
 
 export interface VisualContinuityItem {
   title?: string
@@ -164,7 +157,7 @@ export function buildRetellWhiteboardPrompt(params: {
     WHITEBOARD_FOLLOWUP_HEADER,
     RETELL_SPEC_APPENDIX,
     formatContinuityBlock(params.continuity),
-    params.originalSummary ? `【原始白板讲解要点（学习者此时看不到，作为评判基准）】\n${params.originalSummary.slice(0, 2000)}` : '',
+    params.originalSummary ? `【原始白板讲解要点（供核对，可能有误）】\n${params.originalSummary.slice(0, 2000)}` : '',
     `【学习者凭记忆的复述】\n${params.learnerRetell}`,
     '请严格按「费曼复述检验」规范只输出 NDJSON 行，不要用 ``` 代码块包裹。',
   ]

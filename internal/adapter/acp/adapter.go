@@ -46,7 +46,7 @@ type Adapter struct {
 
 	mu           sync.Mutex
 	conns        map[poolKey]*connClient
-	guestSlots   chan struct{}
+	guestSlots   guestPool
 	guestRuns    map[*guestRun]struct{}
 	agentAuth    *AgentAuth
 	refreshHost  func(context.Context, string, *store.AgentRecord)
@@ -193,7 +193,6 @@ func NewAdapter(gate *policy.Gate, sb *sandbox.Engine, idleTTL ...time.Duration)
 		nonAdminAuthPolicy: AuthPolicyIsolated,
 		idleTTL:            ttl,
 		conns:              make(map[poolKey]*connClient),
-		guestSlots:         make(chan struct{}, 4),
 		guestRuns:          make(map[*guestRun]struct{}),
 		metaCache:          make(map[string]cachedAgentMeta),
 		authChanging:       make(map[string]bool),
@@ -417,6 +416,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 		return nil, errTurnBusy
 	}
 	if !req.Agent.IsIsolated() && existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy &&
+		existing.titleOnly == (req.Profile == actor.ProfileTitle) &&
 		filepath.Clean(existing.cwd) == cleanWantCWD && (existing.configHash == "" || existing.configHash == wantCfgHash) {
 		existing.inFlight.Add(1)
 		existing.touch()

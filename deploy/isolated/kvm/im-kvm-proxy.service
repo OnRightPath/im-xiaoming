@@ -1,0 +1,11 @@
+[Unit]
+Requires=im-kvm.service im-kvm-proxy.socket
+After=im-kvm.service im-kvm-proxy.socket
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=5min 192.168.243.2:22
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

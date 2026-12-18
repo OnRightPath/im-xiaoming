@@ -291,3 +291,19 @@ func TestAgentOutcomeRequiresFinishedWork(t *testing.T) {
 		require.Contains(t, out.errText, status)
 	}
 }
+
+func TestScheduledContextOwnershipAndConfig(t *testing.T) {
+	svc, _, _, tc, ws := setupTestScheduler(t, &fakeActorTransport{})
+	payload := &store.AgentTurnPayload{SessionMode: store.SessionModeReuse}
+	run := func(jobID, model string) string {
+		t.Helper()
+		id, err := svc.ensureScheduledThread(tc, &store.ScheduledJobRecord{ID: jobID}, payload, ws, "test-agent", model, "medium", store.SessionModeReuse, time.Now())
+		require.NoError(t, err)
+		return id
+	}
+	first := run("a", "one")
+	require.Equal(t, first, run("a", "one"))
+	next := run("a", "two")
+	require.NotEqual(t, first, next)
+	require.NotEqual(t, next, run("b", "two"))
+}

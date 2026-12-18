@@ -16,6 +16,18 @@ const pending = ref(false)
 const error = ref('')
 const files = ref<string[]>([])
 const history = ref(false)
+const confirmed = ref(false)
+const access = computed(() => {
+  const { kind, toolCallId, rawInput } = props.permission
+  if (kind !== 'project.access' || toolCallId || !rawInput || typeof rawInput !== 'object') return
+  return rawInput as { agent?: string, root: string, trees: boolean, target: { remote: string, hosts?: string[], image: string, memoryMiB: number } }
+})
+function grantsDirectory(option: string) {
+  return access.value && (option === 'direct' || option === 'worktree' || option.startsWith('resume-'))
+}
+function requiresConsent(option: string) {
+  return grantsDirectory(option) && !confirmed.value
+}
 const query = ref('')
 const project = computed(() => {
   const { kind, toolCallId, rawInput } = props.permission
@@ -29,6 +41,7 @@ const matches = computed(() => {
 })
 watch(() => props.permission.requestId, () => {
   files.value = []
+  confirmed.value = false
   history.value = pending.value = false
   query.value = error.value = ''
   showInput.value = false
@@ -46,7 +59,7 @@ const formattedInput = computed(() => {
 })
 
 async function decide(optionId: string) {
-  if (pending.value) return
+  if (pending.value || requiresConsent(optionId)) return
   pending.value = true
   error.value = ''
   try {
@@ -54,7 +67,7 @@ async function decide(optionId: string) {
       threadId: props.threadId,
       turnId: props.turnId,
       requestId: props.permission.requestId,
-      optionId,
+      optionId: grantsDirectory(optionId) && history.value ? optionId + '+history' : optionId,
       ...(project.value && optionId === 'allow_once'
         ? { project: { files: [...files.value], history: history.value } }
         : {}),
@@ -77,7 +90,7 @@ async function decide(optionId: string) {
       <ShieldAlert v-if="permission.status === 'pending'" :size="15" class="ic-warn" />
       <ShieldCheck v-else-if="permission.status === 'approved'" :size="15" class="ic-ok" />
       <ShieldOff v-else :size="15" class="ic-deny" />
-      <span class="perm-title">{{ permission.title || tr("PolicyGate 权限审批") }}</span>
+      <span class="perm-title">{{ access?.agent ? tr('{0} · 选择项目访问范围', [access.agent]) : permission.title || tr("PolicyGate 权限审批") }}</span>
       <button
         v-if="formattedInput"
         type="button"
@@ -92,6 +105,23 @@ async function decide(optionId: string) {
         {{ permission.status === 'pending' ? tr("待裁决") : permission.status === 'approved' ? tr("已放行") : tr("已拦截") }}
       </span>
     </div>
+    <fieldset v-if="access && permission.status === 'pending'" class="project-export" :disabled="pending">
+      <legend>KVM · {{ access.target.remote }} · {{ access.target.memoryMiB }} MiB</legend>
+      <div class="project-target">
+        <bdi>{{ access.root }}</bdi><br>
+        {{ access.target.hosts?.join(' · ') || tr('已断网') }} · {{ tr('镜像') }} {{ access.target.image.replace(/^sha256:/, '').slice(0, 12) }}
+      </div>
+      <p>{{ tr('直写会立即修改或删除宿主文件。目录内的 .env、忽略文件和未跟踪文件都可被读取，部分快照无法恢复。') }}</p>
+      <p v-if="access.trees">{{ tr('独立工作树从 HEAD 创建，不含未提交的改动。确认合入后才会修改主项目。') }}</p>
+      <label>
+        <input v-model="confirmed" type="checkbox">
+        {{ tr('允许本对话持续读写所选目录，直到撤销。默认不发送历史。') }}
+      </label>
+      <label>
+        <input v-model="history" type="checkbox">
+        {{ tr('持续授权时附带本次授权下同一代理最近 6 轮对话') }}
+      </label>
+    </fieldset>
     <fieldset v-if="project && permission.status === 'pending'" class="project-export" :disabled="pending">
       <legend>{{ tr("默认只发送当前消息。勾选后才会附带文件和历史。") }}</legend>
       <div v-if="project.target" class="project-target">
@@ -118,7 +148,7 @@ async function decide(optionId: string) {
         </div>
       </details>
     </fieldset>
-    <p v-else-if="permission.status === 'pending'" class="perm-summary">{{ tr("请确认操作范围及影响，再选择是否允许。") }}</p>
+    <p v-else-if="!access && permission.status === 'pending'" class="perm-summary">{{ tr("请确认操作范围及影响，再选择是否允许。") }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="pending && permission.status === 'pending'" role="status">{{ tr("正在提交…") }}</p>
     <pre v-if="showInput && formattedInput" class="perm-raw mono">{{ formattedInput }}</pre>
@@ -126,13 +156,13 @@ async function decide(optionId: string) {
       <button
         v-for="opt in permission.options"
         :key="opt.optionId"
-        :disabled="pending"
+        :disabled="pending || requiresConsent(opt.optionId)"
         type="button"
         class="btn btn-sm"
         :class="opt.optionId.startsWith('reject') ? 'btn-danger' : 'btn-primary'"
         @click="decide(opt.optionId)"
       >
-        {{ opt.name }}
+        {{ access && opt.optionId.startsWith('resume-') ? tr('重新授权工作树 {0}', [opt.optionId.slice(7, 15)]) : access ? tr(opt.name) : opt.name }}
       </button>
     </div>
   </div>
@@ -161,7 +191,7 @@ async function decide(optionId: string) {
 .project-files { max-height: 180px; overflow: auto; }
 .project-files input { flex-shrink: 0; }
 @media (pointer: coarse) {
-  .project-export label, .project-export summary, .project-filter .btn { min-height: 44px; }
+  .project-export label, .project-export summary, .project-filter .btn, .perm-actions .btn { min-height: 44px; }
   .project-export summary { line-height: 32px; }
 }
 .perm-card {

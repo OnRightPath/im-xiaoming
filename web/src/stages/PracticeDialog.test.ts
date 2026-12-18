@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+import { mount, flushPromises } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { expect, it, vi } from 'vitest'
+import { dispatchCommand } from '@/kernel/protocol'
+import { useStudioStore } from '@/stores/studio'
+import { useStageStore } from '@/stores/stageStore'
+import WhiteboardCard from '@/thread/WhiteboardCard.vue'
+import PracticeDialog from './PracticeDialog.vue'
+import { newItem } from './schedule/planning'
+
+vi.mock('@/kernel/protocol', async (load) => ({
+  ...await load<typeof import('@/kernel/protocol')>(),
+  dispatchCommand: vi.fn(),
+}))
+
+it('keeps an explanation private through self-review and sends only an edited question to its original agent', async () => {
+  setActivePinia(createPinia())
+  const studio = useStudioStore()
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  studio.projected.threads = [{
+    id: 'thread', workspaceId: 'ws', kind: 'direct', agentId: 'a', title: 'lesson',
+    running: false, queue: [], updatedAt: '', createdAt: '', model: '', thinkingEffort: '',
+    autoApprove: false, pinned: false, archived: false,
+  }]
+  studio.agents = [{ id: 'a', name: 'Tutor', enabled: true, backend: 'acp' }]
+  studio.activeThreadId = 'thread'
+  const wrapper = mount(PracticeDialog, { props: { seed: {
+    workspaceId: 'ws', threadId: 'thread', topic: '轴序', reflection: {
+      question: '哪个数会变？', reference: '原解只改第二位', source: 't:2',
+    },
+  } } })
+  const click = async (name: string) => {
+    await wrapper.findAll('button').find(b => b.text() === name)!.trigger('click')
+    await flushPromises()
+  }
+  try {
+    expect(wrapper.text()).not.toContain('原解只改第二位')
+    await wrapper.get('textarea').setValue('我猜是第一位')
+    await click('对照原讲解')
+    expect(wrapper.text()).toContain('原解只改第二位')
+    expect(cmd).not.toHaveBeenCalled()
+    cmd.mockResolvedValueOnce({ scratch: { id: 'note' } })
+    await click('存入随记')
+    expect(cmd).toHaveBeenCalledWith('scratch.create', expect.objectContaining({ workspaceId: 'ws', content: '我猜是第一位' }))
+    await click('问当前 Agent')
+    await wrapper.get('textarea').setValue('')
+    expect(wrapper.find('textarea').exists()).toBe(true)
+    await wrapper.get('textarea').setValue('如何理解轴序？')
+    await click('发送给 Tutor')
+    expect(cmd).toHaveBeenCalledTimes(2)
+    expect(cmd).toHaveBeenLastCalledWith('thread.send', expect.objectContaining({
+      threadId: 'thread', content: '如何理解轴序？', practiceAgent: 'a', practiceWorkspace: 'ws',
+    }))
+  } finally { wrapper.unmount() }
+})
+
+it('creates a five minute reminder without a model job or the content of the exercise', () => {
+  const item = newItem({ text: '留五分钟练习', source: { kind: 'learn', ref: 'goal/v1/abc', workspaceId: 'ws' } }, new Date(2026, 1, 27))
+  expect(item.schedule.slot).toEqual({ start: '2026-02-28T19:00', end: '2026-02-28T19:05' })
+  expect(item.actions).toHaveLength(1)
+  expect(item.actions[0]).toMatchObject({ executorKind: 'reminder', anchor: 'start', misfirePolicy: 'skip', payload: {} })
+})
+
+it('offers the first evening after a suggested review time and lets the user edit it', () => {
+  const item = newItem({
+    text: '留五分钟练习', reviewAt: new Date(2026, 2, 6, 20).toISOString(),
+    source: { kind: 'learn', ref: 'goal/v1/abc', workspaceId: 'ws' },
+  }, new Date(2026, 1, 27))
+  expect(item.schedule.slot).toEqual({ start: '2026-03-07T19:00', end: '2026-03-07T19:05' })
+  expect(item.description).toBe('')
+})
+
+it('releases earlier temporary examples even when closed while changing questions', async () => {
+  setActivePinia(createPinia())
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  cmd.mockResolvedValueOnce({ history: [] })
+  const wrapper = mount(PracticeDialog, { props: { seed: { workspaceId: 'ws' } } })
+  await flushPromises()
+  const practice = { task: { id: 'first' }, steps: [] }
+  cmd.mockResolvedValueOnce({ practice })
+  await wrapper.get('button.option').trigger('click')
+  await flushPromises()
+  let finish!: (value: unknown) => void
+  cmd.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  cmd.mockResolvedValue({})
+  await wrapper.findAll('button').find(b => b.text() === '换一题')!.trigger('click')
+  wrapper.unmount()
+  finish({ practice: { task: { id: 'second' }, steps: [] } })
+  await flushPromises()
+  const requests = cmd.mock.calls.map(([, data]) => data).filter(v => v?.action === 'discard')
+  expect(requests.map(v => v?.ids)).toEqual([['first'], ['second']])
+})
+
+it('turns a formula on a real board into a local self-check with visible symbols and hidden reasoning', async () => {
+  setActivePinia(createPinia())
+  const studio = useStudioStore()
+  const stage = useStageStore()
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  studio.projected.threads = [{
+    id: 'th', workspaceId: 'ws', kind: 'direct', agentId: 'a', title: 'board',
+    running: false, queue: [], updatedAt: '', createdAt: '', model: '', thinkingEffort: '',
+    autoApprove: false, pinned: false, archived: false,
+  }]
+  studio.activeThreadId = 'th'
+  const card = mount(WhiteboardCard, { props: { cardKey: 'lesson:1', data: {
+    title: '平均速度', kind: 'formula', svg: '', steps: [], tex: 'v=s/t',
+    parts: [{ sym: 't', means: '用时' }, { sym: 's', means: '路程' }], read: '路程除以用时',
+  } } })
+  try {
+    await card.get('.reflection-action button').trigger('click')
+    expect(stage.practiceSeed).toMatchObject({ workspaceId: 'ws', threadId: 'th', reflection: { source: 'lesson:1' } })
+    const dialog = mount(PracticeDialog, { props: { seed: stage.practiceSeed! } })
+    try {
+      expect(dialog.text()).toContain('用时')
+      expect(dialog.text()).not.toContain('路程除以用时')
+      await dialog.get('.actions .primary').trigger('click')
+      expect(dialog.text()).toContain('路程除以用时')
+      expect(cmd).not.toHaveBeenCalled()
+    } finally { dialog.unmount() }
+  } finally { card.unmount() }
+})
+
+it('carries only the displayed whiteboard step into an editable graph draft', async () => {
+  setActivePinia(createPinia())
+  const studio = useStudioStore()
+  const stage = useStageStore()
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  studio.projected.threads = [{
+    id: 'th', workspaceId: 'ws', kind: 'direct', agentId: 'a', title: 'lesson',
+    running: false, queue: [], updatedAt: '', createdAt: '', model: '', thinkingEffort: '',
+    autoApprove: false, pinned: false, archived: false,
+  }]
+  studio.activeThreadId = 'th'
+  const card = mount(WhiteboardCard, { props: { cardKey: 'board42', data: {
+    kind: 'steps', title: '翻页', steps: [{ say: '旧说法' }, { say: '只改设备数' }],
+    svg: '<svg viewBox="0 0 600 320"><text x="20" y="40">图</text></svg>',
+  } } })
+  try {
+    await card.get('.wb-nav-btn.primary').trigger('click')
+    await card.findAll('button').find(b => b.text() === '加入知识图谱')!.trigger('click')
+    expect(stage.practiceSeed?.graphDraft?.statement).toBe('只改设备数')
+    expect(stage.practiceSeed?.graphDraft?.source).toContain('第 2 步')
+    expect(cmd).not.toHaveBeenCalled()
+  } finally { card.unmount() }
+})
+
+it('drops a stale graph response when a newer withdrawal arrives during loading', async () => {
+  setActivePinia(createPinia())
+  const studio = useStudioStore()
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  cmd.mockResolvedValueOnce({ history: [] })
+  const wrapper = mount(PracticeDialog, { props: { seed: { workspaceId: 'ws' } } })
+  try {
+    await flushPromises()
+    let finish!: (value: unknown) => void
+    cmd.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await wrapper.findAll('button').find(b => b.text() === '我的知识图谱')!.trigger('click')
+    studio.projected.recentEvents.unshift({ seq: 8, id: 'updated', ts: '', kind: 'learn.graph.revised', workspaceId: 'ws', payload: {} })
+    await flushPromises()
+    finish({ seq: 7, revision: 7, graph: { mentions: { x: { id: 'x', name: '撤回了' } }, mappings: {} },
+      route: { focus: 'x', members: ['x'], reason: '失效建议' } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('失效建议')
+    expect(wrapper.text()).toContain('刷新图谱')
+  } finally { wrapper.unmount() }
+})

@@ -54,7 +54,7 @@ export interface CreateThreadOptions {
   keepWhiteboard?: boolean
 }
 
-function makeClientId(): string {
+export function makeClientId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
   }
@@ -213,18 +213,11 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
   }
 
-  async function selectThread(threadId: string, opts: { persist?: boolean; force?: boolean } = {}) {
-    cancelEarlier()
-    selectThreadAbort?.abort()
-    loadingHistory = undefined
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
-    selectThreadAbort = ctrl
-    const reqSeq = ++selectThreadSeq
-
+  function activateThread(threadId: string, persist = true) {
     activeThreadId.value = threadId
     threadLoadError.value = ''
     markThreadReviewed(threadId)
-    if (opts.persist !== false) {
+    if (persist) {
       const wsForThread =
         threadById.value.get(threadId)?.workspaceId || deps.activeWorkspaceId.value
       if (wsForThread) {
@@ -234,7 +227,15 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         })
       }
     }
+  }
 
+  async function selectThread(threadId: string, opts: { persist?: boolean; force?: boolean; waitForHistory?: boolean } = {}) {
+    cancelEarlier()
+    selectThreadAbort?.abort()
+    loadingHistory = undefined
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    selectThreadAbort = ctrl
+    const reqSeq = ++selectThreadSeq
     const hasCachedTurns = Object.prototype.hasOwnProperty.call(projected.turnsByThread, threadId)
     const hydratedSeq = projected.hydratedSeqByThread[threadId] || 0
     const cacheFresh =
@@ -242,6 +243,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       hasCachedTurns &&
       hydratedSeq > 0 &&
       (deps.wsConnected.value || hydratedSeq >= projected.lastSeq)
+    if (!opts.waitForHistory || cacheFresh) activateThread(threadId, opts.persist)
     if (cacheFresh) {
       loadingThreadId.value = ''
       pruneThreadCache(threadId)
@@ -258,6 +260,10 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       loadingThreadId.value = ''
     }
 
+    const visibleThread = activeThreadId.value
+    const intent = createIntentSeq
+    const current = () => reqSeq === selectThreadSeq && activeThreadId.value === visibleThread &&
+      (!opts.waitForHistory || intent === createIntentSeq)
     const requestCursor = projected.lastSeq
     const deleted = new Set<string>()
     const events: JournalEvent[] = []
@@ -272,9 +278,9 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         throw new Error(tr("会话数据格式异常"))
       }
     } catch (e: unknown) {
-      if ((e as { name?: string })?.name === 'AbortError' || reqSeq !== selectThreadSeq || activeThreadId.value !== threadId) return
+      if ((e as { name?: string })?.name === 'AbortError' || !current()) return
       const msg = e instanceof Error && e.message ? e.message : tr("加载会话内容失败")
-      threadLoadError.value = msg
+      if (!opts.waitForHistory) threadLoadError.value = msg
       deps.setError(tr("加载会话失败：{0}", [msg]))
       return
     } finally {
@@ -283,7 +289,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         loadingThreadId.value = ''
       }
     }
-    if (reqSeq !== selectThreadSeq || activeThreadId.value !== threadId) return
+    if (!current()) return
     const turns = deleted.size ? res.turns.filter((t) => !deleted.has(t.id)) : res.turns
     if (res.seq && res.seq < (projected.hydratedSeqByThread[threadId] || 0)) return
     earlierCursor.value[threadId] = res.hasMore ? res.before || '' : ''
@@ -319,6 +325,9 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       if (pendingSends.size === 0) poppedQueueIds.clear()
     }
     applyThreadHistory(projected, threadId, turns, res.seq ?? 0, pendingSends, newerTurns, Boolean(res.hasMore))
+    // Switch with the first page already in place so the scroll watcher
+    // pins the branch point on its first render, without an empty frame.
+    if (opts.waitForHistory) activateThread(threadId, opts.persist)
     pruneThreadCache(threadId)
     const th = threadById.value.get(threadId)
     if (th?.agentId) {
@@ -636,21 +645,25 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   }
 
   async function forkThread(upToTurnId?: string, excludeTurn = false) {
-    if (!activeThreadId.value) return ''
+    const source = activeThreadId.value
+    if (!source) return ''
+    const selection = selectThreadSeq
+    const intent = ++createIntentSeq
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
       const res = await dispatchCommand<{ thread?: ThreadView }>('thread.fork', {
-        threadId: activeThreadId.value,
+        threadId: source,
         upToTurnId: upToTurnId || '',
         ...(excludeTurn ? { excludeTurn: true } : {}),
       })
       if (epoch !== deps.sessionEpoch.value) return ''
       if (res.thread?.id) {
         upsertThreadLocally(projected, res.thread)
+        if (source !== activeThreadId.value || selection !== selectThreadSeq || intent !== createIntentSeq) return ''
         deps.closeSpoke()
-        await selectThread(res.thread.id, { force: true })
-        return res.thread.id
+        await selectThread(res.thread.id, { force: true, waitForHistory: true })
+        return epoch === deps.sessionEpoch.value && activeThreadId.value === res.thread.id ? res.thread.id : ''
       }
       return ''
     } catch (e: unknown) {

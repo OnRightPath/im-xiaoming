@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { lastFileChange } from '@/kernel/workspaceEvents'
 import { t as tr } from '@/i18n'
 import { usePreviewRecovery } from '@/surfaces/usePreviewRecovery'
 import { computed, defineAsyncComponent, onBeforeUnmount, onErrorCaptured, onMounted, ref, watch } from 'vue'
@@ -85,6 +86,8 @@ const saving = ref(false)
 const creating = ref(false)
 let workspaceVersion = 0
 let fileVersion = 0
+let baseVersion: string | undefined
+const draftDirty = ref(false)
 let saveVersion = 0
 const preferSource = ref(false)
 const aiUpdatedBadge = ref(false)
@@ -186,6 +189,7 @@ async function openFileInternal(path: string, isAutoRefresh = false, line?: numb
   const reqSeq = ++openFileSeq
   if (!isAutoRefresh) {
     fileVersion++
+    draftDirty.value = false
     saving.value = false
     pointing.activePick.value = null
     studio.activeFilePath = ''
@@ -200,6 +204,7 @@ async function openFileInternal(path: string, isAutoRefresh = false, line?: numb
       ctrl ? { signal: ctrl.signal } : undefined,
     )
     if (reqSeq !== openFileSeq || wsId !== studio.activeWorkspace?.id) return
+    if (isAutoRefresh && draftDirty.value) return
     if (res.kind === 'dir') {
       const dirPath = res.path === '.' ? '' : res.path || ''
       if (!dirPath.startsWith('/')) {
@@ -215,6 +220,7 @@ async function openFileInternal(path: string, isAutoRefresh = false, line?: numb
     const changed = isAutoRefresh && (res.kind === 'text' || res.kind === 'spreadsheet') && typeof res.content === 'string' && res.content !== fileContent.value
     studio.activeFilePath = resolvedPath
     fileWorkspaceId.value = wsId
+    baseVersion = res.version
     fileKind.value = res.kind || 'text'
     fileRawUrl.value = res.rawUrl || ''
     filePreviewUrl.value = res.previewUrl || ''
@@ -283,12 +289,16 @@ async function handleDirectEdit(nextContent: string) {
   openFileSeq++
   saving.value = true
   try {
-    await dispatchCommand('workspace.file.write', {
+    const saved = await dispatchCommand<{ version: string }>('workspace.file.write', {
       workspaceId: wsId,
       path: studio.activeFilePath,
       content: nextContent,
+      version: baseVersion,
     })
-    if (fileVersion === version) fileContent.value = nextContent
+    if (fileVersion === version) {
+      baseVersion = saved.version
+      fileContent.value = nextContent
+    }
   } catch (e: any) {
     if (fileVersion === version) studio.setError(e?.message || tr("保存失败"))
   } finally {
@@ -544,7 +554,7 @@ function scheduleSurfaceEventRefresh() {
     eventRefreshTimer = null
     if (stage.canvasLens !== 'files') return
     void loadDir(currentDir.value).catch(() => {})
-    if (studio.activeFilePath && !loadingFile.value && !saving.value) void openFileInternal(studio.activeFilePath, true).catch(() => {})
+    if (studio.activeFilePath && !loadingFile.value && !saving.value && !draftDirty.value) void openFileInternal(studio.activeFilePath, true).catch(() => {})
   }, 180)
 }
 
@@ -562,21 +572,9 @@ watch(
 )
 
 watch(
-  () => studio.projected.recentEvents[0]?.seq,
-  () => {
-    if (stage.canvasLens !== 'files') return
-    const latest = studio.projected.recentEvents[0]
-    if (!latest) return
-    if (
-      latest.kind === 'workspace.file_mutated' ||
-      latest.kind === 'turn.patch' ||
-      latest.kind === 'snapshot.created' ||
-      latest.kind === 'snapshot.restored'
-    ) {
-      const wsId = fileWorkspaceId.value || studio.activeWorkspace?.id || ''
-      if (latest.workspaceId && wsId && latest.workspaceId !== wsId) return
-      scheduleSurfaceEventRefresh()
-    }
+  () => lastFileChange(studio.projected.recentEvents, fileWorkspaceId.value || studio.activeWorkspace?.id),
+  event => {
+    if (event && stage.canvasLens === 'files') scheduleSurfaceEventRefresh()
   },
 )
 
@@ -902,6 +900,7 @@ onBeforeUnmount(() => {
             :saving="saving"
             @pick="(p) => { pointing.focusedAnchorId.value = ''; pointing.activePick.value = p }"
             @direct-edit="handleDirectEdit"
+            @dirty="draftDirty = $event"
             @focus-anchor="(id) => (pointing.focusedAnchorId.value = id)"
             @open-file-ref="({ path, line }) => studio.openFile(path, line)"
             @toggle-diff="pointing.showInlineDiff.value = !pointing.showInlineDiff.value"
@@ -916,6 +915,7 @@ onBeforeUnmount(() => {
             :preview-url="filePreviewUrl"
             :read-only="isReadOnlyExternal"
             @pick="(p) => { pointing.focusedAnchorId.value = ''; pointing.activePick.value = p }"
+            @dirty="draftDirty = $event"
             @updated="(doc) => { docxDoc = doc }"
           />
 

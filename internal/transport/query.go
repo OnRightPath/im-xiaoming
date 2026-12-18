@@ -86,7 +86,7 @@ func (s *Server) HandleQueryThread(w http.ResponseWriter, r *http.Request, tc *t
 		return
 	}
 	th, ok := st.GetThread(id)
-	if !ok {
+	if !ok || th.ScheduledJobID != "" {
 		writeErr(w, http.StatusNotFound, "thread not found")
 		return
 	}
@@ -132,6 +132,20 @@ func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, t
 	if toolCallID == "" || (threadID == "" && turnID == "") {
 		writeErr(w, http.StatusBadRequest, "threadId/turnId and toolCallId required")
 		return
+	}
+	if s.proj != nil {
+		state, err := s.proj.StateFor(tc.UserID)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		if threadID == "" {
+			threadID, _, _, _ = state.TurnIdentity(turnID)
+		}
+		if thread, ok := state.GetThread(threadID); !ok || thread.ScheduledJobID != "" {
+			writeErr(w, http.StatusNotFound, "tool call not found")
+			return
+		}
 	}
 	payloads, err := s.journal.ToolEvents(tc.UserID, threadID, turnID, toolCallID)
 	if err != nil {
@@ -184,6 +198,9 @@ func (s *Server) HandleQueryEvents(w http.ResponseWriter, r *http.Request, tc *t
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for i := range evs {
+		evs[i] = publicEvent(evs[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": evs})
 }
@@ -435,6 +452,7 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 		if (ext == ".csv" || ext == ".tsv") && info.Size() <= maxTextFilePreviewBytes {
 			if raw, _, readErr := tenant.ReadRegularFileFromRoot(root, relInside, maxTextFilePreviewBytes); readErr == nil && !preview.IsBinaryContent(raw) {
 				resp["content"] = string(raw)
+				resp["version"] = tenant.FileVersion(raw)
 			}
 		}
 		writeJSON(w, http.StatusOK, resp)
@@ -499,7 +517,7 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": displayPath, "kind": "text", "size": size, "rawUrl": rawURL, "content": string(raw)})
+	writeJSON(w, http.StatusOK, map[string]any{"path": displayPath, "kind": "text", "size": size, "rawUrl": rawURL, "content": string(raw), "version": tenant.FileVersion(raw)})
 }
 
 func (s *Server) HandleQueryFileRaw(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -643,12 +661,12 @@ func (s *Server) HandleQueryGitDiff(w http.ResponseWriter, r *http.Request, tc *
 		writeDomainErr(w, err)
 		return
 	}
-	files, diffText, err := s.workspace.DiffSnapshots(r.Context(), tc, dir, fromOID, toOID)
+	preview, err := s.workspace.PreviewChanges(r.Context(), tc, dir, fromOID, toOID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": files, "diff": diffText})
+	writeJSON(w, http.StatusOK, preview)
 }
 
 const maxSkillFileBytes = 256 * 1024 // 256KB max SKILL.md size

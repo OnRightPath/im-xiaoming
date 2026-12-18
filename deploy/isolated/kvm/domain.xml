@@ -1,0 +1,41 @@
+<domain type="kvm">
+  <name>im-kvm</name>
+  <memory unit="MiB">3072</memory>
+  <memoryBacking>
+    <source type="memfd"/>
+    <access mode="shared"/>
+    <allocation mode="ondemand"/>
+  </memoryBacking>
+  <vcpu>4</vcpu>
+  <os><type arch="x86_64" machine="q35">hvm</type></os>
+  <features><acpi/><apic/></features>
+  <cpu mode="custom" match="exact">
+    <model fallback="forbid">EPYC-Rome-v2</model>
+    <feature policy="disable" name="svm"/>
+    <feature policy="disable" name="vmx"/>
+  </cpu>
+  <devices>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="qcow2"/>
+      <source file="/var/lib/libvirt/images/im-kvm.qcow2"/>
+      <target dev="vda" bus="virtio"/>
+    </disk>
+    <interface type="network">
+      <source network="im-management"/>
+      <model type="virtio"/>
+    </interface>
+    <filesystem type="mount" accessmode="passthrough">
+      <driver type="virtiofs"/>
+      <binary><cache mode="none"/></binary>
+      <source dir="/srv/projects/demo"/>
+      <target dir="demo"/>
+    </filesystem>
+    <filesystem type="mount" accessmode="passthrough">
+      <driver type="virtiofs"/>
+      <binary><cache mode="none"/></binary>
+      <source dir="/srv/projects/demo-trees"/>
+      <target dir="demo-trees"/>
+    </filesystem>
+    <memballoon model="virtio" freePageReporting="on"/>
+  </devices>
+</domain>

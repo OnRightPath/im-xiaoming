@@ -25,6 +25,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   pick: [p: PointPick]
   directEdit: [content: string]
+  dirty: [value: boolean]
   focusAnchor: [id: string]
   openFileRef: [payload: { path: string; line?: number }]
   toggleDiff: []
@@ -62,6 +63,7 @@ watch(
 const LINE_CHUNK_SIZE = 50
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(props.filePath))
 const dirty = computed(() => draft.value !== props.content)
+watch(dirty, value => emit('dirty', value), { flush: 'sync' })
 const lines = computed(() => props.content.split('\n'))
 const lineChunks = computed(() => {
   const list = lines.value

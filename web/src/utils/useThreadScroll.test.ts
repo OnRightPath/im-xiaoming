@@ -164,6 +164,27 @@ describe('threadScrollPhysics', () => {
 })
 
 describe('useThreadScroll', () => {
+  it('keeps a selected turn below the plan while new output arrives', async () => {
+    const host = mountComposable([makeTurn({ id: 'old' })], true)
+    const viewport = createMockScrollContainer({ clientHeight: 400, scrollHeight: 1400 })
+    viewport.el.style.paddingTop = '100px'
+    const content = document.createElement('div')
+    const row = document.createElement('article')
+    row.dataset.turnId = 'old'
+    row.getBoundingClientRect = () => new DOMRect(0, 350 - viewport.el.scrollTop, 100, 40)
+    content.append(row)
+    viewport.el.append(content)
+    host.scrollEl.value = viewport.el
+    host.contentEl.value = content
+    await nextTick()
+    host.api.scrollToTurn('old')
+    host.turns.value.push(makeTurn({ id: 'new', status: 'streaming' }))
+    await nextTick()
+    expect(viewport.el.scrollTop).toBe(250)
+    expect(host.api.autoFollow.value).toBe(false)
+    host.wrapper.unmount()
+  })
+
   it('glides smoothly to top and bottom with playful crouch and spring cushion, then clears transform', async () => {
     vi.useFakeTimers()
     try {

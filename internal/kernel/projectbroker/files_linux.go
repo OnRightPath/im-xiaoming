@@ -17,6 +17,16 @@ import (
 var errUnsafe = errors.New("unsafe project file")
 
 type Identity struct{ Dev, Ino uint64 }
+
+func DirectoryIdentity(dir string) (Identity, error) {
+	root, err := openProject(dir)
+	if err != nil {
+		return Identity{}, err
+	}
+	defer root.Close()
+	return root.identity, nil
+}
+
 type project struct {
 	*os.File
 	identity Identity

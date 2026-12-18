@@ -29,8 +29,8 @@ type turnStream struct {
 func newTurnStream(log turnJournal, gate *policy.Gate, cancel context.CancelFunc) *turnStream {
 	s := &turnStream{log: log, policy: gate, cancel: cancel, observedByID: map[string]*observedAskTool{}}
 	s.batcher = newDeltaBatcher(
-		func(chunk string) { s.write(journal.EventTurnTextDelta, map[string]string{"text": chunk}) },
-		func(chunk string) { s.write(journal.EventTurnThoughtDelta, map[string]string{"text": chunk}) },
+		func(chunk string) { s.write(journal.EventTurnTextDelta, journal.TextDelta{Text: chunk}) },
+		func(chunk string) { s.write(journal.EventTurnThoughtDelta, journal.TextDelta{Text: chunk}) },
 	)
 	s.toolBatcher = newToolEventBatcher(func(payload map[string]any) {
 		s.batcher.Flush()

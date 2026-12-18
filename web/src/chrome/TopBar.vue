@@ -35,6 +35,7 @@ const segSheen = ref(false)
 let segSheenTimer: ReturnType<typeof setTimeout> | null = null
 const cancellingRun = ref(false)
 
+const showThreadContext = computed(() => stage.activeSpoke !== 'schedule' || stage.companionOpen)
 const showRunActions = computed(
   () => Boolean(studio.activeThread?.running) && stage.spokeOpen && !stage.companionOpen,
 )
@@ -345,17 +346,14 @@ watch(activeQuickLensIdx, (next, prev) => {
         @keydown="onRenameKeydown"
         @blur="commitRename"
       />
-      <button
-        v-else
-        type="button"
-        class="mobile-title-btn mobile-title-island"
+      <div
+        v-else-if="showThreadContext"
+        class="mobile-title-island"
         data-kyant-glass="topbar"
-        data-native-no-drag="true"
-        @click="toggleMobileMore"
       >
         <span class="mobile-thread-heading">{{ studio.activeThread?.title || 'im 小明' }}</span>
         <span v-if="!studio.wsConnected" class="reconn-tag">{{ tr("重连") }}</span>
-      </button>
+      </div>
     </div>
 
     <div
@@ -422,12 +420,13 @@ watch(activeQuickLensIdx, (next, prev) => {
         </button>
         <button
           type="button"
+          v-if="stage.activeSpoke !== 'scratch'"
           class="mobile-tool-tile"
-          :class="{ active: stage.activeSpoke === 'scratch', 'has-items': scratch.openCount > 0 }"
+          :class="{ 'has-items': scratch.openCount > 0 }"
           @click="mobileOpenScratch"
         >
           <BookmarkPlus :size="16" />
-          <span>{{ tr("草稿") }}<em v-if="scratch.openCount > 0" class="tile-cnt mono">{{ scratch.openCount }}</em></span>
+          <span>{{ tr("随记") }}<em v-if="scratch.openCount > 0" class="tile-cnt mono">{{ scratch.openCount }}</em></span>
         </button>
         <button
           type="button"
@@ -528,6 +527,7 @@ watch(activeQuickLensIdx, (next, prev) => {
 
       <!-- Island 2: Session Context Crystal Capsule (Directory · Title — adaptive width) -->
       <div
+        v-if="showThreadContext"
         class="top-glass-island top-context-island"
         :class="{
           'is-editing': editingTitle,
@@ -684,9 +684,10 @@ watch(activeQuickLensIdx, (next, prev) => {
     <div v-if="stage.activeSpoke !== 'canvas'" class="bar-right" data-native-no-drag="true">
       <button
         type="button"
+        v-if="stage.spokeOpen && !stage.companionOpen && stage.activeSpoke !== 'scratch'"
         class="scratch-entry-pill"
-        :class="{ active: stage.activeSpoke === 'scratch', 'has-items': scratch.openCount > 0 }"
-        :title="tr('灵感草稿区 ({0})', [keyLabel('scratch.toggle')])"
+        :class="{ 'has-items': scratch.openCount > 0 }"
+        :title="tr('随记 ({0})', [keyLabel('scratch.toggle')])"
         @click="stage.toggleScratch()"
       >
         <BookmarkPlus :size="13.5" />
@@ -1328,8 +1329,7 @@ watch(activeQuickLensIdx, (next, prev) => {
   flex-shrink: 0;
   transition: background 140ms var(--ease-out), color 140ms var(--ease-out), transform 160ms var(--ease-liquid);
 }
-.scratch-entry-pill:hover,
-.scratch-entry-pill.active {
+.scratch-entry-pill:hover {
   background: var(--glass-pill-active-bg);
   color: var(--accent-color);
 }
@@ -1374,10 +1374,6 @@ watch(activeQuickLensIdx, (next, prev) => {
     -webkit-backdrop-filter: var(--glass-blur-pill);
     color: var(--vibrancy-text-primary, var(--ink-primary));
     transition: background 140ms var(--ease-out), transform 160ms var(--ease-liquid);
-  }
-  .mobile-title-island:active {
-    background: var(--glass-pill-bg-hover);
-    transform: scale(1.02);
   }
   .mobile-thread-heading {
     font-size: var(--ui-font-title);

@@ -1,7 +1,33 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
+import { dispatchCommand } from '@/kernel/protocol'
 import DocxSurface from './DocxSurface.vue'
+
+vi.mock('@/kernel/protocol', () => ({ dispatchCommand: vi.fn() }))
+
+it('binds edits to the opened document and drops late saves after navigation', async () => {
+  const documentModel = { version: 'first', blocks: [{ id: 'p-0', text: 'first' }] }
+  const wrapper = mount(DocxSurface, { props: { workspaceId: 'ws', filePath: 'one.docx', documentModel } })
+  await wrapper.get('.blk-view').trigger('dblclick')
+  await wrapper.get('textarea').setValue('draft')
+  expect(wrapper.emitted('dirty')).toEqual([[true]])
+  await wrapper.setProps({ documentModel: { ...documentModel, version: 'newer' } })
+  let finish!: () => void
+  vi.mocked(dispatchCommand).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ document: { version: 'saved' } })
+  }))
+  await wrapper.get('.blk-ops .btn-primary').trigger('click')
+  expect(dispatchCommand).toHaveBeenCalledWith('docx.apply_edits', expect.objectContaining({
+    workspaceId: 'ws', path: 'one.docx', version: 'first', edits: [{ blockId: 'p-0', newText: 'draft' }],
+  }))
+  await wrapper.setProps({ filePath: 'two.docx' })
+  finish()
+  await flushPromises()
+  expect(wrapper.emitted('updated')).toBeUndefined()
+  expect(wrapper.emitted('dirty')?.at(-1)).toEqual([false])
+  wrapper.unmount()
+})
 
 const render = vi.hoisted(() => vi.fn())
 vi.mock('docx-preview', () => ({ renderAsync: render }))
