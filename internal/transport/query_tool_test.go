@@ -41,3 +41,53 @@ func TestHandleQueryThreadToolReadsFullDetailFromJournal(t *testing.T) {
 	server.HandleQueryThreadTool(wrong, httptest.NewRequest("GET", "/api/query/thread/tool?threadId=other&turnId=turn&toolCallId=tool", nil), &tenant.Context{UserID: 1})
 	require.Equal(t, 404, wrong.Code)
 }
+
+func TestThreadPageAndLegacyHistory(t *testing.T) {
+	j := journal.NewEngine(t.TempDir())
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+	server := &Server{journal: j, proj: p}
+	add := func(kind journal.EventKind, id string, data any) {
+		_, err := j.AppendForUser(1, kind, "ws", "th", id, "a", data)
+		require.NoError(t, err)
+	}
+	add(journal.EventThreadCreated, "", projection.ThreadView{ID: "th", WorkspaceID: "ws"})
+	add(journal.EventTurnUserMessage, "first", projection.UserMessage{Content: "first"})
+	add(journal.EventTurnUserMessage, "question", projection.UserMessage{Content: "question"})
+	add(journal.EventTurnStarted, "answer", nil)
+	add(journal.EventTurnTextDelta, "answer", map[string]string{"text": "answer"})
+	add(journal.EventTurnCompleted, "answer", nil)
+	type response struct {
+		Turns   []projection.TurnView
+		HasMore bool
+		Before  string
+	}
+	get := func(query string, status int) response {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/api/query/thread?id=th"+query, nil)
+		server.HandleQueryThread(w, r, &tenant.Context{UserID: 1})
+		require.Equal(t, status, w.Code, w.Body.String())
+		var body response
+		if status == 200 {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		}
+		return body
+	}
+	for _, query := range []string{"", "&full=1&limit=1"} {
+		full := get(query, 200)
+		require.Len(t, full.Turns, 3)
+		require.Equal(t, "answer", full.Turns[2].Content)
+	}
+	page := get("&limit=1", 200)
+	require.True(t, page.HasMore)
+	require.NotEmpty(t, page.Before)
+	require.Len(t, page.Turns, 2)
+	require.Equal(t, "question", page.Turns[0].ID)
+	older := get("&before="+page.Before, 200)
+	require.Len(t, older.Turns, 1)
+	require.Equal(t, "first", older.Turns[0].ID)
+	require.False(t, older.HasMore)
+	get("&before=bad", 400)
+	get("&limit=201", 400)
+}

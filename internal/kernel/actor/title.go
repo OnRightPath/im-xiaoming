@@ -13,6 +13,7 @@ import (
 
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/grouprouting"
 	"im-xiaoming/internal/pkg/runner"
@@ -186,7 +187,8 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 	if !ok {
 		return "", fmt.Errorf("%w: thread not found", policy.ErrNotFound)
 	}
-	turns, _ := st.ThreadTimeline(threadID)
+	page := st.ThreadSnapshot(threadID)
+	turns := page.Turns
 	if len(turns) == 0 {
 		return th.Title, errors.New("no messages in thread")
 	}
@@ -239,7 +241,7 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 	var excerptParts []string
 	var firstUserMsg string
 	runeBudget := maxTitleExcerptRunes
-	for _, t := range turns {
+	err = page.VisitText(ctx, turns, func(t *projection.TurnView) bool {
 		body := strings.TrimSpace(t.Content)
 		if ag.IsIsolated() {
 			body = isolatedText(body, cwd)
@@ -248,7 +250,7 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 			body = grouprouting.StripProtocolTags(body)
 		}
 		if body == "" {
-			continue
+			return true
 		}
 		if t.Role == "user" && firstUserMsg == "" {
 			firstUserMsg = body
@@ -263,13 +265,14 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 		line := role + ": " + body
 		rc := utf8.RuneCountInString(line)
 		if rc > runeBudget && len(excerptParts) > 0 {
-			break
+			return false
 		}
 		excerptParts = append(excerptParts, line)
 		runeBudget -= rc
-		if len(excerptParts) >= 4 || runeBudget <= 0 {
-			break
-		}
+		return len(excerptParts) < 4 && runeBudget > 0
+	})
+	if err != nil {
+		return "", err
 	}
 	if len(excerptParts) == 0 {
 		return th.Title, errors.New("no text content to title")

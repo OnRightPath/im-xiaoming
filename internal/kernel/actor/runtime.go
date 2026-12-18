@@ -1050,7 +1050,12 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 
 	priorAskToolIDs := r.priorAskToolIDs(tc.UserID, th.ID, ag.ID)
 	if grant == nil {
-		prompts = r.preparePrompts(ctx, tc, th, ag, cwd, userTurnID, turnID, prompt, callablePeers, relay)
+		var err error
+		prompts, err = r.preparePrompts(ctx, tc, th, ag, cwd, userTurnID, turnID, prompt, callablePeers, relay)
+		if err != nil {
+			log.fail(err)
+			return actorTurnOutcome{}
+		}
 	}
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()

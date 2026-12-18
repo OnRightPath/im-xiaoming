@@ -134,7 +134,7 @@ func TestProjection_GroupPerAgentSessionsAndCheckpointing(t *testing.T) {
 	}
 	p.Close()
 
-	cpSeq, _, found, err := j.LoadCheckpoint(1, 8)
+	cpSeq, _, found, err := j.LoadCheckpoint(1, 9)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.GreaterOrEqual(t, cpSeq, uint64(100))
@@ -726,7 +726,7 @@ func TestProjection_RejectsMismatchedAndAheadCheckpointsWithoutSkippingOrSuppres
 		require.NoError(t, j1.Close())
 
 		// Write a sidecar claiming header seq=6 while JSON body only reflects seq=2 (missing u-2..u-5).
-		badPath := writeSidecarForTest(t, dir, 1, 8, 6, []byte(`{"lastSeq":2,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Stale"}}}`))
+		badPath := writeSidecarForTest(t, dir, 1, 9, 6, []byte(`{"lastSeq":2,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Stale"}}}`))
 
 		j2 := journal.NewEngine(dir)
 		defer j2.Close()
@@ -754,7 +754,7 @@ func TestProjection_RejectsMismatchedAndAheadCheckpointsWithoutSkippingOrSuppres
 		require.NoError(t, j1.Close())
 
 		// Sidecar from a newer snapshot (seq 20) survives next to an older restored DB (max seq 2).
-		aheadPath := writeSidecarForTest(t, dir, 1, 8, 20, []byte(`{"lastSeq":20,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Ghost"}}}`))
+		aheadPath := writeSidecarForTest(t, dir, 1, 9, 20, []byte(`{"lastSeq":20,"threads":{"th-1":{"id":"th-1","workspaceId":"ws-1","title":"Ghost"}}}`))
 
 		j2 := journal.NewEngine(dir)
 		defer j2.Close()
@@ -778,7 +778,7 @@ func TestProjection_RejectsMismatchedAndAheadCheckpointsWithoutSkippingOrSuppres
 
 		// Closing projection must successfully persist a valid replacement checkpoint at seq 3.
 		p2.Close()
-		cpSeq, _, found, err := j2.LoadCheckpoint(1, 8)
+		cpSeq, _, found, err := j2.LoadCheckpoint(1, 9)
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, uint64(3), cpSeq)
@@ -938,7 +938,7 @@ func TestProjection_StoresToolActionSummaryAndLoadsDetailsOnDemand(t *testing.T)
 	require.Equal(t, "internal/kernel/main.go", unmodified[0].Tools[0].ActionContext.Paths[0].Path, "timeline copies must not alias projection state")
 
 	p.Close()
-	_, checkpoint, found, err := j.LoadCheckpoint(1, 8)
+	_, checkpoint, found, err := j.LoadCheckpoint(1, 9)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.NotContains(t, string(checkpoint), largeOutput[:1024])
@@ -1106,7 +1106,7 @@ func TestProjection_RecoversUnstartedAwaitingUserTurnsAcrossRestartAndCheckpoint
 
 		// Closing p1 writes a checkpoint containing awaitingStart at seq=2.
 		p1.Close()
-		cpSeq, _, found, err := j1.LoadCheckpoint(1, 8)
+		cpSeq, _, found, err := j1.LoadCheckpoint(1, 9)
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, uint64(2), cpSeq)
@@ -1141,7 +1141,7 @@ func TestProjectionReplaysStructurallyInvalidCheckpoint(t *testing.T) {
 			defer j.Close()
 			_, err := j.AppendForUser(1, journal.EventThreadCreated, "ws", "th", "", "u", projection.ThreadView{ID: "th", Title: "real"})
 			require.NoError(t, err)
-			writeSidecarForTest(t, dir, 1, 8, 1, []byte(raw))
+			writeSidecarForTest(t, dir, 1, 9, 1, []byte(raw))
 			p := projection.NewEngine(j)
 			defer p.Close()
 			st, err := p.StateFor(1)

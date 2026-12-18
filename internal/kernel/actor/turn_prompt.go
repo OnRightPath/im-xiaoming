@@ -38,7 +38,7 @@ func (req RunRequest) IsStandardChat() bool {
 	return req.Profile == ProfileChat && !IsSlashCommand(req.Prompt) && !isDedicatedWhiteboardPrompt(req.Prompt)
 }
 
-func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord, cwd, userTurnID, turnID, prompt string, callablePeers []*store.AgentRecord, relay *relayTurnContext) turnPrompts {
+func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord, cwd, userTurnID, turnID, prompt string, callablePeers []*store.AgentRecord, relay *relayTurnContext) (turnPrompts, error) {
 	acpSID := ""
 	explicitAgentSession := false
 	if th.ACPSessions != nil {
@@ -51,7 +51,12 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		acpSID = th.ACPSessionID
 	}
 
-	tl := r.timelineForCurrentTurn(tc.UserID, th.ID, userTurnID, turnID, prompt)
+	st, err := r.proj.StateFor(tc.UserID)
+	if err != nil {
+		return turnPrompts{}, err
+	}
+	page := st.ThreadSnapshot(th.ID)
+	tl := splitTimelineAroundCurrentTurn(nativeHistory(page.Turns), userTurnID, turnID, prompt)
 
 	if acpSID != "" && !explicitAgentSession {
 		// Defense-in-depth for pre-existing legacy threads where an agent switch occurred without
@@ -63,7 +68,7 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	}
 
 	if IsSlashCommand(prompt) {
-		return turnPrompts{sessionID: acpSID, current: prompt, fresh: prompt}
+		return turnPrompts{sessionID: acpSID, current: prompt, fresh: prompt}, nil
 	}
 
 	allowOutsideRoot := ""
@@ -92,9 +97,10 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		recipientName: ag.Name,
 	}
 
-	peerSection := ""
-	if len(tl.peerReplies) > 0 {
-		peerSection = formatTurnsBudgetedForRecipientInContext(tl.peerReplies, 0, len(tl.peerReplies), wsIndex, allowOutsideRoot, peerRepliesMaxRunes, rec)
+	history := promptHistory{page: page, ws: wsIndex, root: allowOutsideRoot, recipient: rec}
+	peerSection, err := history.format(ctx, tl.peerReplies, peerRepliesMaxRunes)
+	if err != nil {
+		return turnPrompts{}, err
 	}
 	handoffBlock := formatRelayHandoffBlock(relay)
 
@@ -103,7 +109,10 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	// guarantees that even if an existing ACP session cannot be resumed (e.g., idle eviction,
 	// server restart, or LoadSession fallback), the newly spawned session receives the full
 	// deterministic handoff cleanly.
-	hist := formatTurnsBudgetedForRecipientInContext(tl.beforeUser, 0, len(tl.beforeUser), wsIndex, allowOutsideRoot, freshHistoryMaxRunes, rec)
+	hist, err := history.format(ctx, tl.beforeUser, freshHistoryMaxRunes)
+	if err != nil {
+		return turnPrompts{}, err
+	}
 	freshPrompt := buildFreshSessionPromptFull(ag.SystemPrompt, collabGuide, workspaceAnchor, hist, prompt)
 	if peerSection != "" {
 		freshPrompt += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
@@ -144,7 +153,11 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 			if filesBlock := formatDeltaModifiedFilesBlock(tl.allPrior, afterOwnStart, len(tl.allPrior), wsIndex, allowOutsideRoot); filesBlock != "" {
 				resumePrefix = append(resumePrefix, filesBlock)
 			}
-			if afterOwnText := formatTurnsBudgetedForRecipientInContext(tl.allPrior, afterOwnStart, len(tl.allPrior), wsIndex, allowOutsideRoot, peerRepliesMaxRunes, rec); afterOwnText != "" {
+			afterOwnText, err := history.format(ctx, tl.allPrior[afterOwnStart:], peerRepliesMaxRunes)
+			if err != nil {
+				return turnPrompts{}, err
+			}
+			if afterOwnText != "" {
 				resumePrefix = append(resumePrefix, "[Peer Replies Since Your Last Reply]\n"+afterOwnText)
 			}
 			if handoffBlock != "" {
@@ -154,7 +167,11 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 				finalPrompt = strings.Join(resumePrefix, "\n\n")
 			}
 		} else {
-			if delta := buildDeltaHandoffForActorInContext(tl, ag.ID, wsIndex, allowOutsideRoot, rec); delta != "" {
+			delta, err := history.delta(ctx, tl, ag.ID)
+			if err != nil {
+				return turnPrompts{}, err
+			}
+			if delta != "" {
 				resumePrefix = append(resumePrefix, delta)
 			}
 			if len(resumePrefix) > 0 {
@@ -179,7 +196,7 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		freshGuide:     freshGuide,
 		sentCollabSig:  sentCollabSig,
 		freshCollabSig: collabSig,
-	}
+	}, nil
 }
 
 func lastCompletedActorTurnIdx(turns []*projection.TurnView, actorID string) int {
@@ -248,7 +265,9 @@ func lastAssistantActorIDFromTurns(turns []*projection.TurnView, end int, exclud
 // Modified files are scanned across tl.allPrior (including peer replies in this round) so a
 // resuming agent is always warned before editing files modified by an earlier peer.
 func buildDeltaHandoffForActor(tl promptTimeline, actorID, cwd, allowOutsideRoot string) string {
-	return buildDeltaHandoffForActorInContext(tl, actorID, workspacePathIndex{currentCWD: cwd}, allowOutsideRoot, turnRecipient{})
+	history := promptHistory{ws: workspacePathIndex{currentCWD: cwd}, root: allowOutsideRoot}
+	text, _ := history.delta(context.Background(), tl, actorID)
+	return text
 }
 
 func formatDeltaModifiedFilesBlock(turns []*projection.TurnView, startIdx, endIdx int, wsIndex workspacePathIndex, allowOutsideRoot string) string {
@@ -276,9 +295,9 @@ func formatDeltaModifiedFilesBlock(turns []*projection.TurnView, startIdx, endId
 	return strings.Join(fileLines, "\n")
 }
 
-func buildDeltaHandoffForActorInContext(tl promptTimeline, actorID string, wsIndex workspacePathIndex, allowOutsideRoot string, rec turnRecipient) string {
+func (h promptHistory) delta(ctx context.Context, tl promptTimeline, actorID string) (string, error) {
 	if len(tl.allPrior) == 0 {
-		return ""
+		return "", nil
 	}
 	lastIdx := lastCompletedActorTurnIdx(tl.beforeUser, actorID)
 	deltaStart := 0
@@ -286,13 +305,13 @@ func buildDeltaHandoffForActorInContext(tl promptTimeline, actorID string, wsInd
 		deltaStart = lastIdx + 1
 	}
 
-	deltaText := ""
-	if deltaStart < len(tl.beforeUser) {
-		deltaText = formatTurnsBudgetedForRecipientInContext(tl.beforeUser, deltaStart, len(tl.beforeUser), wsIndex, allowOutsideRoot, deltaHistoryMaxRunes, rec)
+	deltaText, err := h.format(ctx, tl.beforeUser[deltaStart:], deltaHistoryMaxRunes)
+	if err != nil {
+		return "", err
 	}
-	filesBlock := formatDeltaModifiedFilesBlock(tl.allPrior, deltaStart, len(tl.allPrior), wsIndex, allowOutsideRoot)
+	filesBlock := formatDeltaModifiedFilesBlock(tl.allPrior, deltaStart, len(tl.allPrior), h.ws, h.root)
 	if deltaText == "" && filesBlock == "" {
-		return ""
+		return "", nil
 	}
 
 	var parts []string
@@ -302,16 +321,7 @@ func buildDeltaHandoffForActorInContext(tl promptTimeline, actorID string, wsInd
 	if deltaText != "" {
 		parts = append(parts, "[Conversation Updates Since Your Last Reply]\n"+deltaText)
 	}
-	return strings.Join(parts, "\n\n")
-}
-
-func (r *Runtime) timelineForCurrentTurn(userID int64, threadID, userTurnID, excludeTurnID, currentPrompt string) promptTimeline {
-	st, err := r.proj.StateFor(userID)
-	if err != nil {
-		return promptTimeline{}
-	}
-	turns, _ := st.ThreadTimeline(threadID)
-	return splitTimelineAroundCurrentTurn(nativeHistory(turns), userTurnID, excludeTurnID, currentPrompt)
+	return strings.Join(parts, "\n\n"), nil
 }
 
 func splitTimelineAroundCurrentTurn(turns []*projection.TurnView, userTurnID, excludeTurnID, currentPrompt string) promptTimeline {

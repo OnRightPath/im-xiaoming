@@ -555,7 +555,7 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 		if err != nil {
 			return nil, err
 		}
-		if turns, _ := st.ThreadTimeline(authThreadID); len(turns) > 0 {
+		if turns := st.ThreadSnapshot(authThreadID).Turns; len(turns) > 0 {
 		scanTurns:
 			for i := len(turns) - 1; i >= 0; i-- {
 				t := turns[i]
@@ -620,7 +620,11 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 		return nil, fmt.Errorf("%w: thread not found", policy.ErrNotFound)
 	}
 
-	turns, _ := st.ThreadTimeline(srcID)
+	page, err := st.ReadTimeline(context.Background(), srcID, projection.TimelineOptions{})
+	if err != nil {
+		return nil, err
+	}
+	turns := page.Turns
 	var copied []*projection.TurnView
 	upTo := strings.TrimSpace(p.UpToTurnID)
 	foundUpTo := upTo == ""
@@ -854,7 +858,7 @@ func (s *Service) threadTurnDeleteLast(tc *tenant.Context, raw json.RawMessage) 
 	if !ok {
 		return nil, fmt.Errorf("%w: thread not found", policy.ErrNotFound)
 	}
-	turns, _ := st.ThreadTimeline(tid)
+	turns := st.ThreadSnapshot(tid).Turns
 	if len(turns) == 0 {
 		return map[string]any{"deletedTurnIds": []string{}, "ok": true}, nil
 	}

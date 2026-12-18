@@ -2,6 +2,7 @@ package journal
 
 import (
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +41,8 @@ CREATE TABLE IF NOT EXISTS events (
 	created_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_thread ON events(thread_id, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_turn_deltas ON events(turn_id, kind, seq)
+ WHERE kind IN ('turn.text_delta','turn.thought_delta');
 CREATE INDEX IF NOT EXISTS idx_events_workspace ON events(workspace_id, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_tool_events_turn ON events(turn_id, seq ASC) WHERE kind = 'turn.tool';
@@ -572,6 +576,58 @@ func (e *Engine) ReplayRangeEach(userID int64, afterSeq, upToSeq uint64, fn func
 		}
 		if err := fn(ev); err != nil {
 			return err
+		}
+	}
+	return rows.Err()
+}
+
+// TextDeltas visits one kind of text in order within each turn. The partial
+// index excludes tool payloads. IDs are tenant-wide and may span threads.
+func (e *Engine) TextDeltas(ctx context.Context, userID int64, ids []string, kind EventKind, through uint64, visit func(thread, id string, seq uint64, text string) error) error {
+	tl, err := e.acquireLog(userID)
+	if err != nil {
+		return err
+	}
+	defer e.releaseLog(tl)
+	for batch := range slices.Chunk(ids, 400) {
+		params := make([]any, 0, len(batch)+2)
+		for _, id := range batch {
+			params = append(params, id)
+		}
+		params = append(params, kind, through)
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+		rows, err := tl.db.QueryContext(ctx, `SELECT thread_id,turn_id,seq,payload_json FROM events
+            WHERE kind IN ('turn.text_delta','turn.thought_delta') AND turn_id IN (`+placeholders+`)
+            AND kind=? AND seq<=? ORDER BY turn_id,seq`, params...)
+		if err != nil {
+			return err
+		}
+		if err := readTextDeltas(rows, visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readTextDeltas(rows *sql.Rows, visit func(thread, id string, seq uint64, text string) error) error {
+	defer rows.Close()
+	for rows.Next() {
+		var thread, id string
+		var seq uint64
+		var raw []byte
+		if err := rows.Scan(&thread, &id, &seq, &raw); err != nil {
+			return err
+		}
+		var delta struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &delta); err != nil {
+			return err
+		}
+		if delta.Text != "" {
+			if err := visit(thread, id, seq, delta.Text); err != nil {
+				return err
+			}
 		}
 	}
 	return rows.Err()

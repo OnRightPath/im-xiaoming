@@ -357,10 +357,12 @@ function selectItem(item: ResultItem, e?: MouseEvent) {
     }
   }
   if (item.kind === 'thread' && item.thread) {
-    void studio.jumpToThread(item.thread.id).then(async () => {
-      if (!item.turnId) return
+    const threadId = item.thread.id
+    void studio.jumpToThread(threadId).then(async () => {
+      if (!item.turnId || !await studio.ensureTurnLoaded(threadId, item.turnId)) return
       await nextTick()
       requestAnimationFrame(() => {
+        if (studio.activeThreadId !== threadId) return
         const turn = document.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(item.turnId!)}"]`)
         turn?.scrollIntoView({ block: 'center' })
         turn?.animate?.([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], 1800)

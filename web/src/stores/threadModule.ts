@@ -4,7 +4,7 @@ import { createEmptyState, reduceEvent, deletedTurnIds, prepareTurnView, upsertT
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import type { Agent, JournalEvent, ThreadView, TurnView, WorkspaceView } from '@/kernel/types'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
-import { applyThreadHistory } from './threadHistory'
+import { applyThreadHistory, prependThreadHistory } from './threadHistory'
 import { createThreadList } from './threadList'
 import type { ActiveSpoke } from './stageStore'
 
@@ -61,6 +61,9 @@ function makeClientId(): string {
   return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+const historyPageSize = 80
+type HistoryPage = { seq?: number; turns?: TurnView[]; hasMore?: boolean; before?: string }
+
 export function createThreadModule(deps: ThreadModuleDeps) {
   const { projected, activeThreadId } = deps
 
@@ -77,12 +80,22 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   const MAX_CACHED_THREADS = 16
   const threadCacheOrder: string[] = []
   const loadingThreadId = ref('')
+  const earlierCursor = ref<Record<string, string>>({})
+  const loadingEarlierThreadId = ref('')
+  let loadingEarlier: { threadId: string; deleted: Set<string>; controller: AbortController } | undefined
   const threadLoadError = ref('')
   let selectThreadAbort: AbortController | null = null
   let selectThreadSeq = 0
   let createIntentSeq = 0
 
+  function cancelEarlier() {
+    loadingEarlier?.controller.abort()
+    loadingEarlier = undefined
+    loadingEarlierThreadId.value = ''
+  }
+
   function cancelHistory() {
+    cancelEarlier()
     selectThreadAbort?.abort()
     selectThreadAbort = null
     selectThreadSeq++
@@ -102,7 +115,10 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   function onThreadEvent(ev: JournalEvent) {
     const tid = ev.threadId
     if (!tid) return
-    if (ev.kind === 'thread.deleted' && activeThreadId.value === tid) activeThreadId.value = ''
+    if (ev.kind === 'thread.deleted') {
+      if (activeThreadId.value === tid) activeThreadId.value = ''
+      delete earlierCursor.value[tid]
+    }
     trackHistoryEvent(ev)
     // Only an in-flight read can reintroduce a deleted turn. Retain its IDs
     // for that request, even if the stream has already advanced by many events.
@@ -111,6 +127,13 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         for (const id of deletedTurnIds(ev)) loadingHistory.deleted.add(id)
       } else if (ev.kind === 'thread.deleted') {
         cancelHistory()
+      }
+    }
+    if (loadingEarlier?.threadId === tid) {
+      if (ev.kind === 'turn.deleted') {
+        for (const id of deletedTurnIds(ev)) loadingEarlier.deleted.add(id)
+      } else if (ev.kind === 'thread.deleted') {
+        cancelEarlier()
       }
     }
 
@@ -172,10 +195,15 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       threadCacheOrder.splice(i, 1)
       delete projected.turnsByThread[candidate]
       delete projected.hydratedSeqByThread[candidate]
+      delete earlierCursor.value[candidate]
     }
   }
 
   function syncThreadCacheAfterResync(keepTid: string) {
+    cancelEarlier()
+    for (const tid of Object.keys(earlierCursor.value)) {
+      if (!projected.turnsByThread[tid]) delete earlierCursor.value[tid]
+    }
     threadCacheOrder.length = 0
     for (const tid of Object.keys(projected.turnsByThread)) {
       if (tid !== keepTid) threadCacheOrder.push(tid)
@@ -186,6 +214,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   }
 
   async function selectThread(threadId: string, opts: { persist?: boolean; force?: boolean } = {}) {
+    cancelEarlier()
     selectThreadAbort?.abort()
     loadingHistory = undefined
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
@@ -233,10 +262,10 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const deleted = new Set<string>()
     const events: JournalEvent[] = []
     loadingHistory = { threadId, deleted, events }
-    let res: { seq?: number; turns?: TurnView[] }
+    let res: HistoryPage
     try {
-      res = await apiGet<{ seq?: number; turns?: TurnView[] }>(
-        `/api/query/thread?id=${encodeURIComponent(threadId)}`,
+      res = await apiGet<HistoryPage>(
+        `/api/query/thread?id=${encodeURIComponent(threadId)}&limit=${historyPageSize}`,
         ctrl ? { signal: ctrl.signal } : undefined,
       )
       if (!Array.isArray(res.turns)) {
@@ -256,6 +285,8 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
     if (reqSeq !== selectThreadSeq || activeThreadId.value !== threadId) return
     const turns = deleted.size ? res.turns.filter((t) => !deleted.has(t.id)) : res.turns
+    if (res.seq && res.seq < (projected.hydratedSeqByThread[threadId] || 0)) return
+    earlierCursor.value[threadId] = res.hasMore ? res.before || '' : ''
     // Global progress may belong to another thread. When the response covers
     // the starting cursor we have a complete record of subsequent changes.
     let newerTurns: Set<string> | undefined
@@ -287,12 +318,55 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       }
       if (pendingSends.size === 0) poppedQueueIds.clear()
     }
-    applyThreadHistory(projected, threadId, turns, res.seq ?? 0, pendingSends, newerTurns)
+    applyThreadHistory(projected, threadId, turns, res.seq ?? 0, pendingSends, newerTurns, Boolean(res.hasMore))
     pruneThreadCache(threadId)
     const th = threadById.value.get(threadId)
     if (th?.agentId) {
       void deps.loadAgentMeta(th.agentId)
     }
+  }
+
+  // Reading an older page must never advance the live stream cursor. It
+  // covers only messages before the first visible row, even if its seq is newer.
+  async function loadEarlierTurns(beforeInsert?: () => void): Promise<boolean> {
+    const threadId = activeThreadId.value
+    const before = earlierCursor.value[threadId]
+    if (!threadId || !before || loadingEarlier || loadingHistory) return false
+    const request = { threadId, deleted: new Set<string>(), controller: new AbortController() }
+    loadingEarlier = request
+    loadingEarlierThreadId.value = threadId
+    const epoch = deps.sessionEpoch.value
+    const current = () => loadingEarlier === request && epoch === deps.sessionEpoch.value && activeThreadId.value === threadId
+    try {
+      const params = new URLSearchParams({ id: threadId, before, limit: String(historyPageSize) })
+      const res = await apiGet<HistoryPage>(`/api/query/thread?${params}`, { signal: request.controller.signal })
+      if (!current()) return false
+      if (!Array.isArray(res.turns) || (res.hasMore && (!res.before || res.before === before))) {
+        throw new Error(tr("会话数据格式异常"))
+      }
+      const older = res.turns.filter((turn) => !request.deleted.has(turn.id))
+      beforeInsert?.()
+      prependThreadHistory(projected, threadId, older)
+      earlierCursor.value[threadId] = res.hasMore ? res.before || '' : ''
+      return true
+    } catch (e: unknown) {
+      if (current()) deps.setError((e instanceof Error ? e.message : '') || tr("加载更早的消息失败"))
+      return false
+    } finally {
+      if (loadingEarlier === request) {
+        loadingEarlier = undefined
+        loadingEarlierThreadId.value = ''
+      }
+    }
+  }
+
+  async function ensureTurnLoaded(threadId: string, turnId: string) {
+    const selection = selectThreadSeq
+    while (activeThreadId.value === threadId && selection === selectThreadSeq) {
+      if (activeTurns.value.some((turn) => turn.id === turnId)) return true
+      if (!await loadEarlierTurns()) break
+    }
+    return false
   }
 
   async function jumpToThread(threadId: string) {
@@ -665,6 +739,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     cancelHistory()
     threadLoadError.value = ''
     threadCacheOrder.length = 0
+    earlierCursor.value = {}
     activeThreadId.value = ''
     list.resetReview()
   }
@@ -675,12 +750,16 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     loadingThreadId,
     threadLoadError,
     activeTurns,
+    hasEarlierTurns: computed(() => Boolean(earlierCursor.value[activeThreadId.value])),
+    loadingEarlierTurns: computed(() => !!loadingEarlierThreadId.value && loadingEarlierThreadId.value === activeThreadId.value),
     pruneThreadCache,
     syncThreadCacheAfterResync,
     onThreadEvent,
     trackHistoryEvent,
     cancelHistory,
     selectThread,
+    loadEarlierTurns,
+    ensureTurnLoaded,
     jumpToThread,
     moveThreadWorkspace,
     createThread,

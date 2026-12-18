@@ -62,8 +62,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 		}
 		defer s.searchBusy.Delete(tc.UserID)
 	}
-	docs, seq := st.SearchDocuments()
-	idx, err := search.Open(ctx, s.cfg.DataDir, tc.UserID, docs, seq)
+	idx, err := search.Open(ctx, s.cfg.DataDir, tc.UserID, st)
 	if err != nil {
 		writeErr(w, 500, "search index unavailable")
 		return
@@ -73,15 +72,12 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 	for _, id := range req.Threads {
 		scope[id] = true
 	}
-	current := func(d projection.SearchDocument) bool {
-		tid, _, text, ok := st.TurnIdentity(d.ID)
-		return ok && tid == d.Thread && text == d.Text && (req.Threads == nil || scope[tid])
-	}
+	inScope := func(thread string) bool { return req.Threads == nil || scope[thread] }
 	var hits []search.Hit
 	var partial bool
 	if req.Semantic {
 		allowed := func(d projection.SearchDocument) bool {
-			return current(d) && searchableCloudText(d.Text)
+			return inScope(d.Thread) && searchableCloudText(d.Text)
 		}
 		embed := s.searchEmbedder(tc.UserID, enabled)
 		hits, partial, err = idx.Semantic(ctx, q, allowed, embed)
@@ -92,14 +88,10 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 		writeErr(w, 503, "search unavailable")
 		return
 	}
-	byID := map[string]projection.SearchDocument{}
-	for _, d := range docs {
-		byID[d.ID] = d
-	}
 	result := []search.Hit{}
 	seen := map[string]bool{}
 	for _, h := range hits {
-		if !seen[h.Thread] && current(byID[h.Turn]) {
+		if !seen[h.Thread] && inScope(h.Thread) && st.SearchCurrent(h.Thread, h.Turn, h.Revision, req.Semantic) {
 			result = append(result, h)
 			seen[h.Thread] = true
 			if len(result) >= 100 {
@@ -188,16 +180,14 @@ func (s *Server) indexBatch(ctx context.Context, uid int64) (bool, uint64, error
 	if err != nil {
 		return false, 0, err
 	}
-	docs, seq := st.SearchDocuments()
-	idx, err := search.Open(ctx, s.cfg.DataDir, uid, docs, seq)
+	idx, err := search.Open(ctx, s.cfg.DataDir, uid, st)
 	if err != nil {
 		return false, 0, err
 	}
 	defer idx.Close()
 	allowed := func(d projection.SearchDocument) bool {
-		tid, _, text, ok := st.TurnIdentity(d.ID)
-		return ok && tid == d.Thread && text == d.Text && searchableCloudText(text)
+		return searchableCloudText(d.Text)
 	}
 	_, more, err := idx.Semantic(ctx, "", allowed, s.searchEmbedder(uid, enabled))
-	return more, seq, err
+	return more, idx.Seq, err
 }

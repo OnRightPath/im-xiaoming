@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -631,4 +632,47 @@ func TestContextHandoff_RecipientAwareGroupPrivateNotes(t *testing.T) {
 		groupThread: false, recipientID: "b", recipientName: "MemberB",
 	})
 	require.Contains(t, directOut, `<im-xiaoming-mention targets="c" private>demo</im-xiaoming-mention>`)
+}
+
+func TestContextHandoff_PagedHistoryMatchesCompleteTranscript(t *testing.T) {
+	j := journal.NewEngine(t.TempDir())
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+	var batch []journal.BatchEvent
+	add := func(kind journal.EventKind, id string, data any) {
+		batch = append(batch, journal.BatchEvent{Kind: kind, ThreadID: "thread", WorkspaceID: "ws", TurnID: id, Payload: data})
+	}
+	add(journal.EventThreadCreated, "", projection.ThreadView{ID: "thread", WorkspaceID: "ws"})
+	for n := 0; n < 110; n++ {
+		id := fmt.Sprint(n)
+		add(journal.EventTurnUserMessage, "q"+id, projection.UserMessage{Content: "question " + id})
+		add(journal.EventTurnStarted, id, nil)
+		add(journal.EventTurnTextDelta, id, map[string]string{"text": "answer " + id + "\n" + strings.Repeat("文", n%8*987)})
+		add(journal.EventTurnThoughtDelta, id, map[string]string{"text": "never in history"})
+		add(journal.EventTurnTextDelta, id, map[string]string{"text": "conclusion " + id})
+		add(journal.EventTurnCompleted, id, nil)
+	}
+	_, err := j.AppendBatchForUser(1, batch)
+	require.NoError(t, err)
+	state, err := p.StateFor(1)
+	require.NoError(t, err)
+	all, err := state.ReadTimeline(t.Context(), "thread", projection.TimelineOptions{})
+	require.NoError(t, err)
+	var entries []formattedTurn
+	size := 0
+	for _, turn := range all.Turns {
+		entry, ok := buildFormattedTurnInContext(turn, workspacePathIndex{}, "", turnRecipient{})
+		require.True(t, ok)
+		entries = append(entries, entry)
+		size += entry.fullRunes
+	}
+	size += 2 * (len(entries) - 1)
+	h := promptHistory{page: state.ThreadSnapshot("thread")}
+	for _, budget := range []int{peerRepliesMaxRunes, deltaHistoryMaxRunes, freshHistoryMaxRunes, size} {
+		got, err := h.format(t.Context(), h.page.Turns, budget)
+		require.NoError(t, err)
+		require.NotContains(t, got, "never in history")
+		require.Equal(t, packHistory(entries, size, budget), got)
+	}
 }

@@ -19,19 +19,26 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const (
+	chunkLength = 512
+	chunkStride = 448
+)
+
 type Hit struct {
 	Thread   string `json:"threadId"`
 	Turn     string `json:"turnId"`
 	Snippet  string `json:"snippet"`
 	Semantic bool   `json:"semantic"`
+	Revision uint64 `json:"-"`
 	score    float64
 }
 type Index struct {
-	db   *sql.DB
-	docs map[string]projection.SearchDocument
+	db    *sql.DB
+	state *projection.TenantState
+	Seq   uint64
 }
 
-func Open(ctx context.Context, root string, uid int64, docs []projection.SearchDocument, seq uint64) (*Index, error) {
+func Open(ctx context.Context, root string, uid int64, state *projection.TenantState) (*Index, error) {
 	path, err := filepath.Abs(filepath.Join(root, "tenants", fmt.Sprintf("u%d", uid), "search.db"))
 	if err != nil {
 		return nil, err
@@ -42,11 +49,8 @@ func Open(ctx context.Context, root string, uid int64, docs []projection.SearchD
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	idx := &Index{db, make(map[string]projection.SearchDocument, len(docs))}
-	for _, d := range docs {
-		idx.docs[d.ID] = d
-	}
-	if err = idx.sync(ctx, seq); err != nil {
+	idx := &Index{db: db, state: state}
+	if err = idx.sync(ctx); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -55,82 +59,105 @@ func Open(ctx context.Context, root string, uid int64, docs []projection.SearchD
 
 func (i *Index) Close() { i.db.Close() }
 
-func (i *Index) sync(ctx context.Context, seq uint64) error {
+// A single write transaction serializes readers catching up on the same
+// tenant. Advance the watermark only after every changed message is indexed.
+func (i *Index) sync(ctx context.Context) error {
 	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS watermark(singleton INTEGER PRIMARY KEY, seq INTEGER);
- CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY,hash BLOB);
- CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(text,tokenize='trigram');
- CREATE TABLE IF NOT EXISTS vectors(id TEXT,hash BLOB,model TEXT,part INTEGER,v BLOB,PRIMARY KEY(id,model,part));`)
-	if err != nil {
+	var version int
+	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
+	}
+	if version == 0 {
+		// The original index stored lower-case text without thread IDs. Keep
+		// matching embedding hashes across the one-time rebuild.
+		_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS body;
+            DROP TABLE IF EXISTS watermark;
+            CREATE TABLE watermark(singleton INTEGER PRIMARY KEY,seq INTEGER);
+            CREATE TABLE docs(n INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,thread TEXT,revision INTEGER,hash BLOB,parts INTEGER);
+            CREATE VIRTUAL TABLE body USING fts5(text,tokenize='trigram');
+            CREATE TABLE IF NOT EXISTS vectors(id TEXT,hash BLOB,model TEXT,part INTEGER,v BLOB,PRIMARY KEY(id,model,part));
+            PRAGMA user_version=1;`)
+		if err != nil {
+			return err
+		}
 	}
 	var previous uint64
 	if err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0) FROM watermark").Scan(&previous); err != nil {
 		return err
 	}
-	if seq > 0 && previous == seq {
-		return tx.Commit()
+	changes := i.state.SearchSince(previous)
+	i.Seq = changes.Seq
+	if changes.LiveIDs != nil {
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM docs")
+		if err != nil {
+			return err
+		}
+		var stale []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			if !changes.LiveIDs[id] {
+				stale = append(stale, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range stale {
+			if err := removeDoc(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT rowid,id,hash FROM docs")
+	err = changes.Visit(ctx, func(d projection.SearchDocument) error {
+		if d.Text == "" {
+			return removeDoc(ctx, tx, d.ID)
+		}
+		hash := sha256.Sum256([]byte(d.Text))
+		parts := 1 + (max(0, utf8.RuneCountInString(d.Text)-chunkLength)+chunkStride-1)/chunkStride
+		var n int64
+		err := tx.QueryRowContext(ctx, `INSERT INTO docs(id,thread,revision,hash,parts) VALUES(?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET thread=excluded.thread,revision=excluded.revision,hash=excluded.hash,parts=excluded.parts
+            RETURNING n`, d.ID, d.Thread, d.Revision, hash[:], parts).Scan(&n)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM vectors WHERE id=? AND hash<>?", d.ID, hash[:]); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO body(rowid,text) VALUES(?,?)", n, d.Text)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	keep := map[string]bool{}
-	stale := map[string]int64{}
-	for rows.Next() {
-		var id, h string
-		var n int64
-		if err = rows.Scan(&n, &id, &h); err != nil {
-			rows.Close()
-			return err
-		}
-		d, ok := i.docs[id]
-		sum := sha256.Sum256([]byte(d.Text))
-		if ok && string(sum[:]) == h {
-			keep[id] = true
-		} else {
-			stale[id] = n
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	for id, n := range stale {
-		if _, err = tx.ExecContext(ctx, "DELETE FROM body WHERE rowid=?", n); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM vectors WHERE id=?", id); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM docs WHERE id=?", id); err != nil {
+	if version == 0 {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM vectors WHERE NOT EXISTS (SELECT 1 FROM docs WHERE docs.id=vectors.id AND docs.hash=vectors.hash)"); err != nil {
 			return err
 		}
 	}
-	for id, d := range i.docs {
-		if keep[id] {
-			continue
-		}
-		sum := sha256.Sum256([]byte(d.Text))
-		r, e := tx.ExecContext(ctx, "INSERT INTO docs VALUES(?,?)", id, sum[:])
-		if e != nil {
-			return e
-		}
-		n, e := r.LastInsertId()
-		if e != nil {
-			return e
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO body(rowid,text) VALUES(?,?)", n, strings.ToLower(d.Text)); err != nil {
+	if previous != changes.Seq {
+		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO watermark VALUES(1,?)", changes.Seq); err != nil {
 			return err
 		}
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO watermark VALUES(1,?)", seq); err != nil {
-		return err
 	}
 	return tx.Commit()
+}
+
+func removeDoc(ctx context.Context, tx *sql.Tx, id string) error {
+	for _, q := range []string{"DELETE FROM body WHERE rowid=(SELECT n FROM docs WHERE id=?)", "DELETE FROM vectors WHERE id=?", "DELETE FROM docs WHERE id=?"} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func snippet(text string, pos int) string {
@@ -150,56 +177,71 @@ func (i *Index) Lexical(ctx context.Context, q string) ([]Hit, error) {
 			match = append(match, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
 		}
 	}
-	ids := []string{}
+	sqlText := "SELECT docs.id,thread,revision,body.text FROM body JOIN docs ON docs.n=body.rowid"
+	var args []any
 	if len(match) > 0 {
-		rows, err := i.db.QueryContext(ctx, "SELECT docs.id FROM body JOIN docs ON docs.rowid=body.rowid WHERE body MATCH ? ORDER BY rank,docs.id", strings.Join(match, " AND "))
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if err = rows.Scan(&id); err != nil {
-				return nil, err
-			}
-			ids = append(ids, id)
-		}
-		if err = rows.Err(); err != nil {
-			return nil, err
-		}
+		sqlText += " WHERE body MATCH ? ORDER BY rank,docs.id"
+		args = append(args, strings.Join(match, " AND "))
 	} else {
-		for id := range i.docs {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
+		sqlText += " ORDER BY docs.id"
 	}
-	out := []Hit{}
+	rows, err := i.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hits []Hit
 next:
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	for rows.Next() {
+		var d projection.SearchDocument
+		if err := rows.Scan(&d.ID, &d.Thread, &d.Revision, &d.Text); err != nil {
+			return nil, err
 		}
-		d := i.docs[id]
 		text := strings.ToLower(d.Text)
 		pos := len(text)
-		for _, t := range terms {
-			p := strings.Index(text, t)
+		for _, term := range terms {
+			p := strings.Index(text, term)
 			if p < 0 {
 				continue next
 			}
 			pos = min(pos, p)
 		}
-		out = append(out, Hit{d.Thread, id, snippet(d.Text, utf8.RuneCountInString(text[:pos])), false, 0})
+		hits = append(hits, Hit{Thread: d.Thread, Turn: d.ID, Revision: d.Revision, Snippet: snippet(d.Text, utf8.RuneCountInString(text[:pos]))})
 	}
-	return out, nil
+	return hits, rows.Err()
 }
 
 type EmbedFunc func(context.Context, []string) ([][]float32, error)
 type chunk struct {
-	id   string
+	doc  projection.SearchDocument
 	part int
 	text string
 	hash [32]byte
+}
+
+// Release the SQL cursor before reading or writing vectors, or waiting for
+// the embedder. Background passes skip messages whose vectors are complete.
+func (i *Index) semanticPage(ctx context.Context, after int64, pendingOnly bool) ([]projection.SearchDocument, int64, error) {
+	q := `SELECT n,docs.id,thread,revision,body.text FROM docs JOIN body ON body.rowid=docs.n WHERE n>?`
+	args := []any{after}
+	if pendingOnly {
+		q += ` AND parts>(SELECT count(*) FROM vectors WHERE id=docs.id AND hash=docs.hash AND model=?)`
+		args = append(args, embedding.Model)
+	}
+	rows, err := i.db.QueryContext(ctx, q+" ORDER BY n LIMIT 32", args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var docs []projection.SearchDocument
+	for rows.Next() {
+		var d projection.SearchDocument
+		if err := rows.Scan(&after, &d.ID, &d.Thread, &d.Revision, &d.Text); err != nil {
+			return nil, 0, err
+		}
+		docs = append(docs, d)
+	}
+	return docs, after, rows.Err()
 }
 
 // An empty query runs the background pass. Interactive searches only read cached vectors.
@@ -212,6 +254,9 @@ func (i *Index) Semantic(ctx context.Context, q string, allowed func(projection.
 			return nil, false, err
 		}
 	}
+	current := func(d projection.SearchDocument) bool {
+		return i.state.SearchCurrent(d.Thread, d.ID, d.Revision, true) && allowed(d)
+	}
 	var pending []chunk
 	best := map[string]Hit{}
 	score := func(c chunk, v []float32) {
@@ -222,8 +267,8 @@ func (i *Index) Semantic(ctx context.Context, q string, allowed func(projection.
 		for j, x := range v {
 			dot += float64(x) * float64(query[0][j])
 		}
-		if dot >= 0.45 && dot > best[c.id].score {
-			best[c.id] = Hit{i.docs[c.id].Thread, c.id, snippet(c.text, 0), true, dot}
+		if dot >= 0.45 && dot > best[c.doc.ID].score {
+			best[c.doc.ID] = Hit{Thread: c.doc.Thread, Turn: c.doc.ID, Revision: c.doc.Revision, Snippet: snippet(c.text, 0), Semantic: true, score: dot}
 		}
 	}
 	partial := false
@@ -231,7 +276,7 @@ func (i *Index) Semantic(ctx context.Context, q string, allowed func(projection.
 		var texts []string
 		var valid []chunk
 		for _, c := range batch {
-			if allowed(i.docs[c.id]) {
+			if current(c.doc) {
 				texts = append(texts, c.text)
 				valid = append(valid, c)
 			}
@@ -248,7 +293,7 @@ func (i *Index) Semantic(ctx context.Context, q string, allowed func(projection.
 			for k, x := range vs[j] {
 				binary.LittleEndian.PutUint32(b[k*4:], math.Float32bits(x))
 			}
-			_, e = i.db.ExecContext(ctx, "INSERT OR REPLACE INTO vectors SELECT id,hash,?,?,? FROM docs WHERE id=? AND hash=?", embedding.Model, c.part, b, c.id, c.hash[:])
+			_, e = i.db.ExecContext(ctx, "INSERT OR REPLACE INTO vectors SELECT id,hash,?,?,? FROM docs WHERE id=? AND hash=?", embedding.Model, c.part, b, c.doc.ID, c.hash[:])
 			if e != nil {
 				return e
 			}
@@ -256,59 +301,72 @@ func (i *Index) Semantic(ctx context.Context, q string, allowed func(projection.
 		}
 		return nil
 	}
-	for id, d := range i.docs {
-		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+	var after int64
+	for {
+		docs, next, err := i.semanticPage(ctx, after, q == "")
+		if err != nil {
+			return nil, false, err
 		}
-		if d.LocalOnly || d.Streaming || !allowed(d) {
-			continue
+		if len(docs) == 0 {
+			break
 		}
-		hash := sha256.Sum256([]byte(d.Text))
-		sqlText := "SELECT part,v FROM vectors WHERE id=? AND hash=? AND model=?"
-		if q == "" {
-			sqlText = "SELECT part,NULL FROM vectors WHERE id=? AND hash=? AND model=?"
-		}
-		rows, e := i.db.QueryContext(ctx, sqlText, id, hash[:], embedding.Model)
-		if e != nil {
-			return nil, false, e
-		}
-		cached := map[int][]byte{}
-		for rows.Next() {
-			var part int
-			var b []byte
-			if e = rows.Scan(&part, &b); e != nil {
-				rows.Close()
+		after = next
+		for _, d := range docs {
+			id := d.ID
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			if !current(d) {
+				continue
+			}
+			hash := sha256.Sum256([]byte(d.Text))
+			sqlText := "SELECT part,v FROM vectors WHERE id=? AND hash=? AND model=?"
+			if q == "" {
+				sqlText = "SELECT part,NULL FROM vectors WHERE id=? AND hash=? AND model=?"
+			}
+			rows, e := i.db.QueryContext(ctx, sqlText, id, hash[:], embedding.Model)
+			if e != nil {
 				return nil, false, e
 			}
-			cached[part] = b
-		}
-		if e = rows.Err(); e != nil {
-			return nil, false, e
-		}
-		text := []rune(d.Text)
-		for start := 0; start < len(text); start += 448 {
-			end := min(start+512, len(text))
-			c := chunk{id, start, string(text[start:end]), hash}
-			if b, ok := cached[start]; ok && q == "" {
-			} else if len(b) == embedding.Dimensions*4 {
-				v := make([]float32, embedding.Dimensions)
-				for j := range v {
-					v[j] = math.Float32frombits(binary.LittleEndian.Uint32(b[j*4:]))
+			cached := map[int][]byte{}
+			for rows.Next() {
+				var part int
+				var b []byte
+				if e = rows.Scan(&part, &b); e != nil {
+					rows.Close()
+					return nil, false, e
 				}
-				score(c, v)
-			} else if q != "" {
-				partial = true
-			} else {
-				pending = append(pending, c)
-				if len(pending) == 10 {
-					if err := flush(pending); err != nil {
-						return nil, true, err
-					}
-					pending = pending[:0]
-				}
+				cached[part] = b
 			}
-			if end == len(text) {
-				break
+			if e = rows.Err(); e != nil {
+				return nil, false, e
+			}
+			text := []rune(d.Text)
+			for start := 0; start < len(text); start += chunkStride {
+				end := min(start+chunkLength, len(text))
+				c := chunk{d, start, string(text[start:end]), hash}
+				if b, ok := cached[start]; ok && q == "" {
+				} else if len(b) == embedding.Dimensions*4 {
+					v := make([]float32, embedding.Dimensions)
+					for j := range v {
+						v[j] = math.Float32frombits(binary.LittleEndian.Uint32(b[j*4:]))
+					}
+					score(c, v)
+				} else if q != "" {
+					partial = true
+				} else {
+					pending = append(pending, c)
+					if len(pending) == 10 {
+						if err := flush(pending); err != nil {
+							return nil, true, err
+						}
+						clear(pending)
+						pending = pending[:0]
+					}
+				}
+				if end == len(text) {
+					break
+				}
 			}
 		}
 	}

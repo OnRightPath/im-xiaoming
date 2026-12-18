@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	// Version 8 adds bounded tool-action summaries. Older checkpoints replay from the
-	// journal so both these summaries and queued isolation targets are reconstructed.
-	checkpointSchemaVersion = 8
+	// Version 9 keeps journal positions for completed assistant blocks; older checkpoints
+	// replay from the journal so the compact representation is rebuilt losslessly.
+	checkpointSchemaVersion = 9
 	checkpointEventInterval = 2000
 	checkpointTurnThreshold = 50
 	checkpointMinInterval   = 60 * time.Second
@@ -240,6 +240,7 @@ func (e *Engine) StateFor(userID int64) (*TenantState, error) {
 		ready:   make(chan struct{}),
 		loading: true,
 	}
+	ent.st.history = textHistory{journal: e.journal, userID: userID}
 	e.entries[userID] = ent
 	e.evictIfNeededLocked(userID)
 	e.mu.Unlock()

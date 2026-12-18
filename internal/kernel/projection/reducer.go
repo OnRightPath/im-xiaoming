@@ -211,6 +211,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		}
 
 	case journal.EventThreadDeleted:
+		s.lastRemoval = ev.Seq
 		if turns := s.Turns[ev.ThreadID]; len(turns) > 0 {
 			for _, t := range turns {
 				delete(s.turnByID, t.ID)
@@ -221,6 +222,7 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		delete(s.Turns, ev.ThreadID)
 
 	case journal.EventTurnDeleted:
+		s.lastRemoval = ev.Seq
 		var p struct {
 			TurnIDs []string `json:"turnIds"`
 		}
@@ -279,6 +281,8 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		}
 		turn := &TurnView{
 			ID:              ev.TurnID,
+			CreatedSeq:      ev.Seq,
+			Revision:        ev.Seq,
 			WorkspaceID:     ev.WorkspaceID,
 			ThreadID:        ev.ThreadID,
 			Role:            "user",
@@ -313,22 +317,22 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			th.UpdatedAt = ev.Timestamp
 		}
 
-	case journal.EventTurnTextDelta:
-		if turn := s.turnByID[ev.TurnID]; turn != nil {
-			var p struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(ev.Payload, &p)
-			appendTurnText(turn, p.Text)
+	case journal.EventTurnTextDelta, journal.EventTurnThoughtDelta:
+		turn := s.turnByID[ev.TurnID]
+		if turn == nil || turn.Status != "streaming" || turn.ThreadID != ev.ThreadID {
+			return
 		}
-
-	case journal.EventTurnThoughtDelta:
-		if turn := s.turnByID[ev.TurnID]; turn != nil {
-			var p struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(ev.Payload, &p)
-			appendTurnThought(turn, p.Text)
+		var p struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(ev.Payload, &p) != nil || p.Text == "" {
+			return
+		}
+		if ev.Kind == journal.EventTurnTextDelta {
+			turn.appendDelta("text", ev.Seq, p.Text)
+			turn.Revision = ev.Seq
+		} else {
+			turn.appendDelta("thought", ev.Seq, p.Text)
 		}
 
 	case journal.EventTurnToolEvent:
@@ -489,9 +493,11 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 			if p.AskCards != nil {
 				turn.AskCards = p.AskCards
 			}
-			if p.Error != "" && turn.Content == "" {
-				appendTurnText(turn, "Error: "+p.Error)
+			if p.Error != "" && turn.textSize("text") == 0 {
+				// A synthetic diagnostic has no delta in the journal.
+				turn.Blocks = append(turn.Blocks, TurnBlock{Kind: "text", Text: "Error: " + p.Error})
 			}
+			turn.Revision = ev.Seq
 			turn.InputTokens = p.InputTokens
 			turn.OutputTokens = p.OutputTokens
 			turn.CostSource = p.CostSource
@@ -506,6 +512,14 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 				turn.CostUSD = 0
 			}
 			turn.DurationMs = p.DurationMs
+			turn.writer = nil
+			if s.history.journal != nil {
+				for i := range turn.Blocks {
+					if turn.Blocks[i].FirstSeq != 0 {
+						turn.Blocks[i].Text = ""
+					}
+				}
+			}
 		}
 		if th := s.Threads[ev.ThreadID]; th != nil {
 			stillStreaming := false
@@ -821,6 +835,8 @@ func (s *TenantState) addAssistantTurn(ev journal.Event) {
 	_ = json.Unmarshal(ev.Payload, &p)
 	turn := &TurnView{
 		ID:          ev.TurnID,
+		CreatedSeq:  ev.Seq,
+		Revision:    ev.Seq,
 		WorkspaceID: ev.WorkspaceID,
 		ThreadID:    ev.ThreadID,
 		Role:        "assistant",
@@ -863,40 +879,6 @@ func phaseSeparator(existing, incoming string) string {
 	default:
 		return ""
 	}
-}
-
-func appendTurnText(turn *TurnView, delta string) {
-	if delta == "" {
-		return
-	}
-	n := len(turn.Blocks)
-	if n > 0 && turn.Blocks[n-1].Kind == "text" {
-		turn.Blocks[n-1].Text += delta
-		turn.Content += delta
-		return
-	}
-	if turn.Content != "" {
-		turn.Content += phaseSeparator(turn.Content, delta)
-	}
-	turn.Content += delta
-	turn.Blocks = append(turn.Blocks, TurnBlock{Kind: "text", Text: delta})
-}
-
-func appendTurnThought(turn *TurnView, delta string) {
-	if delta == "" {
-		return
-	}
-	n := len(turn.Blocks)
-	if n > 0 && turn.Blocks[n-1].Kind == "thought" {
-		turn.Blocks[n-1].Text += delta
-		turn.Thinking += delta
-		return
-	}
-	if turn.Thinking != "" {
-		turn.Thinking += phaseSeparator(turn.Thinking, delta)
-	}
-	turn.Thinking += delta
-	turn.Blocks = append(turn.Blocks, TurnBlock{Kind: "thought", Text: delta})
 }
 
 func recordTurnToolBlock(turn *TurnView, toolCallID string) {

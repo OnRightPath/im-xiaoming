@@ -90,20 +90,39 @@ func (s *Server) HandleQueryThread(w http.ResponseWriter, r *http.Request, tc *t
 		writeErr(w, http.StatusNotFound, "thread not found")
 		return
 	}
-	var (
-		turns any
-		seq   uint64
-	)
-	if r.URL.Query().Get("full") == "1" {
-		turns, seq = st.ThreadTimeline(id)
-	} else {
-		turns, seq = st.ThreadTimelineSlim(id)
+	q := r.URL.Query()
+	opts := projection.TimelineOptions{Slim: q.Get("full") != "1"}
+	paged := opts.Slim && (q.Has("limit") || q.Has("before"))
+	if paged {
+		opts.Limit = 80
+		if q.Has("limit") {
+			opts.Limit, err = strconv.Atoi(q.Get("limit"))
+			if err != nil || opts.Limit < 1 || opts.Limit > 200 {
+				writeErr(w, http.StatusBadRequest, "invalid page size")
+				return
+			}
+		}
+		if q.Has("before") {
+			opts.Before, err = strconv.ParseUint(q.Get("before"), 10, 63)
+			if err != nil || opts.Before == 0 {
+				writeErr(w, http.StatusBadRequest, "invalid history cursor")
+				return
+			}
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"seq":    seq,
-		"thread": th,
-		"turns":  turns,
-	})
+	page, err := st.ReadTimeline(r.Context(), id, opts)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "thread history unavailable")
+		return
+	}
+	resp := map[string]any{"seq": page.Seq, "thread": th, "turns": page.Turns}
+	if paged {
+		resp["hasMore"] = page.HasMore
+		if page.HasMore {
+			resp["before"] = strconv.FormatUint(page.Before, 10)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -139,7 +158,11 @@ func (s *Server) HandleQueryThreadThinking(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	thinking, thoughtBlocks, ok := st.GetTurnThinkingDetail(threadID, turnID)
+	thinking, thoughtBlocks, ok, err := st.ReadThinking(r.Context(), threadID, turnID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "thinking detail unavailable")
+		return
+	}
 	if !ok {
 		writeErr(w, http.StatusNotFound, "turn not found")
 		return

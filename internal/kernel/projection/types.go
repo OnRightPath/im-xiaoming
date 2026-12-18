@@ -241,6 +241,10 @@ func (s *SnapshotView) cloneSlim() *SnapshotView {
 }
 
 type TurnBlock struct {
+	// Journal coordinates for the checkpoint. Only the reducer chooses block boundaries.
+	FirstSeq    uint64   `json:"firstSeq,omitempty"`
+	TextBytes   int      `json:"textBytes,omitempty"`
+	Gap         int      `json:"gap,omitempty"`
 	Kind        string   `json:"kind"` // thought | text | tool_group | permission
 	Text        string   `json:"text,omitempty"`
 	Omitted     bool     `json:"omitted,omitempty"`
@@ -258,7 +262,7 @@ func cloneTurnBlocks(blocks []TurnBlock, omitThoughts bool) []TurnBlock {
 		if b.ToolCallIDs != nil {
 			cp.ToolCallIDs = append([]string(nil), b.ToolCallIDs...)
 		}
-		if omitThoughts && cp.Kind == "thought" && strings.TrimSpace(cp.Text) != "" {
+		if omitThoughts && cp.Kind == "thought" {
 			cp.Text = ""
 			cp.Omitted = true
 		}
@@ -270,6 +274,8 @@ func cloneTurnBlocks(blocks []TurnBlock, omitThoughts bool) []TurnBlock {
 type PatchView = projectbroker.View
 
 type TurnView struct {
+	CreatedSeq        uint64           `json:"createdSeq,omitempty"`
+	Revision          uint64           `json:"revision,omitempty"`
 	IsolatedTargets   []string         `json:"isolatedTargets,omitzero"`
 	Patch             *PatchView       `json:"patch,omitempty"`
 	RecoveryForTurnID string           `json:"recoveryForTurnId,omitempty"`
@@ -302,10 +308,14 @@ type TurnView struct {
 	CostUSD           float64          `json:"costUsd,omitempty"`
 	DurationMs        int64            `json:"durationMs,omitempty"`
 	CreatedAt         time.Time        `json:"createdAt"`
+	writer            *strings.Builder
 }
 
+// The projection owns the writer. Its String results are immutable prefixes,
+// so a reader or checkpoint can safely retain the current text after unlock.
 func (t *TurnView) clone() *TurnView {
 	cp := *t
+	cp.writer = nil
 	cp.IsolatedTargets = slices.Clone(t.IsolatedTargets)
 	cp.Blocks = cloneTurnBlocks(t.Blocks, false)
 	if t.Tools != nil {
@@ -327,12 +337,8 @@ func (t *TurnView) clone() *TurnView {
 func (t *TurnView) cloneSlim() *TurnView {
 	cp := *t
 	cp.IsolatedTargets = slices.Clone(t.IsolatedTargets)
-	hasThinking := strings.TrimSpace(t.Thinking) != ""
-	cp.HasThinking = hasThinking
-	if hasThinking && t.Status != "streaming" && len(t.Thinking) > maxSlimThinkingBytes {
-		cp.Thinking = ""
-		cp.ThinkingOmitted = true
-	}
+	cp.writer = nil
+	cp.ThinkingOmitted = t.Status != "streaming" && t.textSize("thought") > maxSlimThinkingBytes
 	cp.Blocks = cloneTurnBlocks(t.Blocks, cp.ThinkingOmitted)
 	if t.Tools != nil {
 		cp.Tools = make([]ToolView, len(t.Tools))
@@ -514,6 +520,7 @@ type BootstrapPayload struct {
 }
 
 type checkpointDoc struct {
+	LastRemoval        uint64                     `json:"lastRemoval,omitempty"`
 	LastSeq            uint64                     `json:"lastSeq"`
 	Workspaces         map[string]*WorkspaceView  `json:"workspaces"`
 	Threads            map[string]*ThreadView     `json:"threads"`
@@ -547,6 +554,7 @@ type unstartedUserTurn struct {
 }
 
 type TenantState struct {
+	lastRemoval        uint64
 	mu                 sync.RWMutex
 	LastSeq            uint64
 	lastCheckpointSeq  uint64
@@ -557,6 +565,7 @@ type TenantState struct {
 	Turns              map[string][]*TurnView
 	turnByID           map[string]*TurnView
 	awaitingStart      map[string]string // threadID -> accepted user turnID awaiting assistant start
+	history            textHistory
 	Artifacts          map[string]*ArtifactView
 	Anchors            map[string]*AnchorView
 	Scratches          map[string]*ScratchView
@@ -623,6 +632,7 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 	}
 	tmp := newTenantState()
 	tmp.LastSeq = doc.LastSeq
+	tmp.lastRemoval = doc.LastRemoval
 	tmp.lastCheckpointSeq = doc.LastSeq
 	if doc.Workspaces != nil {
 		tmp.Workspaces = doc.Workspaces
@@ -660,6 +670,14 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 			if t == nil || t.ThreadID != tid || t.ID == "" || tmp.turnByID[t.ID] != nil {
 				return nil, fmt.Errorf("invalid checkpoint turn in thread %q", tid)
 			}
+			if t.CreatedSeq == 0 || t.CreatedSeq > t.Revision || t.Revision > headerSeq {
+				return nil, fmt.Errorf("invalid turn sequence in thread %q", tid)
+			}
+			for _, b := range t.Blocks {
+				if b.FirstSeq != 0 && (b.FirstSeq < t.CreatedSeq || b.FirstSeq > headerSeq || b.TextBytes <= 0 || b.Gap < 0 || b.Gap > 2) {
+					return nil, fmt.Errorf("invalid block position in thread %q", tid)
+				}
+			}
 			tmp.turnByID[t.ID] = t
 		}
 	}
@@ -674,6 +692,7 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 
 func (s *TenantState) installFromLocked(src *TenantState) {
 	s.LastSeq = src.LastSeq
+	s.lastRemoval = src.lastRemoval
 	s.lastCheckpointSeq = src.lastCheckpointSeq
 	s.Workspaces = src.Workspaces
 	s.Threads = src.Threads
@@ -748,6 +767,7 @@ func (s *TenantState) marshalCheckpoint() (uint64, []byte, error) {
 		}
 	}
 	doc := checkpointDoc{
+		LastRemoval:        s.lastRemoval,
 		LastSeq:            s.LastSeq,
 		Workspaces:         ws,
 		Threads:            threads,
@@ -925,67 +945,6 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 		Usage:       s.usageSummaryLocked(),
 		RecentUsage: recentUsage,
 	}
-}
-
-func (s *TenantState) ThreadTimeline(threadID string) ([]*TurnView, uint64) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	turns := s.Turns[threadID]
-	out := make([]*TurnView, 0, len(turns))
-	for _, t := range turns {
-		out = append(out, t.clone())
-	}
-	return out, s.LastSeq
-}
-
-// ThreadTimelineSlim returns a wire-optimized timeline with oversized historical
-// thinking omitted for on-demand expansion. Tool I/O is always fetched from the journal.
-func (s *TenantState) ThreadTimelineSlim(threadID string) ([]*TurnView, uint64) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	turns := s.Turns[threadID]
-	out := make([]*TurnView, 0, len(turns))
-	for _, t := range turns {
-		out = append(out, t.cloneSlim())
-	}
-	return out, s.LastSeq
-}
-
-// TurnIdentity looks up a client ID without cloning an entire timeline or tool payloads.
-func (s *TenantState) TurnIdentity(id string) (threadID, role, content string, found bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if turn := s.turnByID[id]; turn != nil {
-		return turn.ThreadID, turn.Role, turn.Content, true
-	}
-	return "", "", "", false
-}
-
-// GetTurnThinking returns the full thinking text for a specific turn.
-func (s *TenantState) GetTurnThinking(threadID, turnID string) (string, bool) {
-	thinking, _, ok := s.GetTurnThinkingDetail(threadID, turnID)
-	return thinking, ok
-}
-
-// GetTurnThinkingDetail returns the full combined thinking text and individual
-// chronological thought-block texts for on-demand expansion of slimmed turns.
-func (s *TenantState) GetTurnThinkingDetail(threadID, turnID string) (string, []string, bool) {
-	if turnID == "" {
-		return "", nil, false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	turn := s.turnByID[turnID]
-	if turn == nil || (threadID != "" && turn.ThreadID != threadID) {
-		return "", nil, false
-	}
-	var thoughtBlocks []string
-	for _, b := range turn.Blocks {
-		if b.Kind == "thought" {
-			thoughtBlocks = append(thoughtBlocks, b.Text)
-		}
-	}
-	return turn.Thinking, thoughtBlocks, true
 }
 
 func (s *TenantState) GetWorkspace(id string) (*WorkspaceView, bool) {

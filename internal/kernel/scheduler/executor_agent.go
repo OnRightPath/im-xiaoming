@@ -389,7 +389,7 @@ func (s *Service) hasCompletedAssistantAfter(userID int64, threadID, userTurnID 
 	if err != nil {
 		return false
 	}
-	turns, _ := st.ThreadTimeline(threadID)
+	turns := st.ThreadSnapshot(threadID).Turns
 	seenUser := false
 	for _, t := range turns {
 		if t.ID == userTurnID {
@@ -408,23 +408,19 @@ func (s *Service) collectAgentOutcome(userID int64, threadID, userTurnID string)
 	if err != nil {
 		return execOutcome{status: store.RunStatusFailed, threadID: threadID, errText: err.Error()}
 	}
-	turns, _ := st.ThreadTimeline(threadID)
-	seenUser := false
+	page := st.ThreadSnapshot(threadID)
+	var replies []*projection.TurnView
+	for round := range projection.DialogueRounds(page.Turns) {
+		if round[0].ID == userTurnID {
+			replies = round[1:]
+			break
+		}
+	}
 	var parts []string
 	lastStatus := store.RunStatusSucceeded
 	lastErr := ""
 
-	for _, t := range turns {
-		if t.ID == userTurnID {
-			seenUser = true
-			continue
-		}
-		if seenUser && t.Role == "user" {
-			break
-		}
-		if !seenUser || t.Role != "assistant" {
-			continue
-		}
+	err = page.VisitText(context.Background(), replies, func(t *projection.TurnView) bool {
 		if txt := strings.TrimSpace(t.Content); txt != "" {
 			parts = append(parts, txt)
 		}
@@ -448,6 +444,10 @@ func (s *Service) collectAgentOutcome(userID int64, threadID, userTurnID string)
 				lastErr = "agent turn cancelled"
 			}
 		}
+		return true
+	})
+	if err != nil {
+		return execOutcome{status: store.RunStatusFailed, threadID: threadID, errText: err.Error()}
 	}
 
 	body := strings.Join(parts, "\n\n---\n\n")

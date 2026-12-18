@@ -110,7 +110,7 @@ function mergeHydratedTurnWithLocal(local: TurnView, fetched: TurnView): TurnVie
   return fetched
 }
 
-// A complete timeline replaces local history. A late response must not erase
+// A fresh page replaces the cached window. A late response must not erase
 // newer stream events, and an in-flight user message has no server record yet.
 export function applyThreadHistory(
   state: ProjectedState,
@@ -119,6 +119,7 @@ export function applyThreadHistory(
   seq: number,
   pendingSends: ReadonlySet<string>,
   newerTurns?: ReadonlySet<string>,
+  paged = false,
 ) {
   const lastFetch = state.hydratedSeqByThread[threadId] || 0
   if (seq && seq < lastFetch) return
@@ -141,9 +142,19 @@ export function applyThreadHistory(
     return isSameHydratedTurn(local, fetched) ? local : mergeHydratedTurnWithLocal(local, fetched)
   })
   for (const local of byId.values()) {
-    if (stale || pendingSends.has(local.id)) merged.push(local)
+    // An unmatched old page is not a new message at the end of the thread.
+    const keepLive = stale && (!paged || newerTurns?.has(local.id))
+    if (keepLive || pendingSends.has(local.id)) merged.push(local)
   }
   if (merged.length !== existing.length || merged.some((turn, i) => turn !== existing[i])) {
     state.turnsByThread[threadId] = merged
   }
+}
+
+export function prependThreadHistory(state: ProjectedState, threadId: string, turns: TurnView[]) {
+  const existing = state.turnsByThread[threadId] || []
+  const ids = new Set(existing.map((turn) => turn.id))
+  const older = turns.map(prepareTurnView).filter((turn) => !ids.has(turn.id))
+  if (!older.length) return
+  state.turnsByThread[threadId] = [...older, ...existing]
 }

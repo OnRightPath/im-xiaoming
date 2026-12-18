@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ const (
 	deltaHistoryMaxRunes   = 12000
 	peerRepliesMaxRunes    = 8000
 	overflowTurnSoftCap    = 5000 // applied only when total history exceeds budget
+	headHistoryMaxTurns    = 4
 	headHistoryMaxRunes    = 4500
 	indexHistoryMaxRunes   = 3500
 	maxTurnActionsRunes    = 360
@@ -443,6 +445,7 @@ type formattedTurn struct {
 	actions    string
 	full       string
 	fullRunes  int
+	tailRunes  int
 	indexLine  string
 	indexRunes int
 }
@@ -508,19 +511,59 @@ func formatTurnsBudgetedForRecipientInContext(turns []*projection.TurnView, star
 		return ""
 	}
 
-	entries := make([]formattedTurn, 0, endIdx-startIdx)
-	totalRunes := 0
-	for i := startIdx; i < endIdx; i++ {
-		ft, ok := buildFormattedTurnInContext(turns[i], wsIndex, allowOutsideRoot, rec)
+	history := promptHistory{ws: wsIndex, root: allowOutsideRoot, recipient: rec}
+	text, _ := history.format(context.Background(), turns[startIdx:endIdx], maxRunes)
+	return text
+}
+
+type promptHistory struct {
+	page      projection.TimelinePage
+	ws        workspacePathIndex
+	root      string
+	recipient turnRecipient
+}
+
+// The first messages and newest replies can contribute full text. Once a
+// newer suffix fills the entire budget even after per-turn compression, the
+// older rows in the middle can only contribute their one-line summaries.
+func (h promptHistory) format(ctx context.Context, turns []*projection.TurnView, maxRunes int) (string, error) {
+	if len(turns) == 0 || maxRunes <= 0 {
+		return "", nil
+	}
+	entries := make([]formattedTurn, 0, len(turns))
+	totalRunes, tailRunes := 0, 0
+	firstTail := headHistoryMaxTurns
+	err := h.page.VisitText(ctx, turns, func(t *projection.TurnView) bool {
+		ft, ok := buildFormattedTurnInContext(t, h.ws, h.root, h.recipient)
 		if !ok {
-			continue
+			return true
 		}
 		if len(entries) > 0 {
-			totalRunes += 2 // "\n\n" separator between adjacent turns
+			totalRunes += 2
 		}
-		entries = append(entries, ft)
 		totalRunes += ft.fullRunes
+		entries = append(entries, ft)
+		if len(entries) <= headHistoryMaxTurns {
+			return true
+		}
+		last := &entries[len(entries)-1]
+		_, last.tailRunes = last.withBudget(overflowTurnSoftCap)
+		tailRunes += last.tailRunes
+		for tailRunes-entries[firstTail].tailRunes >= maxRunes {
+			old := &entries[firstTail]
+			tailRunes -= old.tailRunes
+			old.body, old.full, old.actions = "", "", ""
+			firstTail++
+		}
+		return true
+	})
+	if err != nil {
+		return "", err
 	}
+	return packHistory(entries, totalRunes, maxRunes), nil
+}
+
+func packHistory(entries []formattedTurn, totalRunes, maxRunes int) string {
 	if len(entries) == 0 {
 		return ""
 	}
@@ -546,7 +589,7 @@ func formatTurnsBudgetedForRecipientInContext(turns []*projection.TurnView, star
 	// 1. Head: keep earliest turns (up to 4 turns) so original requirements never vanish.
 	headEnd := 0
 	headUsed := 0
-	maxHeadCount := 4
+	maxHeadCount := headHistoryMaxTurns
 	if len(entries)-1 < maxHeadCount {
 		maxHeadCount = len(entries) - 1
 	}
@@ -1053,7 +1096,7 @@ func truncateHeadTail(s string, maxRunes int) string {
 }
 
 func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
 			return trimmed

@@ -182,7 +182,7 @@ func (r *Runtime) priorAskToolIDs(userID int64, threadID, agentID string) map[st
 	if err != nil {
 		return out
 	}
-	turns, _ := st.ThreadTimeline(threadID)
+	turns := st.ThreadSnapshot(threadID).Turns
 	for _, t := range turns {
 		if t.ActorID != agentID {
 			continue

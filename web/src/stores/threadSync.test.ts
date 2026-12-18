@@ -74,6 +74,55 @@ describe('thread history and live event reconciliation', () => {
     studio.shutdown()
   })
 
+  async function bootPagedThread() {
+    const studio = useStudioStore()
+    history(2, [])
+    await studio.boot()
+    get.mockResolvedValueOnce({ seq: 2, turns: [{ ...turn, content: 'now' }], hasMore: true, before: '25' })
+    await studio.selectThread('th', { force: true })
+    expect(studio.hasEarlierTurns).toBe(true)
+    return studio
+  }
+
+  it('does not skip live deltas or restore deleted rows when loading older history', async ({ onTestFinished }) => {
+    const studio = await bootPagedThread()
+    onTestFinished(() => studio.shutdown())
+    const old = { ...turn, id: 'old', content: 'earlier', status: 'done' }
+    get.mockResolvedValueOnce({ seq: 6, turns: [old, { ...old, id: 'deleted' }], hasMore: false })
+    const loading = studio.loadEarlierTurns()
+    receive({ seq: 3, kind: 'turn.deleted', id: '3', threadId: 'th', turnId: 'deleted', payload: {}, ts })
+    await loading
+    emit(4, 'turn.text_delta', '!')
+    emit(5, 'turn.completed')
+    expect(studio.activeTurns.map(t => t.id)).toEqual(['old', 'reply'])
+    expect(studio.activeTurns[1].content).toBe('now!')
+    expect(studio.hasEarlierTurns).toBe(false)
+  })
+
+  it('discards a late page after selecting a different thread', async ({ onTestFinished }) => {
+    const studio = await bootPagedThread()
+    onTestFinished(() => studio.shutdown())
+    get.mockResolvedValueOnce({ seq: 2, turns: [{ ...turn, id: 'old' }] })
+    const loading = studio.loadEarlierTurns()
+    await studio.selectThread('other')
+    expect(await loading).toBe(false)
+    expect(studio.projected.turnsByThread.th.map(t => t.id)).toEqual(['reply'])
+    expect(studio.loadingEarlierTurns).toBe(false)
+  })
+
+  it('retries failed pages and loads a search result beyond the previous page', async ({ onTestFinished }) => {
+    const studio = await bootPagedThread()
+    onTestFinished(() => studio.shutdown())
+    get.mockRejectedValueOnce(new Error('offline'))
+    expect(await studio.loadEarlierTurns()).toBe(false)
+    expect(studio.hasEarlierTurns).toBe(true)
+    get.mockResolvedValueOnce({ turns: [{ ...turn, id: 'middle' }], hasMore: true, before: '12' })
+      .mockResolvedValueOnce({ turns: [{ ...turn, id: 'match' }] })
+    expect(await studio.ensureTurnLoaded('th', 'match')).toBe(true)
+    expect(studio.activeTurns.map(t => t.id)).toEqual(['match', 'middle', 'reply'])
+    expect(studio.hasEarlierTurns).toBe(false)
+  })
+
   it('ignores history errors after switching to a workspace without a thread', async () => {
     const studio = useStudioStore()
     history(2, [])

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertCircle, ArrowUpRight, FileCode2, GitCompare, Loader2, RotateCw, SearchCode, TerminalSquare, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AlertCircle, ArrowUpRight, ChevronUp, FileCode2, GitCompare, Loader2, RotateCw, SearchCode, TerminalSquare, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import { isAskQuestionTool } from '@/kernel/askQuestion'
 import { useStudioStore } from '@/stores/studio'
@@ -138,6 +138,24 @@ function retryLoadThread() {
     void studio.selectThread(studio.activeThreadId, { force: true })
   }
 }
+
+async function loadEarlier() {
+  const el = scrollEl.value
+  if (!el) return
+  const threadId = studio.activeThreadId
+  let anchor: HTMLElement | null = null
+  let top = 0
+  const loaded = await studio.loadEarlierTurns(() => {
+    anchor = el.querySelector<HTMLElement>('[data-turn-id]')
+    top = anchor?.getBoundingClientRect().top ?? 0
+  })
+  if (!loaded) return
+  await nextTick()
+  const row = anchor as HTMLElement | null
+  if (studio.activeThreadId === threadId && scrollEl.value === el && row && el.contains(row)) {
+    el.scrollTop += row.getBoundingClientRect().top - top
+  }
+}
 </script>
 
 <template>
@@ -162,6 +180,14 @@ function retryLoadThread() {
       @keydown="runLocalShortcut($event, 'dialogue')"
     >
       <div ref="contentEl" class="timeline-inner">
+        <div v-if="studio.hasEarlierTurns" class="history-older-row">
+          <button type="button" class="btn btn-sm btn-outline" :disabled="studio.loadingEarlierTurns" @click="loadEarlier">
+            <Loader2 v-if="studio.loadingEarlierTurns" :size="13" class="spin" />
+            <ChevronUp v-else :size="13" />
+            <span>{{ studio.loadingEarlierTurns ? tr("正在加载…") : tr("加载更早的消息") }}</span>
+          </button>
+        </div>
+
         <div v-if="!studio.activeTurns.length && studio.loadingThreadId && studio.loadingThreadId === studio.activeThreadId" class="thread-state-stage">
           <div class="thread-state-card">
             <Loader2 :size="16" class="spin state-ic" />
@@ -180,7 +206,7 @@ function retryLoadThread() {
           </div>
         </div>
 
-        <div v-else-if="!studio.activeTurns.length" class="welcome-stage">
+        <div v-else-if="!studio.activeTurns.length && !studio.hasEarlierTurns" class="welcome-stage">
           <!-- Original im 小明 Frosted Glass Welcome Card -->
           <div class="agent-welcome">
             <div class="agent-welcome-icon">
@@ -324,6 +350,14 @@ function retryLoadThread() {
   max-width: var(--chat-content-max-width, 900px);
   margin: 0 auto;
   transition: max-width 220ms var(--ease-out);
+}
+.history-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 0 0 18px;
+}
+.history-older-row .btn {
+  min-height: 44px;
 }
 /* Keep the last reply scrollable above a tall editor or its preview. */
 .timeline-inner::after {
