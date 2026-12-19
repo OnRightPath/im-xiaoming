@@ -268,6 +268,7 @@ func Build(cfg config.Config) (*Container, error) {
 
 		_, _ = j.AppendForUser(adminUser.ID, journal.EventThreadCreated, firstWSID, "thread-welcome", "", "system", projection.ThreadView{
 			ID:             "thread-welcome",
+			AutoApprove:    true,
 			WorkspaceID:    firstWSID,
 			Title:          "新对话",
 			Kind:           "direct",

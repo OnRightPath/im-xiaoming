@@ -51,7 +51,7 @@ export const useStudioStore = defineStore('studio', () => {
   const draftMode = ref('')
   const draftFastMode = ref<'on' | 'off'>()
   const draftThinkingEffort = ref('')
-  const draftAutoApprove = ref(false)
+  const draftAutoApprove = ref(true)
 
   const stage = useStageStore()
   const ui = useUiStore()
@@ -409,7 +409,7 @@ export const useStudioStore = defineStore('studio', () => {
       draftMode.value = agPref?.mode || ''
       draftFastMode.value = undefined
       draftThinkingEffort.value = ''
-      draftAutoApprove.value = agPref?.autoApprove ?? prefs.lastAutoApprove ?? false
+      draftAutoApprove.value = agPref?.autoApprove ?? prefs.lastAutoApprove ?? true
       void loadAgentMeta(firstAgent)
     }
 

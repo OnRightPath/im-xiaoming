@@ -101,6 +101,10 @@ func TestContainerClose_UnblocksActiveTurnWaitingOnPermission(t *testing.T) {
 		AllowedModels: []string{"*"},
 	}
 
+	// This lifecycle test needs a manually pending approval to verify shutdown unblocks it.
+	_, err = c.Workbench.Dispatch(context.Background(), tc, "thread.update", json.RawMessage(`{"threadId":"thread-welcome","autoApprove":false}`))
+	require.NoError(t, err)
+
 	// Send `/perm` so acp-studio-agent enters RequestPermission and blocks waiting for approval.
 	_, err = c.Workbench.Dispatch(context.Background(), tc, "thread.send", json.RawMessage(`{
 		"threadId": "thread-welcome",

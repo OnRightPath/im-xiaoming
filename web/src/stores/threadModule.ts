@@ -376,7 +376,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
           ? opts.thinkingEffort
           : (fromDraft && deps.draftThinkingEffort.value) || ag?.defaultEffort || ''
       const chosenAutoApprove =
-        opts.autoApprove ?? agPref?.autoApprove ?? activeThread.value?.autoApprove ?? prefs.lastAutoApprove ?? false
+        opts.autoApprove ?? agPref?.autoApprove ?? prefs.lastAutoApprove ?? true
 
       const res = await dispatchCommand<{ thread?: ThreadView; seq?: number }>('thread.create', {
         workspaceId: wsId,

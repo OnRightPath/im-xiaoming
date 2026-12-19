@@ -75,6 +75,7 @@ type RunRequest struct {
 	Prompt             string
 	FreshSessionPrompt string
 	AutoApprove        bool
+	CurrentAutoApprove func() bool
 	Mode               string
 	Model              string
 	FastMode           string
@@ -960,11 +961,19 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		Prompt:             prompts.current,
 		FreshSessionPrompt: prompts.fresh,
 		AutoApprove:        th.AutoApprove,
-		Mode:               th.Mode,
-		Model:              modelName,
-		ThinkingEffort:     effort,
-		FastMode:           fastMode,
-		OnEvent:            stream.onEvent,
+		CurrentAutoApprove: func() bool {
+			current, err := r.proj.StateFor(tc.UserID)
+			if err != nil {
+				return false
+			}
+			thread, ok := current.GetThread(th.ID)
+			return ok && thread.AutoApprove
+		},
+		Mode:           th.Mode,
+		Model:          modelName,
+		ThinkingEffort: effort,
+		FastMode:       fastMode,
+		OnEvent:        stream.onEvent,
 	})
 	if writeErr := stream.close(); writeErr != nil {
 		log.interrupt(writeErr)

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -277,6 +278,11 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 		if err != nil {
 			return nil, err
 		}
+		if p.AutoApprove != nil && *p.AutoApprove {
+			if err := s.autoApprovePendingThread(tc, tid); err != nil {
+				return nil, err
+			}
+		}
 		return map[string]any{"ok": true, "seq": ev.Seq}, nil
 	}
 
@@ -284,7 +290,50 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if err != nil {
 		return nil, err
 	}
+	if p.AutoApprove != nil && *p.AutoApprove {
+		if err := s.autoApprovePendingThread(tc, tid); err != nil {
+			return nil, err
+		}
+	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
+}
+
+// Enabling automatic approval also resolves live ACP tool requests already waiting
+// for the user. Decisions still pass through permissionDecide so the journal records them.
+func (s *Service) autoApprovePendingThread(tc *tenant.Context, threadID string) error {
+	st, err := s.proj.StateFor(tc.UserID)
+	if err != nil {
+		return err
+	}
+	turns, _ := st.ThreadTimeline(threadID)
+	for _, turn := range turns {
+		for _, perm := range turn.Permissions {
+			if perm.Status != "pending" || perm.ToolCallID == "" {
+				continue
+			}
+			for _, option := range perm.Options {
+				if option["kind"] != "allow_once" {
+					continue
+				}
+				optionID, _ := option["optionId"].(string)
+				if optionID == "" {
+					continue
+				}
+				payload, err := json.Marshal(map[string]string{
+					"threadId": threadID, "turnId": turn.ID,
+					"requestId": perm.RequestID, "optionId": optionID,
+				})
+				if err != nil {
+					return err
+				}
+				if _, err := s.permissionDecide(tc, payload); err != nil && !errors.Is(err, policy.ErrNotFound) {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) threadDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {

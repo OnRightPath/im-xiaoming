@@ -203,7 +203,7 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	c.stateMu.RLock()
 	t := c.turn
 	c.stateMu.RUnlock()
-	if t != nil && t.req.AutoApprove {
+	if t.autoApprove() {
 		for _, opt := range req.Options {
 			if opt.Kind == sdk.PermissionOptionKindAllowOnce || opt.Kind == sdk.PermissionOptionKindAllowAlways {
 				return sdk.RequestPermissionResponse{

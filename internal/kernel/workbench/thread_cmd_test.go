@@ -313,6 +313,54 @@ func TestThreadCreate_RejectsUnknownOrDeletedWorkspace(t *testing.T) {
 // [K-12]: Approval decisions must reserve the request, persist turn.permission.resolved
 // with authoritative thread/turn metadata before releasing the waiting callback, and
 // restore the reservation on persistence failure.
+
+func TestThreadUpdate_EnablingAutoApprovalResolvesWaitingTool(t *testing.T) {
+	dir := t.TempDir()
+	ctrl, err := store.NewControlStore(dir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+	j := journal.NewEngine(dir)
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+	gate := policy.NewGate(p)
+	ws := workspace.NewManager(gate, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	rt := actor.NewRuntime(j, p, ws, gate, ctrl, &spyTransport{})
+	defer rt.Close()
+	svc := workbench.NewService(config.Default(), ctrl, j, p, ws, gate, rt, nil)
+	tc := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin, WorkspaceRoot: dir}
+
+	_, err = j.Append(tc, journal.EventWorkspaceRegistered, "ws1", "", "", "sys", map[string]string{"id": "ws1", "name": "W", "path": dir})
+	require.NoError(t, err)
+	_, err = j.Append(tc, journal.EventThreadCreated, "ws1", "th-auto", "", "admin", projection.ThreadView{
+		ID: "th-auto", WorkspaceID: "ws1", Title: "Auto", Kind: "direct", AgentID: "codex",
+	})
+	require.NoError(t, err)
+	_, err = p.StateFor(tc.UserID)
+	require.NoError(t, err)
+	_, err = j.Append(tc, journal.EventTurnStarted, "ws1", "th-auto", "turn-auto", "codex", map[string]string{"actorName": "Codex"})
+	require.NoError(t, err)
+	_, err = j.Append(tc, journal.EventTurnPermissionAsked, "ws1", "th-auto", "turn-auto", "codex", map[string]any{
+		"requestId": "req-auto", "toolCallId": "tool-auto", "title": "run_command",
+		"options": []map[string]any{{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}},
+	})
+	require.NoError(t, err)
+	waitCh := gate.RegisterApproval("req-auto", tc.UserID, "th-auto")
+
+	_, err = svc.Dispatch(context.Background(), tc, "thread.update", json.RawMessage(`{"threadId":"th-auto","autoApprove":true}`))
+	require.NoError(t, err)
+	select {
+	case decision := <-waitCh:
+		require.Equal(t, "allow_once", decision)
+	case <-time.After(time.Second):
+		t.Fatal("enabling auto-approval left the tool request waiting")
+	}
+	st, err := p.StateFor(tc.UserID)
+	require.NoError(t, err)
+	turns, _ := st.ThreadTimeline("th-auto")
+	require.Equal(t, "approved", turns[0].Permissions[0].Status)
+}
+
 func TestPermissionDecide_ReservesBeforePersistAndRestoresOnFailure(t *testing.T) {
 	dir := t.TempDir()
 	ctrl, err := store.NewControlStore(dir)

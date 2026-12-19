@@ -617,6 +617,7 @@ describe('useStudioStore + useUiStore decomposition', () => {
   })
 
   it('persists per-agent defaults via user.agent_defaults.set and applies them to new threads', async () => {
+    useAuthStore().user = { id: 9, username: 'auto-default-test' } as any
     const studio = useStudioStore()
     studio.agents = [
       { id: 'codex', name: 'Codex', backend: 'codex', enabled: true, defaultModel: 'gpt-5', defaultEffort: 'medium' },
@@ -655,7 +656,13 @@ describe('useStudioStore + useUiStore decomposition', () => {
       agentId: 'codex',
       model: 'gpt-6',
       thinkingEffort: 'xhigh',
+      autoApprove: true,
     }))
+
+    studio.rememberAgentConfig('codex', { autoApprove: false })
+    dispatchCommandMock.mockResolvedValueOnce({ seq: 3, thread: { id: 'th-manual', workspaceId: 'ws-1', kind: 'direct' } })
+    await studio.createThread({ workspaceId: 'ws-1', agentId: 'codex' })
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('thread.create', expect.objectContaining({ autoApprove: false }))
 
     studio.shutdown()
   })
