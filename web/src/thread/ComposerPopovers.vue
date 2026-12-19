@@ -11,6 +11,7 @@ import { effortColorFor } from './composerEffort'
 import type { PermissionProfile } from '@/utils/userPrefs'
 
 const profiles = [
+  { id: 'auto', name: '自动审批', detail: '自动允许本次工具请求，包括命令、删除和小明内置操作，立即生效' },
   { id: 'strict', name: '严格', detail: '逐次确认 Agent 的审批请求' },
   { id: 'daily', name: '日常', detail: '放行工作区内明确路径的读取和搜索' },
   { id: 'trusted', name: '信任', detail: '额外放行普通文件编辑，命令和删除仍需确认' },
@@ -339,7 +340,7 @@ const isEffortVisualDefault = computed(
       <div class="popover-sep" />
     </template>
 
-    <div class="popover-label">{{ draftApproval ? tr("本工作区新对话审批") : tr("本对话审批 · 下轮生效") }}</div>
+    <div class="popover-label">{{ draftApproval ? tr("本工作区新对话审批") : tr("本对话审批") }}</div>
     <button v-for="profile in profiles" :key="profile.id" type="button"
       class="popover-item approve-row" :aria-pressed="profile.id === currentApproval"
       @click="emit('selectApproval', profile.id)">

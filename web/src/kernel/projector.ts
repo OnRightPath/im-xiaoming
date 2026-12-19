@@ -438,7 +438,7 @@ export function reduceEvent(
           th.autoApprove = p.autoApprove
           th.permissionProfile = undefined
         }
-        if (p.permissionProfile === 'strict' || p.permissionProfile === 'daily' || p.permissionProfile === 'trusted') {
+        if (p.permissionProfile === 'strict' || p.permissionProfile === 'daily' || p.permissionProfile === 'trusted' || p.permissionProfile === 'auto') {
           th.permissionProfile = p.permissionProfile
         }
         if (typeof p.pinned === 'boolean') th.pinned = p.pinned

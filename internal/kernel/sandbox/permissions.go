@@ -10,26 +10,29 @@ import (
 // Approval profiles only decide individual ACP requests. They cannot change
 // OS isolation, grant a directory or override the agent's own sandbox.
 const (
-	Strict  = "strict"
-	Daily   = "daily"
-	Trusted = "trusted"
+	Automatic = "auto"
+	Strict    = "strict"
+	Daily     = "daily"
+	Trusted   = "trusted"
 )
 
-func ValidProfile(p string) bool { return p == Strict || p == Daily || p == Trusted }
+func ValidProfile(p string) bool { return p == Automatic || p == Strict || p == Daily || p == Trusted }
 
 func Profile(p string, legacyAuto bool) string {
 	if ValidProfile(p) {
 		return p
 	}
 	if p == "" && legacyAuto {
-		return Trusted
+		return Automatic
 	}
 	return Strict
 }
 
-// AllowOnce only recognizes file requests scoped to the current workspace.
-// A missing location, sensitive path or unclassified operation needs a human.
+// Daily and Trusted only recognize file requests scoped to the workspace.
 func AllowOnce(profile, kind, cwd string, paths []string) bool {
+	if profile == Automatic {
+		return true
+	}
 	if !ValidProfile(profile) || profile == Strict || !filepath.IsAbs(cwd) || filepath.Clean(cwd) == "/" || len(paths) == 0 {
 		return false
 	}

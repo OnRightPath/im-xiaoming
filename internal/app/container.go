@@ -274,13 +274,14 @@ func Build(cfg config.Config) (*Container, error) {
 		}
 
 		_, _ = j.AppendForUser(adminUser.ID, journal.EventThreadCreated, firstWSID, "thread-welcome", "", "system", projection.ThreadView{
-			ID:             "thread-welcome",
-			WorkspaceID:    firstWSID,
-			Title:          "新对话",
-			Kind:           "direct",
-			AgentID:        defaultAgent,
-			ThinkingEffort: "high",
-			Queue:          []projection.QueueItem{},
+			ID:                "thread-welcome",
+			PermissionProfile: sandbox.Automatic,
+			WorkspaceID:       firstWSID,
+			Title:             "新对话",
+			Kind:              "direct",
+			AgentID:           defaultAgent,
+			ThinkingEffort:    "high",
+			Queue:             []projection.QueueItem{},
 		})
 	}
 

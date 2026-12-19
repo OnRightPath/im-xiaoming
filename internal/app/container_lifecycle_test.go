@@ -74,7 +74,8 @@ func TestBuild_FailureCleansUpProjectionAndPrivacyBrokerWithoutLeaking(t *testin
 	}, 2*time.Second, 30*time.Millisecond, "failed Build calls must not leak projection or broker goroutines")
 }
 
-func TestContainerClose_UnblocksActiveTurnWaitingOnPermission(t *testing.T) {
+func pendingTool(t *testing.T) (*app.Container, *tenant.Context) {
+	t.Helper()
 	t.Setenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE", "false")
 
 	studioBin := buildStudioAgent(t)
@@ -101,6 +102,14 @@ func TestContainerClose_UnblocksActiveTurnWaitingOnPermission(t *testing.T) {
 		AllowedModels: []string{"*"},
 	}
 
+	st, err := c.Proj.StateFor(tc.UserID)
+	require.NoError(t, err)
+	welcome, ok := st.GetThread("thread-welcome")
+	require.True(t, ok)
+	require.Equal(t, "auto", welcome.PermissionProfile)
+	_, err = c.Workbench.Dispatch(t.Context(), tc, "thread.update", json.RawMessage(`{"threadId":"thread-welcome","permissionProfile":"strict"}`))
+	require.NoError(t, err)
+
 	// Send `/perm` so acp-studio-agent enters RequestPermission and blocks waiting for approval.
 	_, err = c.Workbench.Dispatch(context.Background(), tc, "thread.send", json.RawMessage(`{
 		"threadId": "thread-welcome",
@@ -125,6 +134,33 @@ func TestContainerClose_UnblocksActiveTurnWaitingOnPermission(t *testing.T) {
 		return false
 	}, 8*time.Second, 50*time.Millisecond, "expected active turn to reach pending permission state")
 
+	return c, tc
+}
+
+func TestAutomaticApprovalResumesPendingTool(t *testing.T) {
+	c, tc := pendingTool(t)
+	defer c.Close()
+	_, err := c.Workbench.Dispatch(t.Context(), tc, "thread.update", json.RawMessage(`{"threadId":"thread-welcome","permissionProfile":"auto"}`))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		st, err := c.Proj.StateFor(tc.UserID)
+		if err != nil {
+			return false
+		}
+		turns, _ := st.ThreadTimeline("thread-welcome")
+		for _, turn := range turns {
+			for _, perm := range turn.Permissions {
+				if perm.Status == "approved" && perm.Decision == "allow_once" {
+					return true
+				}
+			}
+		}
+		return false
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestContainerClose_UnblocksActiveTurnWaitingOnPermission(t *testing.T) {
+	c, _ := pendingTool(t)
 	// Closing the container while the ACP turn is blocked on permission must NOT deadlock.
 	closeDone := make(chan struct{})
 	go func() {

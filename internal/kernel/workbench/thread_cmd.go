@@ -31,7 +31,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 		FastMode          string   `json:"fastMode"`
 		ThinkingEffort    string   `json:"thinkingEffort"`
 		PermissionProfile string   `json:"permissionProfile"`
-		AutoApprove       bool     `json:"autoApprove"`
+		AutoApprove       *bool    `json:"autoApprove"`
 		GroupMode         string   `json:"groupMode"`
 		GroupHostID       string   `json:"groupHostId"`
 		GroupMembers      []string `json:"groupMembers"`
@@ -39,11 +39,14 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
+	if p.PermissionProfile == "" && p.AutoApprove == nil {
+		p.PermissionProfile = sandbox.Automatic
+	}
 	if p.PermissionProfile != "" {
 		if !sandbox.ValidProfile(p.PermissionProfile) {
 			return nil, policy.ErrInvalidInput
 		}
-		p.AutoApprove = false
+		p.AutoApprove = nil
 	}
 	if p.Kind == "" {
 		p.Kind = "direct"
@@ -131,7 +134,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	id := uuid.NewString()
 	tv := projection.ThreadView{
 		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
-		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: p.PermissionProfile, AutoApprove: p.AutoApprove, ThinkingEffort: effort,
+		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: p.PermissionProfile, AutoApprove: p.AutoApprove != nil && *p.AutoApprove, ThinkingEffort: effort,
 		FastMode:  p.FastMode,
 		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
 		ACPSessions: map[string]string{},
@@ -305,6 +308,9 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	ev, err := s.journal.Append(tc, journal.EventThreadUpdated, "", tid, "", tc.Username, patch)
 	if err != nil {
 		return nil, err
+	}
+	if s.actor != nil && (patch["permissionProfile"] == sandbox.Automatic || patch["autoApprove"] == true) {
+		s.actor.ApprovePendingTools(tc, tid)
 	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }

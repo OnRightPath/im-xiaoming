@@ -655,6 +655,14 @@ describe('useStudioStore + useUiStore decomposition', () => {
       agentId: 'codex',
       model: 'gpt-6',
       thinkingEffort: 'xhigh',
+      permissionProfile: 'auto',
+    }))
+
+    studio.rememberWorkspaceApproval('ws-1', 'strict')
+    dispatchCommandMock.mockResolvedValueOnce({ seq: 3 })
+    await studio.createThread({ workspaceId: 'ws-1', agentId: 'codex' })
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('thread.create', expect.objectContaining({
+      permissionProfile: 'strict',
     }))
 
     studio.shutdown()

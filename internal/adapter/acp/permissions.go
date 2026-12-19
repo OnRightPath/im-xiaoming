@@ -13,6 +13,10 @@ func (c *connClient) allowOnce(t *turnTrack, req sdk.RequestPermissionRequest) b
 	if t.req.Background {
 		return t.req.AutoApprove
 	}
+	profile := t.approvalProfile()
+	if profile == sandbox.Automatic {
+		return true
+	}
 	if !c.hostToolsEnabled() || req.ToolCall.Kind == nil {
 		return false
 	}
@@ -20,5 +24,12 @@ func (c *connClient) allowOnce(t *turnTrack, req sdk.RequestPermissionRequest) b
 	for _, loc := range req.ToolCall.Locations {
 		paths = append(paths, loc.Path)
 	}
-	return sandbox.AllowOnce(sandbox.Profile(t.req.PermissionProfile, t.req.AutoApprove), string(*req.ToolCall.Kind), c.cwd, paths)
+	return sandbox.AllowOnce(profile, string(*req.ToolCall.Kind), c.cwd, paths)
+}
+
+func (t *turnTrack) approvalProfile() string {
+	if !t.req.Background && t.req.CurrentApproval != nil {
+		return t.req.CurrentApproval()
+	}
+	return sandbox.Profile(t.req.PermissionProfile, t.req.AutoApprove)
 }

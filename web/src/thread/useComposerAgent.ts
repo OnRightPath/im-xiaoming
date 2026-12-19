@@ -3,7 +3,8 @@ import { t as tr } from '@/i18n'
 import { dispatchCommand } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
 import { vibrateTap } from '@/utils/touchHaptics'
-import type { PermissionProfile } from '@/utils/userPrefs'
+import { useAuthStore } from '@/stores/auth'
+import { defaultApproval, loadUserPrefs, type PermissionProfile } from '@/utils/userPrefs'
 import { buildEffortChoices, formatEffortLabel } from './composerEffort'
 import { useComposerPulse } from './useComposerPulse'
 
@@ -113,8 +114,12 @@ export function useComposerAgent(closeAgentMenu: () => void, scheduleMenuClose: 
 
   const currentApproval = computed<PermissionProfile>(() => {
     const thread = activeThread.value
-    if (thread) return thread.permissionProfile ?? (thread.autoApprove ? 'trusted' : 'strict')
-    return studio.workspaceApprovals[studio.activeWorkspace?.id || ''] ?? 'daily'
+    if (thread) return thread.permissionProfile ?? (thread.autoApprove ? 'auto' : 'strict')
+    const saved = studio.workspaceApprovals[studio.activeWorkspace?.id || '']
+    if (saved) return saved
+    const prefs = loadUserPrefs(useAuthStore().user?.username || 'default')
+    const legacy = prefs.agentPrefs?.[currentAgent.value?.id || '']?.autoApprove ?? prefs.lastAutoApprove
+    return defaultApproval(legacy)
   })
 
   watch(

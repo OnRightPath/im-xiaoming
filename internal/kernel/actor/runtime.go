@@ -16,6 +16,7 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/pkg/grouprouting"
@@ -96,6 +97,7 @@ type RunRequest struct {
 	Prompt             string
 	FreshSessionPrompt string
 	buildFresh         func(context.Context) (string, error)
+	CurrentApproval    func() string
 	PermissionProfile  string
 	AutoApprove        bool
 	Mode               string
@@ -1191,11 +1193,26 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		FreshSessionPrompt: prompts.fresh,
 		buildFresh:         prompts.buildFresh,
 		PermissionProfile:  th.PermissionProfile, AutoApprove: th.AutoApprove,
-		Mode:           th.Mode,
-		Model:          modelName,
-		ThinkingEffort: effort,
-		FastMode:       fastMode,
-		OnEvent:        stream.onEvent,
+		Mode:            th.Mode,
+		Model:           modelName,
+		ThinkingEffort:  effort,
+		FastMode:        fastMode,
+		CurrentApproval: func() string { return r.approvalProfile(tc, th.ID) },
+		OnEvent: func(ev StreamEvent) {
+			stream.onEvent(ev)
+			if ev.Type == "permission_request" && streamCtx.Err() == nil && ctx.Value(backgroundRunKey{}) != true && scope.RunID == "" && r.policy != nil {
+				data, _ := ev.Data.(map[string]any)
+				id, _ := data["requestId"].(string)
+				options, _ := data["options"].([]map[string]any)
+				for _, opt := range options {
+					if option, _ := opt["optionId"].(string); opt["kind"] == "allow_once" && option != "" {
+						r.policy.MarkToolReady(tc.UserID, th.ID, id, option)
+						r.ApprovePendingTools(tc, th.ID)
+						break
+					}
+				}
+			}
+		},
 	})
 	if guest != nil {
 		guest.Progress("")
@@ -1411,4 +1428,34 @@ func matchMentionedAgents(text string, candidates []*store.AgentRecord) []*store
 		}
 	}
 	return out
+}
+
+func (r *Runtime) approvalProfile(tc *tenant.Context, threadID string) string {
+	if st, err := r.proj.StateFor(tc.UserID); err == nil {
+		if th, ok := st.GetThread(threadID); ok {
+			return sandbox.Profile(th.PermissionProfile, th.AutoApprove)
+		}
+	}
+	return sandbox.Strict
+}
+
+func (r *Runtime) ApprovePendingTools(tc *tenant.Context, threadID string) {
+	if r.policy == nil {
+		return
+	}
+	for id, option := range r.policy.ReadyTools(tc.UserID, threadID) {
+		if r.approvalProfile(tc, threadID) != sandbox.Automatic {
+			return
+		}
+		res, ok := r.policy.ReserveApproval(tc.UserID, id)
+		if !ok {
+			continue
+		}
+		_, err := r.journal.Append(tc, journal.EventTurnPermissionDecided, res.WorkspaceID, threadID, res.TurnID, tc.Username, map[string]string{"requestId": id, "optionId": option})
+		if err != nil {
+			r.policy.RestoreApproval(res)
+			continue
+		}
+		r.policy.CommitApproval(res, option)
+	}
 }

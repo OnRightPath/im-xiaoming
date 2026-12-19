@@ -77,7 +77,7 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 			"privacyFS":       c.privacyMount != nil,
 			"nativeMCP":       true,
 			"agentNetwork":    "unknown",
-			"approvalProfile": sandbox.Profile(req.PermissionProfile, req.AutoApprove),
+			"approvalProfile": t.approvalProfile(),
 			"isolation":       c.adapter.sandbox.Posture(c.tc),
 			"privacyWarning":  c.privacyWarning,
 		}
@@ -107,6 +107,14 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 }
 
 func (c *connClient) approveNative(ctx context.Context, t *turnTrack, call native.Call) error {
+	if t.req.Profile == actor.ProfileChat && !t.req.Background && t.approvalProfile() == sandbox.Automatic {
+		c.stateMu.RLock()
+		defer c.stateMu.RUnlock()
+		if c.turn != t {
+			return errors.New("turn ended")
+		}
+		return ctx.Err()
+	}
 	gate := c.adapter.policy
 	if gate == nil {
 		return errors.New("approval unavailable")

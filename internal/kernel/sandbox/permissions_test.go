@@ -12,7 +12,8 @@ func TestApprovalProfiles(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, "outside")))
 	require.Equal(t, Strict, Profile("", false))
-	require.Equal(t, Trusted, Profile("", true))
+	require.Equal(t, Automatic, Profile("", true))
+	require.True(t, AllowOnce(Automatic, "execute", "", nil))
 	require.Equal(t, Strict, Profile("typo", true))
 	for _, p := range []string{Strict, Daily, Trusted} {
 		require.Equal(t, p != Strict, AllowOnce(p, "read", root, []string{"main.go"}))

@@ -174,7 +174,7 @@ export interface ThreadView {
   model: string
   fastMode?: "on" | "off" | ""
   thinkingEffort: string
-  permissionProfile?: 'strict' | 'daily' | 'trusted'
+  permissionProfile?: 'strict' | 'daily' | 'trusted' | 'auto'
   autoApprove: boolean
   pinned: boolean
   archived: boolean

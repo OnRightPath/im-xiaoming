@@ -7,7 +7,11 @@ export interface AgentPref {
   autoApprove?: boolean
 }
 
-export type PermissionProfile = 'strict' | 'daily' | 'trusted'
+export type PermissionProfile = 'strict' | 'daily' | 'trusted' | 'auto'
+
+export function defaultApproval(legacy?: boolean): PermissionProfile {
+  return legacy === false ? 'daily' : 'auto'
+}
 
 export interface UserPrefs {
   workspaceApprovals?: Record<string, PermissionProfile>
