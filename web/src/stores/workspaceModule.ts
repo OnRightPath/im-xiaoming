@@ -289,12 +289,13 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     return { targetPath, targetWsId }
   }
 
-  function openFile(rawPath: string, line?: number) {
+  function openFile(rawPath: string, line?: number, expectedVersion?: string) {
     const cleaned = (rawPath || '').trim()
     if (!cleaned) return
     const { targetPath, targetWsId } = normalizeWorkspaceFileTarget(cleaned)
     deps.fileOpenRequest.value = {
       path: targetPath,
+      ...(expectedVersion ? { expectedVersion } : {}),
       line: line && line > 0 ? line : undefined,
       workspaceId: targetWsId || undefined,
       nonce: Date.now() + Math.random(),

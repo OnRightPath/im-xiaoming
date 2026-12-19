@@ -17,9 +17,12 @@ async function rollback() {
   try {
     await dispatchCommand('workspace.snapshot.restore', {
       workspaceId: props.snapshot.workspaceId,
+      snapshotId: props.snapshot.id,
       targetOid: props.snapshot.beforeOid,
     })
     restored.value = true
+  } catch (err) {
+    studio.setError(err instanceof Error ? err.message : tr("撤回失败"))
   } finally {
     restoring.value = false
   }
@@ -29,11 +32,13 @@ async function rollback() {
 <template>
   <div class="snap-bar">
     <GitCommitHorizontal :size="13" class="ic-ok" />
+    <span v-if="snapshot.directoryKey">{{ snapshot.label }}</span>
     <span class="snap-label">{{ snapshot.changedFileCount ?? snapshot.changedFiles?.length ?? 0 }} {{ tr("个文件变更") }}</span>
     <span class="mono snap-oid">{{ snapshot.afterOid?.slice(0, 7) }}</span>
     <div class="snap-actions">
-      <button type="button" class="snap-link" @click="studio.inspectSnapshot(snapshot)"> {{ tr("查看 Diff") }} </button>
+      <button type="button" class="snap-link" @click="studio.inspectSnapshot(snapshot)"> {{ snapshot.directoryKey ? tr("查看并选择撤回文件") : tr("查看 Diff") }} </button>
       <button
+        v-if="!snapshot.directoryKey"
         type="button"
         class="snap-link"
         :disabled="restoring || restored"

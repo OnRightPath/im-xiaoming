@@ -52,6 +52,27 @@ func TestJournal_StrictMonotonicOrderUnderConcurrency(t *testing.T) {
 	}
 }
 
+func TestAppendAtSeqRejectsStaleForkWithoutPublishing(t *testing.T) {
+	eng := journal.NewEngine(t.TempDir())
+	defer eng.Close()
+	sub, seq, err := eng.Subscribe(1, 2)
+	require.NoError(t, err)
+	defer eng.Unsubscribe(sub)
+
+	deleted, err := eng.AppendForUser(1, journal.EventTurnDeleted, "ws", "src", "a", "u", nil)
+	require.NoError(t, err)
+	item := journal.BatchEvent{Kind: journal.EventThreadForked, ThreadID: "fork"}
+	_, err = eng.AppendAtSeq(1, seq, item)
+	require.ErrorIs(t, err, journal.ErrSequenceChanged)
+	fork, err := eng.AppendAtSeq(1, deleted.Seq, item)
+	require.NoError(t, err)
+	require.Equal(t, deleted.Seq+1, fork.Seq)
+	require.False(t, sub.Overflowed())
+	require.Len(t, sub.Ch, 2)
+	require.Equal(t, deleted, <-sub.Ch)
+	require.Equal(t, fork, <-sub.Ch)
+}
+
 func TestJournal_SlowConsumerMarksOverflowInsteadOfSilentDrop(t *testing.T) {
 	eng := journal.NewEngine(t.TempDir())
 	defer eng.Close()

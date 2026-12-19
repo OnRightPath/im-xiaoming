@@ -1,12 +1,14 @@
 import { reduceEvent, type ProjectedState } from '@/kernel/projector'
 import type { JournalEvent } from '@/kernel/types'
 
+type DeltaEvent = JournalEvent<'turn.text_delta' | 'turn.thought_delta'>
+
 const MAX_PENDING_EVENTS = 256
 
 // History can arrive after a chunk was buffered. Keep sequence boundaries until
 // flush so each thread can discard exactly the prefix it has already loaded.
 export function createStreamDeltas(state: ProjectedState, onGap: () => void, onApplied?: (event: JournalEvent) => void) {
-  let pending: JournalEvent[] = []
+  let pending: DeltaEvent[] = []
   let cancelFrame: (() => void) | undefined
 
   function clear() {
@@ -44,7 +46,7 @@ export function createStreamDeltas(state: ProjectedState, onGap: () => void, onA
     return true
   }
 
-  function push(event: JournalEvent) {
+  function push(event: DeltaEvent) {
     const lastSeq = pending.at(-1)?.seq ?? state.lastSeq
     if (event.seq <= lastSeq) return
     if (event.seq !== lastSeq + 1) {

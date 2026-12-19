@@ -273,11 +273,7 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			Path: relTarget,
 			Size: written,
 		}
-		if _, jErr := s.journal.Append(tc, journal.EventWorkspaceFileMutated, wsID, "", "", tc.Username, map[string]any{
-			"op":   "upload",
-			"path": relTarget,
-			"size": written,
-		}); jErr != nil {
+		if _, jErr := s.journal.Append(tc, journal.EventWorkspaceFileMutated, wsID, "", "", tc.Username, journal.FileMutation{Op: "upload", Path: relTarget, Size: &written}); jErr != nil {
 			entry.JournalFailed = true
 			results = append(results, entry)
 			writeUploadErr(w, http.StatusInternalServerError, "文件已保存但事件日志写入失败，请刷新核对工作区状态", results, true)

@@ -28,6 +28,7 @@ type poolKey struct {
 // Adapter implements actor.Transport using pure ACP 1.0 JSON-RPC over stdio,
 // honoring PolicyGate and OS-level bubblewrap sandboxing for non-admin tenants.
 type Adapter struct {
+	native             NativeService
 	profiles           map[string]isolated.Profile
 	profilesFile       string
 	profileEpoch       map[string]uint64
@@ -46,7 +47,7 @@ type Adapter struct {
 
 	mu           sync.Mutex
 	conns        map[poolKey]*connClient
-	guestSlots   chan struct{}
+	guestSlots   guestPool
 	guestRuns    map[*guestRun]struct{}
 	agentAuth    *AgentAuth
 	refreshHost  func(context.Context, string, *store.AgentRecord)
@@ -193,7 +194,6 @@ func NewAdapter(gate *policy.Gate, sb *sandbox.Engine, idleTTL ...time.Duration)
 		nonAdminAuthPolicy: AuthPolicyIsolated,
 		idleTTL:            ttl,
 		conns:              make(map[poolKey]*connClient),
-		guestSlots:         make(chan struct{}, 4),
 		guestRuns:          make(map[*guestRun]struct{}),
 		metaCache:          make(map[string]cachedAgentMeta),
 		authChanging:       make(map[string]bool),
@@ -400,7 +400,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 	if err != nil {
 		return nil, err
 	}
-	wantCfgHash := a.computeConnConfigHash(req.Agent) + policy + revision
+	wantCfgHash := a.computeConnConfigHash(req.Agent) + policy + revision + string(req.Profile)
 	binding := ""
 	if a.agentAuth != nil {
 		binding = a.agentAuth.binding(req.Tenant, req.Agent)
@@ -417,6 +417,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 		return nil, errTurnBusy
 	}
 	if !req.Agent.IsIsolated() && existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy &&
+		existing.titleOnly == (req.Profile == actor.ProfileTitle) &&
 		filepath.Clean(existing.cwd) == cleanWantCWD && (existing.configHash == "" || existing.configHash == wantCfgHash) {
 		existing.inFlight.Add(1)
 		existing.touch()

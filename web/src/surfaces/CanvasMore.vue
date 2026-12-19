@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { lastFileChange } from '@/kernel/workspaceEvents'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, Code2, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
+import { Brain, CalendarPlus, Activity, Code2, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
 import { apiGet } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
@@ -58,11 +59,7 @@ onBeforeUnmount(() => unregister?.())
 watch([() => studio.activeFilePath, () => stage.canvasLens], dismiss)
 
 // Coalesce a burst of workspace events into one lightweight status request.
-const revision = ref(0)
-watch(() => studio.projected.recentEvents[0], event => {
-  if (event?.workspaceId && event.workspaceId !== studio.activeWorkspace?.id) return
-  if (event && ['workspace.file_mutated', 'snapshot.created', 'snapshot.restored'].includes(event.kind)) revision.value++
-})
+const revision = () => lastFileChange(studio.projected.recentEvents, studio.activeWorkspace?.id)?.seq
 watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, revision,
   () => stage.canvasLens, open], ([id], previous, cleanup) => {
   if (previous?.[0] !== id) dirty.value = false
@@ -101,11 +98,19 @@ watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, re
         <button v-if="web && !source" type="button" class="popover-item" @click="$emit('reload')">
           <RefreshCw />{{ tr('重新渲染预览') }}
         </button>
+        <button type="button" class="popover-item" @click="stage.openSchedule({
+          text: tr('审核 {0}', [studio.activeFilePath]), source: { kind: 'canvas', ref: studio.activeFilePath, workspaceId: studio.fileOpenRequest?.workspaceId || studio.activeWorkspaceId }
+        }, studio.isMobile)">
+          <CalendarPlus />{{ tr('加入日程') }}
+        </button>
         <button type="button" class="popover-item" @click="$emit('external')">
           <ExternalLink />{{ tr('在新标签页全屏打开') }}
         </button>
         <div class="popover-sep" />
       </template>
+      <button type="button" class="popover-item" @click="stage.practiceSeed = { graphView: 'auto',
+        workspaceId: studio.fileOpenRequest?.workspaceId || studio.activeWorkspaceId, threadId: studio.activeThreadId
+      }"><Brain />{{ tr('学习练习') }}</button>
       <button type="button" class="popover-item" @click="$emit('files')">
         <FileCode2 />{{ tr('文件') }}
       </button>

@@ -296,12 +296,15 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
 
   it('guides a multi-topic selection through one concept and keeps NDJSON examples parseable', () => {
     const quote = '矩阵乘法、维度追踪、查表、正交基、奇异值分解'
-    const prompt = buildInitialWhiteboardPrompt({ quote })
+    const request = buildInitialWhiteboardPrompt({ quote })
+    expect(request).toContain('whiteboard_guide')
+    expect(request).not.toContain('每轮只讲一个新概念')
+    const prompt = WHITEBOARD_ANSWER_SPEC
     expect(prompt).toContain('每轮只讲一个新概念')
     expect(prompt).toContain('每页最多新增 3 个符号')
     expect(prompt).toContain('数值与数量错开')
     expect(prompt).not.toMatch(/第一句就是答案|直接点破本质|并在最后附/)
-    expect(prompt).toContain(`【学习者划选并希望用白板讲透的内容】\n${quote}\n\n请严格按`)
+    expect(request).toContain(`【学习者划选并希望用白板讲透的内容】\n${quote}\n\n请严格按`)
     const examples = prompt.split('\n').map(line => line.trim())
       .filter(line => line.startsWith('{"t":')).map(line => JSON.parse(line))
     expect(examples.filter(item => item.t === 'view').map(item => item.kind)).toEqual(
@@ -344,6 +347,9 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     expect(retell.startsWith(WHITEBOARD_FOLLOWUP_HEADER)).toBe(true)
     expect(retell).not.toContain(WHITEBOARD_ANSWER_SPEC)
     expect(retell).toContain('费曼复述检验')
+    expect(retell).toContain('未提到的内容保持未知')
+    expect(retell).toContain('原讲解有误就先修正它')
+    expect(retell).not.toContain('作为评判基准')
   })
 
   it('keeps completed WhiteboardData object identity stable across subsequent streaming chunks', () => {

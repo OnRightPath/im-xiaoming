@@ -29,15 +29,20 @@
 
 ## Overview
 
-**im 小明** turns local and CLI AI coding agents into a calm, collaborative, cross-device studio. Instead of trapping you in raw terminal logs or disconnected chat tabs, it keeps **dialogue as the primary hub** and opens three natural spokes only when needed:
+**im 小明** turns local and CLI AI coding agents into a calm, collaborative, cross-device studio. **Dialogue** connects four workspaces for explanations, editing, notes, and planning.
 
 - **Dialogue Hub & Multi-Agent Collaboration** — Connect real ACP-compatible agents (`Antigravity`, `OpenAI Codex`, `Kimi Code`, `Claude Code`, `Pi Agent`, `OpenCode`, and custom ACP backends). Mention `@agent` in the same thread to hand off or collaborate across models, queue messages idempotently, and approve tool calls or answer interactive questions inline.
 - **Interactive Whiteboard** — Highlight any confusing concept or ask directly to launch progressive *"draw-while-teaching"* SVG explanations (`steps` / `draw`), self-contained sandboxed interactive simulations (`interactive`), and closed-book **Feynman retell** evaluation.
 - **Instant-Edit Canvas & Visual Pointing** — Open Markdown, code, DOCX (with tracked redline co-editing), PDF, spreadsheets, live HTML previews, Git diffs, media, or sandboxed PTY terminals beside the conversation. Point directly at rendered DOM elements or highlight passages to instruct agents with proofread annotations and accept changes via in-place red/green diffs.
-- **Scratchpad** — Capture non-linear notes in a journal-backed inbox and pull them straight back into any conversation.
+- **Notes** — Capture ideas in a journal-backed inbox and bring them into a conversation or add them to your agenda.
+- **[Agenda](docs/agenda-architecture.md)** — Plan tasks, meetings, and ongoing checks. Type `/agenda tomorrow 15:00 team meeting` to preview an item. Relative actions move with the meeting. Results and approvals stay in Agenda.
 - **Event-Sourced Kernel, Sandboxing & Privacy Guard** — Per-tenant append-only SQLite WAL journal (`lastSeq` catch-up & gzip snapshots), automatic Git workspace snapshots (`refs/im-xiaoming/snapshots`), Linux `bwrap` namespace isolation, in-app coding-agent authentication & relay management, and optional reversible PII/secret masking (**Privacy Guard** / **PrivacyFS** / `privacy-mcp`).
 
 ---
+
+### AI tools
+
+In supported chat sessions the host provides [native MCP tools](docs/native-mcp.md) for workspace context, course lookup, whiteboards, notes, canvas, collaboration and schedules. A proposed diagram stays in the conversation until the user reviews and confirms a graph update.
 
 ## Visual Tour
 
@@ -121,7 +126,7 @@ IM_XIAOMING_ADMIN_PASS="change-this-password" \
 
 ### Isolated ACP agents
 
-Design proposal: [On-demand execution and hardware isolation (Chinese)](docs/kvm-isolation.md). The following describes the current container setup.
+[On-demand KVM](docs/kvm-isolation.md) is opt-in and needs a separate guest with Runner v3. The [deployment templates](deploy/isolated/kvm/README.md) enable approved VirtioFS edits, independent Git worktrees and snapshot rollback. Direct edits affect host files immediately, including ignored files outside snapshot coverage. The following instructions cover the default copy workflow.
 
 Admins register agents in `isolated-agents.json` in the data directory. Each turn starts a disposable container without the host workspace, terminal, MCP servers or Docker socket. An unavailable agent stops the turn. For automatic titles, the same isolated agent gets an empty workspace and only its approved exchange.
 

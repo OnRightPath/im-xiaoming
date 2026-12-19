@@ -304,12 +304,14 @@ export function usePointing(
     const artifact = artifactId.value
     const epoch = studio.sessionEpoch
     const resolved = [...resolvedAnchors.value]
-    // Both entry points restore the whole workspace. An explicit anchor
-    // must not bypass the newer-snapshot guard on the batch button.
     const snap = [...studio.projected.snapshots].reverse().find(s => s.workspaceId === wsId)
     const linked = resolved.filter(a => a.snapshotId === snap?.id)
-    if (!wsId || !snap?.beforeOid || (snapshotId && snapshotId !== snap.id) || (resolved.length && !linked.length)) {
+    if (!wsId || !snap?.beforeOid || snap.beforeOid === snap.afterOid || (snapshotId && snapshotId !== snap.id) || (resolved.length && !linked.length)) {
       batchError.value = tr("未找到可撤回的快照")
+      return false
+    }
+    if (snap.directoryKey) {
+      studio.inspectSnapshot(snap)
       return false
     }
     batchError.value = ''
@@ -317,6 +319,7 @@ export function usePointing(
     try {
       await dispatchCommand('workspace.snapshot.restore', {
         workspaceId: snap.workspaceId,
+        snapshotId: snap.id,
         targetOid: snap.beforeOid,
       })
       if (epoch !== studio.sessionEpoch) return false

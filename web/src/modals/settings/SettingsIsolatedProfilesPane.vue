@@ -185,10 +185,11 @@ function save() {
       <div class="set-row">
         <div class="set-row-body">
           <label class="set-row-title" for="isolated-location"><Server :size="15" />{{ tr('运行位置') }}</label>
-          <span v-if="draft.ssh !== ''" class="hint">{{ tr('远程主机会收到获准文件和消息。') }}</span>
+          <span v-if="profile.kvm" class="hint">KVM · {{ profile.kvm.memoryMiB }} MiB · {{ tr('运行位置、镜像和命令由部署清单管理') }}</span>
+          <span v-else-if="draft.ssh !== ''" class="hint">{{ tr('远程主机会收到获准文件和消息。') }}</span>
         </div>
         <div class="choice">
-          <select id="isolated-location" v-model="draft.ssh" class="field" name="ssh">
+          <select id="isolated-location" v-model="draft.ssh" class="field" name="ssh" :disabled="!!profile.kvm">
             <option value="">{{ tr('本机容器') }}</option>
             <option v-for="alias in aliases" :key="alias" :value="alias">{{ tr('远程 · {0}', [alias]) }}</option>
             <option :value="null">{{ tr('其他远程主机…') }}</option>
@@ -268,7 +269,7 @@ function save() {
             :aria-label="tr('本机 SOCKS5 端口或回环地址')" :placeholder="tr('本机 SOCKS5 端口或回环地址')" autocomplete="off" spellcheck="false"
           />
         </div>
-        <template v-if="advanced">
+        <template v-if="advanced && !profile.kvm">
           <div class="set-field-grid2">
             <label class="set-field-group">
               <span class="set-field-label">{{ tr('容器镜像') }}</span>

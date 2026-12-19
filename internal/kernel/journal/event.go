@@ -17,6 +17,7 @@ const (
 
 	// Thread lifecycle
 	EventThreadCreated EventKind = "thread.created"
+	EventThreadForked  EventKind = "thread.forked"
 	EventThreadUpdated EventKind = "thread.updated"
 	EventThreadDeleted EventKind = "thread.deleted"
 
@@ -58,14 +59,25 @@ const (
 	EventScratchDeleted EventKind = "scratch.deleted"
 
 	// Vibe Learning facts projected on top of Artifacts
-	EventLearnTopicUpserted EventKind = "learn.topic.upserted"
-	EventLearnRetellLogged  EventKind = "learn.retell.logged"
+	EventLearnTopicUpserted   EventKind = "learn.topic.upserted"
+	EventLearnRetellLogged    EventKind = "learn.retell.logged"
+	EventLearnGraphRevised    EventKind = "learn.graph.revised"
+	EventLearnPracticeChanged EventKind = "learn.practice.changed"
+	EventLearnEpisodeChanged EventKind = "learn.episode.changed"
 
 	// Usage & governance facts
 	EventUsageRecorded EventKind = "usage.recorded"
 
 	// Scheduled task status notifications (lightweight live UI signal)
-	EventScheduleUpdated EventKind = "schedule.updated"
+	EventAgendaItemSaved         EventKind = "agenda.item.saved"
+	EventAgendaOccurrenceChanged EventKind = "agenda.occurrence.changed"
+	EventAgendaItemDeleted       EventKind = "agenda.item.deleted"
+	EventAgendaRunClaimed        EventKind = "agenda.run.claimed"
+	EventAgendaRunBound          EventKind = "agenda.run.bound"
+	EventAgendaRunFinished       EventKind = "agenda.run.finished"
+	EventAgendaItemImported      EventKind = "agenda.item.imported"
+	EventAgendaItemReturned      EventKind = "agenda.item.returned"
+	EventScheduleUpdated         EventKind = "schedule.updated"
 
 	// Control frame emitted over WebSocket stream when a subscriber must resync.
 	EventControlResync EventKind = "__resync__"

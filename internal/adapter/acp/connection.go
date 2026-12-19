@@ -25,6 +25,7 @@ import (
 )
 
 type turnTrack struct {
+	done             chan struct{}
 	lifecycle        turnLifecycle
 	mu               sync.Mutex
 	req              actor.RunRequest
@@ -64,6 +65,7 @@ type connClient struct {
 	tc                    *tenant.Context
 	agent                 *store.AgentRecord
 	threadID              string
+	titleOnly             bool
 	cwd                   string
 	cmd                   *exec.Cmd
 	stdin                 io.WriteCloser
@@ -71,9 +73,12 @@ type connClient struct {
 	stderrBuf             *tailBuffer
 	pipeCloseOnce         sync.Once
 	rpc                   *sdk.ClientSideConnection
+	privacyWarning        string
 	privacyActive         bool
 	privacyMount          *privacyfs.Mount
 	privacyExecToken      string
+	nativeToken           string
+	sandboxed             bool
 	supportsLoad          bool
 	mcpCapHTTP            bool
 	mcpCapSSE             bool
@@ -204,7 +209,7 @@ func (c *connClient) snapshotMeta() *actor.AgentMeta {
 }
 
 func (c *connClient) beginTurn(req actor.RunRequest) *turnTrack {
-	t := &turnTrack{req: req}
+	t := &turnTrack{req: req, done: make(chan struct{})}
 	if useCodexPlan(req) {
 		t.codexPlan = &codexPlanStream{}
 	}
@@ -251,6 +256,9 @@ func (c *connClient) flushStream() {
 
 func (c *connClient) endTurn() {
 	c.stateMu.Lock()
+	if c.turn != nil && c.turn.done != nil {
+		close(c.turn.done)
+	}
 	c.turn = nil
 	c.stateMu.Unlock()
 }
@@ -382,8 +390,12 @@ func extractConfigOptions(opts []sdk.SessionConfigOption) []actor.ConfigOption {
 	return out
 }
 
+func (c *connClient) hostToolsEnabled() bool {
+	return c != nil && !c.titleOnly && !c.agent.IsIsolated()
+}
+
 func (c *connClient) sessionMCPServers() []sdk.McpServer {
-	if c != nil && c.agent.IsIsolated() {
+	if !c.hostToolsEnabled() {
 		return []sdk.McpServer{}
 	}
 	var servers []sdk.McpServer
@@ -395,7 +407,7 @@ func (c *connClient) sessionMCPServers() []sdk.McpServer {
 		if list, err := c.adapter.controlStore().ListMCPServersForAgent(agentID); err == nil {
 			servers = make([]sdk.McpServer, 0, len(list)+1)
 			for _, m := range list {
-				if m == nil || !m.Enabled {
+				if m == nil || !m.Enabled || (c.nativeToken != "" && m.ID == "im-xiaoming") || (c.privacyExecToken != "" && m.ID == "privacy-exec") {
 					continue
 				}
 				switch strings.ToLower(strings.TrimSpace(m.Transport)) {
@@ -448,21 +460,20 @@ func (c *connClient) sessionMCPServers() []sdk.McpServer {
 	if servers == nil {
 		servers = []sdk.McpServer{}
 	}
-	if c != nil && c.privacyExecToken != "" && c.adapter != nil && c.adapter.privacyExec != nil {
-		if sock := c.adapter.privacyExec.SocketPath(); sock != "" {
-			if selfBin, err := os.Executable(); err == nil && selfBin != "" {
-				servers = append(servers, sdk.McpServer{
-					Stdio: &sdk.McpServerStdio{
-						Name:    "privacy-exec",
-						Command: selfBin,
-						Args:    []string{"privacy-mcp"},
-						Env: []sdk.EnvVariable{
-							{Name: "IM_XIAOMING_PRIVACY_EXEC_SOCK", Value: sock},
-							{Name: "IM_XIAOMING_PRIVACY_EXEC_TOKEN", Value: c.privacyExecToken},
-						},
-					},
-				})
+	if c.adapter != nil && c.adapter.privacyExec != nil && (c.nativeToken != "" || c.privacyExecToken != "") {
+		sock := c.adapter.privacyExec.SocketPath()
+		if self, err := os.Executable(); err == nil && sock != "" {
+			add := func(name, subcommand, prefix, token string) {
+				if token == "" {
+					return
+				}
+				servers = append(servers, sdk.McpServer{Stdio: &sdk.McpServerStdio{
+					Name: name, Command: self, Args: []string{subcommand},
+					Env: []sdk.EnvVariable{{Name: prefix + "_SOCK", Value: sock}, {Name: prefix + "_TOKEN", Value: token}},
+				}})
 			}
+			add("im-xiaoming", "native-mcp", "IM_XIAOMING_NATIVE", c.nativeToken)
+			add("privacy-exec", "privacy-mcp", "IM_XIAOMING_PRIVACY_EXEC", c.privacyExecToken)
 		}
 	}
 	return servers
@@ -623,5 +634,8 @@ func (c *connClient) shutdown() {
 	}
 	if c.privacyExecToken != "" && c.adapter != nil && c.adapter.privacyExec != nil {
 		c.adapter.privacyExec.RevokeSession(c.privacyExecToken)
+	}
+	if c.nativeToken != "" {
+		c.adapter.privacyExec.RevokeSession(c.nativeToken)
 	}
 }

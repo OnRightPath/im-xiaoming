@@ -130,7 +130,6 @@ func (r *Runtime) GenerateLearnTopic(ctx context.Context, tc *tenant.Context, wo
 		Title:         title,
 		SourceText:    sourceText,
 		RetellHistory: []projection.RetellAttempt{},
-		MasteryScore:  35,
 	}
 
 	cwd, err := r.resolveWorkspaceCWD(tc, workspaceID)
@@ -138,7 +137,10 @@ func (r *Runtime) GenerateLearnTopic(ctx context.Context, tc *tenant.Context, wo
 		return nil, err
 	}
 
-	ag := r.pickAgent(tc, agentID)
+	var ag *store.AgentRecord
+	if agentID != "" {
+		ag = r.pickAgent(tc, agentID)
+	}
 	if ag != nil {
 		if err := r.policy.AuthorizeTurn(tc, ag.ID, ag.DefaultModel); err != nil {
 			return nil, err
@@ -210,8 +212,8 @@ func (r *Runtime) GenerateLearnTopic(ctx context.Context, tc *tenant.Context, wo
 	return &topic, err
 }
 
-// EvaluateRetell invokes a tool-disabled ProfileLearn Actor to grade the user's Feynman retell
-// attempt and logs it durably to the Journal.
+// EvaluateRetell is the legacy, explicit single-turn critique. An unverified
+// opinion is never evidence of mastery and does not enter the learning journal.
 func (r *Runtime) EvaluateRetell(ctx context.Context, tc *tenant.Context, topicID, attemptText, agentID string) (*projection.RetellAttempt, int, error) {
 	attemptText = strings.TrimSpace(attemptText)
 	if attemptText == "" {
@@ -231,9 +233,11 @@ func (r *Runtime) EvaluateRetell(ctx context.Context, tc *tenant.Context, topicI
 		return nil, 0, err
 	}
 
-	score := 0
-	feedback := ""
-	ag := r.pickAgent(tc, agentID)
+	var result retellFeedback
+	var ag *store.AgentRecord
+	if agentID != "" {
+		ag = r.pickAgent(tc, agentID)
+	}
 	if ag != nil {
 		if err := r.policy.AuthorizeTurn(tc, ag.ID, ag.DefaultModel); err != nil {
 			return nil, 0, err
@@ -268,39 +272,37 @@ func (r *Runtime) EvaluateRetell(ctx context.Context, tc *tenant.Context, topicI
 		})
 		if err == nil {
 			r.recordSideUsage(tc, topic.WorkspaceID, "learn-retell-"+topicID, ag, res)
-			var parsed struct {
-				Score    int    `json:"score"`
-				Feedback string `json:"feedback"`
-			}
-			if extractJSONObject(raw.String(), &parsed) && parsed.Score > 0 {
-				score = parsed.Score
-				feedback = strings.TrimSpace(parsed.Feedback)
-			}
+			result = parseRetellFeedback(raw.String())
 		}
 	}
 
-	if score <= 0 {
-		score, feedback = fallbackEvaluateRetell(topic.SourceText, attemptText)
+	attempt := &projection.RetellAttempt{Input: attemptText, Feedback: result.Feedback}
+	if result.Score != nil {
+		attempt.Score = *result.Score
+	} else {
+		attempt.Unrated = true
+		if attempt.Feedback == "" {
+			attempt.Feedback = "这次没有可靠的评分。可以对照原文，检查关键一步为什么成立。"
+		}
 	}
-	if score > 100 {
-		score = 100
-	}
+	return attempt, topic.MasteryScore, nil
+}
 
-	mastery := topic.MasteryScore
-	if score > mastery {
-		mastery = score
+type retellFeedback struct {
+	Score    *int   `json:"score"`
+	Feedback string `json:"feedback"`
+}
+
+func parseRetellFeedback(raw string) retellFeedback {
+	var result retellFeedback
+	if !extractJSONObject(raw, &result) {
+		return retellFeedback{}
 	}
-	attempt := projection.RetellAttempt{
-		Input:    attemptText,
-		Feedback: feedback,
-		Score:    score,
+	if result.Score != nil && (*result.Score < 0 || *result.Score > 100) {
+		result.Score = nil
 	}
-	_, err = r.journal.Append(tc, journal.EventLearnRetellLogged, topic.WorkspaceID, "", "", tc.Username, map[string]any{
-		"topicId":      topicID,
-		"attempt":      attempt,
-		"masteryScore": mastery,
-	})
-	return &attempt, mastery, err
+	result.Feedback = strings.TrimSpace(result.Feedback)
+	return result
 }
 
 func (r *Runtime) recordSideUsage(tc *tenant.Context, wsID, threadID string, ag *store.AgentRecord, res *RunResult) {
@@ -339,17 +341,6 @@ func extractJSONObject(raw string, dst any) bool {
 		return false
 	}
 	return json.Unmarshal([]byte(s[start:end+1]), dst) == nil
-}
-
-func fallbackEvaluateRetell(sourceText, attemptText string) (int, string) {
-	runes := len([]rune(attemptText))
-	if runes < 12 {
-		return 45, "复述过短，建议补充核心因果机制以及失效边界条件。"
-	}
-	if runes >= 40 {
-		return 88, "复述结构完整，覆盖了核心机制，可进一步补充反例验证。"
-	}
-	return 68, "抓住了主线，建议补充边界条件与适用范围。"
 }
 
 func buildConceptWhiteboardSVG(title, excerpt string) string {

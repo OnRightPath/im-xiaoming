@@ -43,6 +43,7 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     expect(ok).toBe(true)
     expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
       workspaceId: 'ws-a',
+      snapshotId: 'snap-a1',
       targetOid: 'aaaa111',
     })
   })
@@ -78,6 +79,7 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     expect(await pointing.rollbackSnapshot('snap-a1')).toBe(true)
     expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
       workspaceId: 'ws-a',
+      snapshotId: 'snap-a1',
       targetOid: 'aaaa111',
     })
   })

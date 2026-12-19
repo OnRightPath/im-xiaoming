@@ -26,4 +26,4 @@ clients/android-gecko/dist/
 clients/android-gecko/local.properties
 /deploy/isolated/im-runner
 /deploy/isolated/node_modules/
-/.cache/go-build/
+/.cache/

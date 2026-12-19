@@ -45,7 +45,7 @@ const commandMode = computed(() => query.value.trimStart().startsWith('>'))
 const commandQuery = computed(() => commandMode.value ? query.value.trimStart().slice(1).trim().toLocaleLowerCase() : '')
 const scopeTitles: Record<string, string> = {
   global: '工作台', composer: '对话输入框', dialogue: '对话阅读区', selection: '划选工具栏',
-  file: '文件编辑器', canvas: '文件画布', note: '批注输入框', scratch: '草稿编辑器', board: '分步白板',
+  file: '文件编辑器', canvas: '文件画布', note: '批注输入框', scratch: '随记编辑器', board: '分步白板',
 }
 function commandScopeLabel(id: keyof typeof bindings) {
   return tr(scopeTitles[bindings[id][0]])

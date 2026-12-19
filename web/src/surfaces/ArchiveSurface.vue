@@ -3,20 +3,7 @@ import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
 import { Download, FileText, Folder, Package, Search } from 'lucide-vue-next'
 import { formatFileBytes } from '@/utils/fileRenderers'
-
-interface ArchiveEntry {
-  name: string
-  size: number
-  isDir: boolean
-  modTime?: string
-}
-
-interface ArchiveListing {
-  format: string
-  total: number
-  truncated?: boolean
-  entries: ArchiveEntry[]
-}
+import type { ArchiveListing } from './useFilePreview'
 
 const props = defineProps<{
   filePath: string

@@ -5,6 +5,7 @@ import (
 	sdk "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
 	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/store"
 	"testing"
 )
 
@@ -42,6 +43,25 @@ func TestPromptCacheNormalization(t *testing.T) {
 		require.EqualValues(t, 1000, res.InputTokens)
 		require.EqualValues(t, 50, res.OutputTokens)
 		require.EqualValues(t, tt.want, res.CachedReadTokens)
+	}
+}
+
+func TestCodexPromptUsageIsPerTurn(t *testing.T) {
+	client := &connClient{meta: &actor.AgentMeta{}}
+	client.installSession("restored", nil, nil, true)
+	req := actor.RunRequest{Agent: &store.AgentRecord{ID: "codex-secondary", Backend: "codex"}}
+	for _, input := range []int{1000, 1500, 300} {
+		turn := client.beginTurn(req)
+		result := turn.snapshot()
+		cached := input / 2
+		client.applyPromptUsageForTurn(turn, result, &sdk.Usage{
+			InputTokens: input, OutputTokens: 50, TotalTokens: input + 50, CachedReadTokens: &cached,
+		})
+		require.True(t, result.TokenUsageReported)
+		require.EqualValues(t, input, result.InputTokens)
+		require.EqualValues(t, 50, result.OutputTokens)
+		require.EqualValues(t, cached, result.CachedReadTokens)
+		client.endTurn()
 	}
 }
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { usePreviewRecovery } from '@/surfaces/usePreviewRecovery'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   ArrowLeft,
   Check,
@@ -21,7 +21,7 @@ import { renderMarkdown } from '@/kernel/markdown'
 import type { FileNode } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { fileDownloadUrl, formatFileBytes } from '@/utils/fileRenderers'
-import { highlightCodeToLinesAsync } from '@/utils/codeHighlight'
+import { queryFile, useCodeLines, useFilePreview } from '@/surfaces/useFilePreview'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 import { useShortcutPreferences } from '@/shortcuts/preferences'
 
@@ -45,15 +45,10 @@ const targetLine = ref<number | null>(Number.isFinite(parsedLine) && parsedLine 
 const loading = ref(true)
 const error = ref('')
 const { canReload, reloadPage } = usePreviewRecovery(error)
-const kind = ref<'text' | 'docx' | 'office' | 'spreadsheet' | 'archive' | 'image' | 'pdf' | 'audio' | 'video' | 'binary' | 'dir'>('text')
-const fileSize = ref(0)
-const content = ref('')
-const hasInlineContent = ref(false)
-const rawUrl = ref('')
-const previewUrl = ref('')
-const fileFormat = ref('')
-const docxDoc = ref<any>(null)
-const archiveListing = ref<any>(null)
+const {
+  kind, fileSize, content, hasInlineContent, rawUrl, previewUrl, fileFormat, docxDoc, archiveListing,
+  baseVersion, isTextSpreadsheet, isWebArtifact, isReadOnlyExternal, showFile,
+} = useFilePreview(() => currentPath.value)
 const dirEntries = ref<FileNode[]>([])
 const showSource = ref(Boolean(targetLine.value))
 const editMode = ref(false)
@@ -62,43 +57,14 @@ const saving = ref(false)
 const copied = ref(false)
 const readerEl = ref<HTMLElement | null>(null)
 
-const LINE_CHUNK_SIZE = 50
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(currentPath.value))
-const isWebArtifact = computed(() => /\.(html|htm|svg)$/i.test(currentPath.value))
-const isTextSpreadsheet = computed(
-  () => kind.value === 'spreadsheet' && hasInlineContent.value && /\.(csv|tsv)$/i.test(currentPath.value),
+const { lineChunks, highlightedLines } = useCodeLines(
+  () => content.value, () => currentPath.value, () => isMarkdown.value && !showSource.value,
 )
-const isReadOnlyExternal = computed(() => currentPath.value.startsWith('/'))
-const lines = computed(() => content.value.split('\n'))
-const lineChunks = computed(() => {
-  const list = lines.value
-  const chunks: { start: number; items: string[] }[] = []
-  for (let i = 0; i < list.length; i += LINE_CHUNK_SIZE) {
-    chunks.push({ start: i, items: list.slice(i, i + LINE_CHUNK_SIZE) })
-  }
-  return chunks
-})
-const highlightedLines = shallowRef<string[] | null>(null)
-let highlightSeq = 0
 let loadSeq = 0
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 const saveError = ref('')
 let loadAbortCtrl: AbortController | null = null
-
-watch(
-  () => [content.value, currentPath.value, isMarkdown.value && !showSource.value] as const,
-  ([src, filePath, skipCode]) => {
-    const seq = ++highlightSeq
-    if (skipCode || !src) {
-      highlightedLines.value = null
-      return
-    }
-    void highlightCodeToLinesAsync(src, filePath).then((res) => {
-      if (seq === highlightSeq) highlightedLines.value = res
-    })
-  },
-  { immediate: true },
-)
 
 const downloadHref = computed(() => {
   if (!rawUrl.value) return ''
@@ -147,82 +113,36 @@ async function loadPath(pathToLoad = currentPath.value, lineToJump = targetLine.
   loading.value = true
   error.value = ''
   try {
-    const res = await apiGet<any>(
-      `/api/query/file?workspaceId=${encodeURIComponent(workspaceId.value)}&path=${encodeURIComponent(pathToLoad)}`,
-      ctrl ? { signal: ctrl.signal } : undefined,
-    )
+    const res = await queryFile(workspaceId.value, pathToLoad, ctrl?.signal)
     if (seq !== loadSeq) return
     const resolvedPath = res.path || pathToLoad
-    const resolvedKind = res.kind || 'text'
-
-    if (resolvedKind === 'dir') {
-      const dirParam = resolvedPath === '.' ? '' : resolvedPath
-      const listRes = await apiGet<{ entries: FileNode[] }>(
-        `/api/query/files?workspaceId=${encodeURIComponent(workspaceId.value)}&path=${encodeURIComponent(dirParam)}`,
+    if (res.kind === 'dir') {
+      const dir = resolvedPath === '.' ? '' : resolvedPath
+      const list = await apiGet<{ entries: FileNode[] }>(
+        `/api/query/files?workspaceId=${encodeURIComponent(workspaceId.value)}&path=${encodeURIComponent(dir)}`,
         ctrl ? { signal: ctrl.signal } : undefined,
       )
       if (seq !== loadSeq) return
-      currentPath.value = resolvedPath
-      targetLine.value = lineToJump
-      kind.value = 'dir'
-      fileSize.value = Number(res.size || 0)
-      rawUrl.value = ''
-      previewUrl.value = ''
-      fileFormat.value = ''
-      archiveListing.value = null
-      hasInlineContent.value = false
-      dirEntries.value = listRes.entries || []
-      content.value = ''
-      docxDoc.value = null
-      editMode.value = false
-      dirty.value = false
-      updatePageMeta()
+      dirEntries.value = list.entries || []
     } else {
-      const inlineContent = typeof res.content === 'string'
-      currentPath.value = resolvedPath
-      targetLine.value = lineToJump
-      kind.value = resolvedKind
-      fileSize.value = Number(res.size || 0)
-      rawUrl.value = res.rawUrl || ''
-      previewUrl.value = res.previewUrl || ''
-      fileFormat.value = res.format || ''
-      archiveListing.value = res.archive || null
-      updatePageMeta()
+      dirEntries.value = []
+    }
+    currentPath.value = resolvedPath
+    targetLine.value = lineToJump
+    showFile(res)
+    editMode.value = false
+    dirty.value = false
+    updatePageMeta()
 
-      if (kind.value === 'docx') {
-        docxDoc.value = res.document || null
-        content.value = ''
-        hasInlineContent.value = false
-        editMode.value = false
-        dirty.value = false
-      } else if (kind.value === 'spreadsheet') {
-        docxDoc.value = null
-        hasInlineContent.value = inlineContent
-        content.value = inlineContent ? res.content : ''
-        editMode.value = false
-        dirty.value = false
-        showSource.value = Boolean(lineToJump && lineToJump > 0 && inlineContent && content.value)
-      } else if (kind.value === 'text') {
-        hasInlineContent.value = inlineContent
-        content.value = inlineContent ? res.content : ''
-        docxDoc.value = null
-        editMode.value = false
-        dirty.value = false
-        if (lineToJump && lineToJump > 0) {
-          showSource.value = true
-          void nextTick(() => {
-            if (seq !== loadSeq) return
-            const row = readerEl.value?.querySelector(`[data-line="${lineToJump}"]`) as HTMLElement | null
-            row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-          })
-        }
-      } else {
-        content.value = ''
-        docxDoc.value = null
-        hasInlineContent.value = false
-        editMode.value = false
-        dirty.value = false
-      }
+    if (kind.value === 'spreadsheet') {
+      showSource.value = Boolean(lineToJump && lineToJump > 0 && hasInlineContent.value && content.value)
+    } else if (kind.value === 'text' && lineToJump && lineToJump > 0) {
+      showSource.value = true
+      void nextTick(() => {
+        if (seq !== loadSeq) return
+        const row = readerEl.value?.querySelector(`[data-line="${lineToJump}"]`) as HTMLElement | null
+        row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
     }
   } catch (e: any) {
     if (isAbortError(e) || seq !== loadSeq) return
@@ -240,17 +160,21 @@ async function saveFile() {
   if (kind.value === 'spreadsheet' && !hasInlineContent.value) return
   if (loading.value || !hasInlineContent.value) return
   const submitted = content.value
+  const seq = loadSeq
   saveError.value = ''
   saving.value = true
   try {
-    await dispatchCommand('workspace.file.write', {
+    const saved = await dispatchCommand<{ version: string }>('workspace.file.write', {
       workspaceId: workspaceId.value,
       path: currentPath.value,
       content: submitted,
+      version: baseVersion.value,
     })
+    if (seq !== loadSeq) return
+    baseVersion.value = saved.version
     dirty.value = content.value !== submitted
   } catch (e: any) {
-    saveError.value = e?.message || tr("保存失败")
+    if (seq === loadSeq) saveError.value = e?.message || tr("保存失败")
   } finally {
     saving.value = false
   }
@@ -315,7 +239,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   loadSeq++
-  highlightSeq++
   clearTimeout(copiedTimer)
   loadAbortCtrl?.abort()
   unregisterSaveShortcut?.()
@@ -441,6 +364,7 @@ onBeforeUnmount(() => {
         :raw-url="rawUrl"
         :preview-url="previewUrl"
         :read-only="isReadOnlyExternal"
+        @dirty="dirty = $event"
         @updated="(doc) => { docxDoc = doc }"
       />
 

@@ -50,6 +50,10 @@ func newFakeTransport() *fakeTransport {
 }
 
 func (f *fakeTransport) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
+	preview := req
+	if err := preview.SelectSessionPrompt(ctx, true); err != nil {
+		return nil, err
+	}
 	f.calls.Add(1)
 	f.mu.Lock()
 	f.activeOnThread[req.ThreadID]++
@@ -64,7 +68,7 @@ func (f *fakeTransport) RunTurn(ctx context.Context, req actor.RunRequest) (*act
 		model:              req.Model,
 		thinkingEffort:     req.ThinkingEffort,
 		prompt:             req.Prompt,
-		freshSessionPrompt: req.FreshSessionPrompt,
+		freshSessionPrompt: preview.Prompt,
 	})
 	f.mu.Unlock()
 
@@ -844,6 +848,10 @@ type scriptedRelayTransport struct {
 }
 
 func (s *scriptedRelayTransport) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
+	preview := req
+	if err := preview.SelectSessionPrompt(ctx, true); err != nil {
+		return nil, err
+	}
 	idx := int(s.calls.Add(1))
 	s.mu.Lock()
 	s.requests = append(s.requests, recordedReq{
@@ -852,7 +860,7 @@ func (s *scriptedRelayTransport) RunTurn(ctx context.Context, req actor.RunReque
 		model:              req.Model,
 		thinkingEffort:     req.ThinkingEffort,
 		prompt:             req.Prompt,
-		freshSessionPrompt: req.FreshSessionPrompt,
+		freshSessionPrompt: preview.Prompt,
 	})
 	s.mu.Unlock()
 

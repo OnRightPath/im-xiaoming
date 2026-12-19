@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"im-xiaoming/internal/kernel/native"
 	"io"
 	"net"
 	"net/http"
@@ -91,6 +92,20 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 		token = strings.TrimSpace(os.Getenv("IM_XIAOMING_PRIVACY_EXEC_TOKEN"))
 	}
 
+	return runStdio(in, out, sockPath, token, false)
+}
+
+func RunNativeStdio(in io.Reader, out io.Writer) error {
+	return runStdio(in, out, os.Getenv("IM_XIAOMING_NATIVE_SOCK"), os.Getenv("IM_XIAOMING_NATIVE_TOKEN"), true)
+}
+
+func runStdio(in io.Reader, out io.Writer, sockPath, token string, platform bool) error {
+	name := "privacy-exec"
+	var catalog any = []map[string]any{{"name": "privacy_exec", "description": privacyExecToolDescription, "inputSchema": privacyExecToolSchema}}
+	if platform {
+		name = "im-xiaoming"
+		catalog = native.Tools
+	}
 	httpClient := &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -173,7 +188,7 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 						"tools": map[string]any{},
 					},
 					"serverInfo": map[string]any{
-						"name":    "privacy-exec",
+						"name":    name,
 						"version": "1.0.0",
 					},
 				},
@@ -186,13 +201,7 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 			_ = writeResp(rpcResponse{
 				ID: req.ID,
 				Result: map[string]any{
-					"tools": []map[string]any{
-						{
-							"name":        "privacy_exec",
-							"description": privacyExecToolDescription,
-							"inputSchema": privacyExecToolSchema,
-						},
-					},
+					"tools": catalog,
 				},
 			})
 
@@ -205,12 +214,12 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 				_ = writeResp(rpcResponse{ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid params: " + err.Error()}})
 				continue
 			}
-			if callParams.Name != "privacy_exec" {
+			if !platform && callParams.Name != "privacy_exec" {
 				_ = writeResp(rpcResponse{ID: req.ID, Error: &rpcError{Code: -32602, Message: "unknown tool: " + callParams.Name}})
 				continue
 			}
 			var execReq ExecRequest
-			if err := json.Unmarshal(callParams.Arguments, &execReq); err != nil {
+			if err := json.Unmarshal(callParams.Arguments, &execReq); !platform && err != nil {
 				_ = writeResp(rpcResponse{
 					ID: req.ID,
 					Result: map[string]any{
@@ -256,7 +265,13 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 					return
 				}
 
-				execResp, callErr := callBroker(ctx, httpClient, token, er)
+				var execResp ExecResponse
+				var callErr error
+				if platform {
+					execResp, callErr = callNative(ctx, httpClient, token, native.Call{Name: callParams.Name, Arguments: callParams.Arguments})
+				} else {
+					execResp, callErr = callBroker(ctx, httpClient, token, er)
+				}
 				if callErr != nil {
 					if ctx.Err() != nil || errors.Is(callErr, context.Canceled) {
 						_ = writeResp(rpcResponse{
@@ -269,7 +284,7 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 						ID: id,
 						Result: map[string]any{
 							"isError": true,
-							"content": []map[string]any{{"type": "text", "text": "privacy_exec broker error: " + callErr.Error()}},
+							"content": []map[string]any{{"type": "text", "text": name + " broker error: " + callErr.Error()}},
 						},
 					})
 					return
@@ -284,12 +299,13 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 					})
 					return
 				}
-				_ = writeResp(rpcResponse{
-					ID: id,
-					Result: map[string]any{
-						"isError": false,
-						"content": []map[string]any{{"type": "text", "text": formatExecResult(execResp)}},
-					},
+				resultText := execResp.Stdout
+				if !platform {
+					resultText = formatExecResult(execResp)
+				}
+				_ = writeResp(rpcResponse{ID: id, Result: map[string]any{"isError": false,
+					"content": []map[string]any{{"type": "text", "text": resultText}},
+				},
 				})
 			}(reqID, idKey, entry, callCtx, execReq)
 
@@ -305,11 +321,14 @@ func RunMCPStdio(in io.Reader, out io.Writer, sockPath, token string) error {
 }
 
 func callBroker(ctx context.Context, client *http.Client, token string, req ExecRequest) (ExecResponse, error) {
+	return postBroker(ctx, client, token, "/exec", req)
+}
+func postBroker(ctx context.Context, client *http.Client, token, path string, req any) (ExecResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return ExecResponse{}, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://privacy-exec.local/exec", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://privacy-exec.local"+path, bytes.NewReader(body))
 	if err != nil {
 		return ExecResponse{}, err
 	}

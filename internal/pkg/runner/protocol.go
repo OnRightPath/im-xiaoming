@@ -33,8 +33,31 @@ type File struct {
 
 type Start struct {
 	Version int
+	Access  Access
+	Gateway bool
 	Files   map[string]File
 	Env     map[string]string
+}
+
+func (start Start) Validate() error {
+	switch start.Version {
+	case 1, GatewayVersion:
+		if start.Access == "" && !start.Gateway {
+			return nil
+		}
+	case GuestVersion:
+		switch start.Access {
+		case Copy:
+			if start.Files != nil {
+				return nil
+			}
+		case Shared, Empty:
+			if start.Files == nil {
+				return nil
+			}
+		}
+	}
+	return errors.New("invalid runner protocol or workspace mode")
 }
 
 // A nil value is an explicit deletion. Omitted files are unchanged.

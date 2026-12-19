@@ -3,21 +3,35 @@ import { createEmptyState, recomputeUsageWindows, reduceEvent } from './projecto
 import { renderMarkdown } from './markdown'
 
 describe('Event-Sourced Client Projector', () => {
+  it('replays approval profiles and clears them on legacy approval updates', () => {
+    const state = createEmptyState()
+    const base = { threadId: 'th', ts: new Date().toISOString() }
+    reduceEvent(state, { ...base, seq: 1, id: '1', kind: 'thread.created',
+      payload: { id: 'th', workspaceId: 'ws', agentId: 'a', kind: 'direct', permissionProfile: 'daily' } })
+    expect(state.threads[0].permissionProfile).toBe('daily')
+    reduceEvent(state, { ...base, seq: 2, id: '2', kind: 'thread.updated',
+      payload: { autoApprove: false, permissionProfile: 'trusted' } })
+    expect(state.threads[0].permissionProfile).toBe('trusted')
+    reduceEvent(state, { ...base, seq: 3, id: '3', kind: 'thread.updated', payload: { autoApprove: false } })
+    expect(state.threads[0].permissionProfile).toBeUndefined()
+  })
+
   it('keeps background output live until completion and ignores stale activity', () => {
     const state = createEmptyState()
     let seq = 0
-    function emit(kind: string, payload = {}) {
-      reduceEvent(state, { kind, payload, seq: ++seq, id: String(seq), threadId: 'th', turnId: 'reply', actorId: 'agent', ts: '2026-12-16T00:00:00Z' })
+    const base = { threadId: 'th', turnId: 'reply', actorId: 'agent', ts: '2026-12-16T00:00:00Z' }
+    function nextEvent() {
+      return { ...base, seq: ++seq, id: String(seq) }
     }
-    emit('thread.created', { id: 'th', workspaceId: 'ws', kind: 'direct', agentId: 'agent', queue: [] })
-    emit('turn.started')
-    emit('turn.background')
-    emit('turn.text_delta', { text: 'late' })
+    reduceEvent(state, { ...nextEvent(), kind: 'thread.created', payload: { id: 'th', workspaceId: 'ws', kind: 'direct', agentId: 'agent', queue: [] } })
+    reduceEvent(state, { ...nextEvent(), kind: 'turn.started', payload: {} })
+    reduceEvent(state, { ...nextEvent(), kind: 'turn.background', payload: {} })
+    reduceEvent(state, { ...nextEvent(), kind: 'turn.text_delta', payload: { text: 'late' } })
     const turn = state.turnsByThread.th[0]
     expect(turn).toMatchObject({ background: true, status: 'streaming', content: 'late' })
     expect(state.threads[0].running).toBe(true)
-    emit('turn.completed', { status: 'paused' })
-    emit('turn.background')
+    reduceEvent(state, { ...nextEvent(), kind: 'turn.completed', payload: { status: 'paused' } })
+    reduceEvent(state, { ...nextEvent(), kind: 'turn.background', payload: {} })
     expect(turn).toMatchObject({ background: false, status: 'paused' })
     expect(state.threads[0]).toMatchObject({ running: false, lastCompletedStatus: 'paused' })
   })
@@ -636,7 +650,7 @@ describe('Event-Sourced Client Projector', () => {
     reduceEvent(state, { ...base, seq: 1, kind: 'thread.created', payload: { id: 'th' } })
     reduceEvent(state, { ...base, seq: 2, kind: 'turn.started', payload: {} })
     reduceEvent(state, { ...base, seq: 3, kind: 'turn.permission.resolved', payload: { requestId: 'a', auto: true, optionId: 'reject_once' } })
-    reduceEvent(state, { ...base, seq: 4, kind: 'turn.permission.requested', payload: { requestId: 'b' } })
+    reduceEvent(state, { ...base, seq: 4, kind: 'turn.permission.requested', payload: { requestId: 'b', title: 'Approve', options: [] } })
     reduceEvent(state, { ...base, seq: 5, kind: 'turn.interrupted', payload: {} })
     expect(state.turnsByThread.th[0].permissions?.map(p => p.status)).toEqual(['denied', 'cancelled'])
     expect(state.threads[0].lastCompletedStatus).toBe('cancelled')

@@ -53,10 +53,27 @@ func (r *Runtime) patchNeedsRecovery(scope projectbroker.Scope, id string) bool 
 // Only the destination is shown on the approval card. The revision is
 // private to the invocation and must never be serialized into the journal.
 type IsolationTarget struct {
-	Revision string   `json:"-"`
-	Remote   string   `json:"remote,omitempty"`
-	Image    string   `json:"image"`
-	Hosts    []string `json:"hosts,omitempty"`
+	MemoryMiB  int                `json:"memoryMiB,omitempty"`
+	Projects   []IsolationProject `json:"-"`
+	Revision   string             `json:"-"`
+	ProfileKey string             `json:"-"`
+	Remote     string             `json:"remote,omitempty"`
+	Image      string             `json:"image"`
+	Hosts      []string           `json:"hosts,omitempty"`
+}
+
+type IsolationProject struct {
+	ID, Root, Trees string
+}
+
+type GuestRequest struct {
+	Progress     func(string)
+	Reserve      func(context.Context) (<-chan struct{}, error)
+	RetainBudget func(func())
+	Launch       runner.Launch
+	Check        func(context.Context) error
+	ReadFiles    func(context.Context) (map[string]runner.File, error)
+	Stopped      func()
 }
 
 type isolationTransport interface {
@@ -72,6 +89,8 @@ func (r *Runtime) isolationTarget(ctx context.Context, tc *tenant.Context, ag *s
 }
 
 type projectGrant struct {
+	guest    *GuestRequest
+	finish   func() error
 	snapshot *projectbroker.Snapshot
 	revision string
 	prompts  turnPrompts
@@ -91,11 +110,24 @@ func (r *Runtime) grant(ctx context.Context, tc *tenant.Context, log turnJournal
 	if err != nil {
 		return nil, err
 	}
-	turns, _ := st.ThreadTimeline(log.threadID)
-	prior := splitTimelineAroundCurrentTurn(turns, userTurnID, log.turnID, prompt).beforeUser
-	history := approvedExchanges(prior, ag.ID, "")
-	if IsSlashCommand(prompt) {
-		history = nil
+	thread, ok := st.GetThread(log.threadID)
+	if !ok || thread.WorkspaceID != log.workspaceID {
+		return nil, tenant.ErrForbidden
+	}
+	if thread.Directory != nil && thread.Directory.Agent == ag.ID && target.MemoryMiB == 0 {
+		return nil, errIsolationChanged
+	}
+	if target.MemoryMiB != 0 && thread.Kind != "group" && thread.AgentID == ag.ID {
+		grant, err := r.directoryGrant(ctx, tc, log, dir, ag, model, prompt, target, thread)
+		if err != nil || grant != nil {
+			return grant, err
+		}
+	}
+	var history []*projection.TurnView
+	if !IsSlashCommand(prompt) {
+		turns, _ := st.ThreadTimeline(log.threadID)
+		prior := splitTimelineAroundCurrentTurn(turns, userTurnID, log.turnID, prompt).beforeUser
+		history = approvedExchanges(prior, ag.ID, "")
 	}
 	catalog, err := r.workspace.ProjectCatalog(ctx, tc, dir, st.AcceptedProjectFiles(log.workspaceID))
 	if err != nil {
@@ -156,14 +188,32 @@ func (r *Runtime) grant(ctx context.Context, tc *tenant.Context, log turnJournal
 			return nil, tenant.ErrForbidden
 		}
 	}
-	snap, err := catalog.Select(ctx, dir, selection.Files)
-	if err != nil {
-		return nil, err
-	}
 	if !selection.History {
 		history = nil
 	}
-	return &projectGrant{snapshot: snap, revision: target.Revision, prompts: isolatedPrompt(ag, history, dir, prompt)}, ctx.Err()
+	grant := &projectGrant{revision: target.Revision, prompts: isolatedPrompt(ag, history, dir, prompt)}
+	if target.MemoryMiB != 0 {
+		grant.guest = &GuestRequest{
+			Launch: runner.Launch{MemoryMiB: target.MemoryMiB, Resource: runner.Resource{Access: runner.Copy}},
+			Check: func(current context.Context) error {
+				return r.checkGuest(current, tc, log, dir, ag, model, target, nil)
+			},
+			ReadFiles: func(current context.Context) (map[string]runner.File, error) {
+				snap, err := catalog.Select(current, dir, selection.Files)
+				if err != nil {
+					return nil, err
+				}
+				grant.snapshot = snap
+				return snap.Files, nil
+			},
+		}
+		return grant, ctx.Err()
+	}
+	grant.snapshot, err = catalog.Select(ctx, dir, selection.Files)
+	if err != nil {
+		return nil, err
+	}
+	return grant, ctx.Err()
 }
 
 func (r *Runtime) stagePatch(log turnJournal, snap *projectbroker.Snapshot, changes map[string]*runner.File) error {
@@ -190,6 +240,10 @@ func approvedExchanges(turns []*projection.TurnView, agentID, replyID string) []
 			continue
 		}
 		if t.Role != "assistant" || t.ActorID != agentID || t.Status != "done" || replyID != "" && replyID != t.ID {
+			continue
+		}
+		if user := users[t.IsolatedUserTurn]; user != nil {
+			pairs = append(pairs, user, t)
 			continue
 		}
 		for _, p := range t.Permissions {
@@ -234,6 +288,10 @@ func isolatedText(text, cwd string) string {
 }
 
 func isolatedPrompt(ag *store.AgentRecord, prior []*projection.TurnView, cwd, prompt string) turnPrompts {
+	return projectPrompt(ag, prior, cwd, prompt, "Work only in /workspace. Changes require human review. Recheck files each turn.")
+}
+
+func projectPrompt(ag *store.AgentRecord, prior []*projection.TurnView, cwd, prompt, instruction string) turnPrompts {
 	prompt = isolatedText(prompt, cwd)
 	if IsSlashCommand(prompt) {
 		return turnPrompts{current: prompt, fresh: prompt}
@@ -242,7 +300,7 @@ func isolatedPrompt(ag *store.AgentRecord, prior []*projection.TurnView, cwd, pr
 	if ag.SystemPrompt != "" {
 		parts = append(parts, isolatedText(ag.SystemPrompt, cwd))
 	}
-	parts = append(parts, "Work only in /workspace. Changes require human review. Recheck files each turn.")
+	parts = append(parts, instruction)
 	for i := 0; i+1 < len(prior); i += 2 {
 		parts = append(parts, "User: "+truncateContextBody(isolatedText(prior[i].Content, cwd), 1536)+"\nAssistant: "+truncateContextBody(isolatedText(prior[i+1].Content, cwd), 2048))
 	}
@@ -283,7 +341,7 @@ func (r *Runtime) ReviseQueueItem(tc *tenant.Context, th *projection.ThreadView,
 	if err != nil {
 		return err
 	}
-	if !item.MatchesTargets(targets) {
+	if !item.MatchesTargets(targets) || item.AccessID != directoryID(th, targets) {
 		return errIsolationChanged
 	}
 	item.Content = text

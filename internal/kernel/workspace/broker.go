@@ -14,35 +14,57 @@ import (
 // Serialize only overlapping roots. Different tenants can have aliases for
 // the same project, and a nested workspace can modify its parent's files.
 func (m *Manager) LockWrites(dir string) func() {
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	}
-	key := strings.TrimRight(filepath.Clean(dir), "/") + "/"
-	m.writeMu.Lock()
+	unlock, _ := m.ReserveWrites(context.Background(), dir)
+	return unlock
+}
+
+func (m *Manager) ReserveWrites(ctx context.Context, dirs ...string) (func(), error) {
 	for {
-		var wait chan struct{}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		unlock, wait := m.TryReserveWrites(dirs...)
+		if wait == nil {
+			return unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-wait:
+		}
+	}
+}
+
+func (m *Manager) TryReserveWrites(dirs ...string) (func(), <-chan struct{}) {
+	keys := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
+		keys = append(keys, strings.TrimRight(filepath.Clean(dir), "/")+"/")
+	}
+	m.writeMu.Lock()
+	for _, key := range keys {
 		for root, done := range m.writes {
 			if strings.HasPrefix(root, key) || strings.HasPrefix(key, root) {
-				wait = done
-				break
+				m.writeMu.Unlock()
+				return nil, done
 			}
 		}
-		if wait == nil {
-			break
-		}
-		m.writeMu.Unlock()
-		<-wait
-		m.writeMu.Lock()
 	}
 	done := make(chan struct{})
-	m.writes[key] = done
+	for _, key := range keys {
+		m.writes[key] = done
+	}
 	m.writeMu.Unlock()
 	return func() {
 		m.writeMu.Lock()
-		delete(m.writes, key)
+		for _, key := range keys {
+			delete(m.writes, key)
+		}
 		close(done)
 		m.writeMu.Unlock()
-	}
+	}, nil
 }
 
 func (m *Manager) ProjectCatalog(ctx context.Context, tc *tenant.Context, dir string, accepted []string) (*projectbroker.Catalog, error) {

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projectbroker"
 )
@@ -29,7 +30,24 @@ type WorkspaceView struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+type DirectoryGrant struct {
+	History      bool   `json:"history,omitempty"`
+	ID           string `json:"id"`
+	Agent        string `json:"agent"`
+	Share        string `json:"share"`
+	Tree         string `json:"tree,omitempty"`
+	RootKey      string `json:"rootKey"`
+	DirectoryKey string `json:"directoryKey"`
+	Binding      string `json:"binding"`
+}
+
 type ThreadView struct {
+	WriteNotice         string            `json:"writeNotice,omitempty"`
+	GuestPhase          string            `json:"guestPhase,omitempty"`
+	SavedTrees          []DirectoryGrant  `json:"savedTrees,omitempty"`
+	PendingWrite        string            `json:"pendingWrite,omitempty"`
+	ScheduledJobID      string            `json:"scheduledJobId,omitempty"`
+	Directory           *DirectoryGrant   `json:"directory,omitempty"`
 	ID                  string            `json:"id"`
 	WorkspaceID         string            `json:"workspaceId"`
 	Title               string            `json:"title"`
@@ -41,6 +59,7 @@ type ThreadView struct {
 	Model               string            `json:"model"`
 	FastMode            string            `json:"fastMode,omitempty"`
 	ThinkingEffort      string            `json:"thinkingEffort"`
+	PermissionProfile   string            `json:"permissionProfile,omitempty"`
 	AutoApprove         bool              `json:"autoApprove"`
 	Pinned              bool              `json:"pinned"`
 	Archived            bool              `json:"archived"`
@@ -61,6 +80,11 @@ type ThreadView struct {
 
 func (t *ThreadView) clone() *ThreadView {
 	cp := *t
+	cp.SavedTrees = slices.Clone(t.SavedTrees)
+	if t.Directory != nil {
+		access := *t.Directory
+		cp.Directory = &access
+	}
 	if t.LastCompletedAt != nil {
 		ts := *t.LastCompletedAt
 		cp.LastCompletedAt = &ts
@@ -103,12 +127,18 @@ func (t *ThreadView) SessionIDFor(agentID string) string {
 // IsolatedTargets distinguishes a known native route ([]) from an unresolved
 // legacy mention (nil). Preserve empty arrays through events and checkpoints.
 type QueueItem struct {
-	ID              string   `json:"id"`
-	Content         string   `json:"content"`
-	IsolatedTargets []string `json:"isolatedTargets,omitzero"`
+	PracticeAgent     string   `json:"practiceAgent,omitempty"`
+	PracticeWorkspace string   `json:"practiceWorkspace,omitempty"`
+	AccessID          string   `json:"accessId,omitempty"`
+	ID                string   `json:"id"`
+	Content           string   `json:"content"`
+	IsolatedTargets   []string `json:"isolatedTargets,omitzero"`
 }
 
 type UserMessage struct {
+	PracticeAgent     string `json:"practiceAgent,omitempty"`
+	PracticeWorkspace string `json:"practiceWorkspace,omitempty"`
+	AccessID          string `json:"accessId,omitempty"`
 	// Preserve unresolved legacy edits even after their original mention was removed.
 	Unresolved      bool     `json:"unresolved,omitempty"`
 	Content         string   `json:"content"`
@@ -121,7 +151,7 @@ func (q QueueItem) MatchesTargets(ids []string) bool {
 }
 
 func (q QueueItem) UserMessage() UserMessage {
-	return UserMessage{Content: q.Content, AwaitingStart: true, IsolatedTargets: q.IsolatedTargets, Unresolved: q.IsolatedTargets == nil}
+	return UserMessage{PracticeAgent: q.PracticeAgent, PracticeWorkspace: q.PracticeWorkspace, AccessID: q.AccessID, Content: q.Content, AwaitingStart: true, IsolatedTargets: q.IsolatedTargets, Unresolved: q.IsolatedTargets == nil}
 }
 
 type ToolView struct {
@@ -198,6 +228,10 @@ type PermissionView struct {
 }
 
 type SnapshotView struct {
+	DirectoryKey     string    `json:"directoryKey,omitempty"`
+	TreeID           string    `json:"treeId,omitempty"`
+	Share            string    `json:"share,omitempty"`
+	Agent            string    `json:"agent,omitempty"`
 	ID               string    `json:"id"`
 	WorkspaceID      string    `json:"workspaceId"`
 	ThreadID         string    `json:"threadId,omitempty"`
@@ -273,7 +307,19 @@ func cloneTurnBlocks(blocks []TurnBlock, omitThoughts bool) []TurnBlock {
 
 type PatchView = projectbroker.View
 
+// TurnSource points directly to the original immutable journal deltas, even
+// for a fork of a fork. The copied block lengths delimit the frozen prefix.
+type TurnSource struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+}
+
 type TurnView struct {
+	PracticeAgent     string           `json:"practiceAgent,omitempty"`
+	PracticeWorkspace string           `json:"practiceWorkspace,omitempty"`
+	AccessID          string           `json:"accessId,omitempty"`
+	IsolatedUserTurn  string           `json:"isolatedUserTurn,omitempty"`
+	TextSource        TurnSource       `json:"textSource,omitzero"`
 	CreatedSeq        uint64           `json:"createdSeq,omitempty"`
 	Revision          uint64           `json:"revision,omitempty"`
 	IsolatedTargets   []string         `json:"isolatedTargets,omitzero"`
@@ -438,6 +484,7 @@ type MentalModel struct {
 }
 
 type RetellAttempt struct {
+	Unrated   bool      `json:"unrated,omitempty"`
 	Input     string    `json:"input"`
 	Feedback  string    `json:"feedback"`
 	Score     int       `json:"score"`
@@ -507,19 +554,22 @@ type UsageSummary struct {
 }
 
 type BootstrapPayload struct {
-	Seq         uint64            `json:"seq"`
-	Workspaces  []*WorkspaceView  `json:"workspaces"`
-	Threads     []*ThreadView     `json:"threads"`
-	Artifacts   []*ArtifactView   `json:"artifacts"`
-	Anchors     []*AnchorView     `json:"anchors"`
-	Scratches   []*ScratchView    `json:"scratches"`
-	LearnTopics []*LearnTopicView `json:"learnTopics"`
-	Snapshots   []*SnapshotView   `json:"snapshots"`
-	Usage       UsageSummary      `json:"usage"`
-	RecentUsage []UsageEntry      `json:"recentUsage"`
+	Agenda           agenda.State      `json:"agenda"`
+	ScheduledThreads []string          `json:"scheduledThreads,omitempty"`
+	Seq              uint64            `json:"seq"`
+	Workspaces       []*WorkspaceView  `json:"workspaces"`
+	Threads          []*ThreadView     `json:"threads"`
+	Artifacts        []*ArtifactView   `json:"artifacts"`
+	Anchors          []*AnchorView     `json:"anchors"`
+	Scratches        []*ScratchView    `json:"scratches"`
+	LearnTopics      []*LearnTopicView `json:"learnTopics"`
+	Snapshots        []*SnapshotView   `json:"snapshots"`
+	Usage            UsageSummary      `json:"usage"`
+	RecentUsage      []UsageEntry      `json:"recentUsage"`
 }
 
 type checkpointDoc struct {
+	Agenda             agenda.State               `json:"agenda"`
 	LastRemoval        uint64                     `json:"lastRemoval,omitempty"`
 	LastSeq            uint64                     `json:"lastSeq"`
 	Workspaces         map[string]*WorkspaceView  `json:"workspaces"`
@@ -554,6 +604,7 @@ type unstartedUserTurn struct {
 }
 
 type TenantState struct {
+	agenda             agenda.State
 	lastRemoval        uint64
 	mu                 sync.RWMutex
 	LastSeq            uint64
@@ -588,6 +639,7 @@ func newTenantState() *TenantState {
 		awaitingStart: make(map[string]string),
 		Artifacts:     make(map[string]*ArtifactView),
 		Anchors:       make(map[string]*AnchorView),
+		agenda:        agenda.NewState(),
 		Scratches:     make(map[string]*ScratchView),
 		LearnTopics:   make(map[string]*LearnTopicView),
 	}
@@ -631,6 +683,17 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 		}
 	}
 	tmp := newTenantState()
+	if doc.Agenda.Items == nil || doc.Agenda.Runs == nil || doc.Agenda.Seq > headerSeq || hasNilEntry(doc.Agenda.Items) {
+		return nil, fmt.Errorf("missing or invalid agenda checkpoint")
+	}
+	for _, runs := range doc.Agenda.Runs {
+		for _, run := range runs {
+			if run == nil {
+				return nil, fmt.Errorf("invalid agenda run")
+			}
+		}
+	}
+	tmp.agenda = doc.Agenda
 	tmp.LastSeq = doc.LastSeq
 	tmp.lastRemoval = doc.LastRemoval
 	tmp.lastCheckpointSeq = doc.LastSeq
@@ -704,6 +767,7 @@ func (s *TenantState) installFromLocked(src *TenantState) {
 	}
 	s.Artifacts = src.Artifacts
 	s.Anchors = src.Anchors
+	s.agenda = src.agenda
 	s.Scratches = src.Scratches
 	s.LearnTopics = src.LearnTopics
 	s.Snapshots = src.Snapshots
@@ -767,6 +831,7 @@ func (s *TenantState) marshalCheckpoint() (uint64, []byte, error) {
 		}
 	}
 	doc := checkpointDoc{
+		Agenda:             s.agenda.Snapshot(true),
 		LastRemoval:        s.lastRemoval,
 		LastSeq:            s.LastSeq,
 		Workspaces:         ws,
@@ -883,6 +948,25 @@ func (s *TenantState) findUnstartedUserTurnsLocked() []unstartedUserTurn {
 	return out
 }
 
+func (s *TenantState) ScheduledContexts(actionID string) []*ThreadView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var contexts []*ThreadView
+	for _, thread := range s.Threads {
+		if thread.ScheduledJobID == actionID {
+			contexts = append(contexts, thread.clone())
+		}
+	}
+	sort.Slice(contexts, func(left, right int) bool { return contexts[left].UpdatedAt.After(contexts[right].UpdatedAt) })
+	return contexts
+}
+
+func (s *TenantState) AgendaSnapshot() (agenda.State, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.agenda.Snapshot(true), s.LastSeq
+}
+
 func (s *TenantState) Bootstrap() BootstrapPayload {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -893,8 +977,13 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 	}
 	sort.Slice(wsList, func(i, j int) bool { return wsList[i].CreatedAt.Before(wsList[j].CreatedAt) })
 
+	var background []string
 	thList := make([]*ThreadView, 0, len(s.Threads))
 	for _, t := range s.Threads {
+		if t.ScheduledJobID != "" {
+			background = append(background, t.ID)
+			continue
+		}
 		thList = append(thList, t.clone())
 	}
 	sort.Slice(thList, func(i, j int) bool {
@@ -934,6 +1023,7 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 		}
 	}
 	return BootstrapPayload{
+		Agenda: s.agenda.Snapshot(false), ScheduledThreads: background,
 		Seq:         s.LastSeq,
 		Workspaces:  wsList,
 		Threads:     thList,
@@ -945,6 +1035,16 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 		Usage:       s.usageSummaryLocked(),
 		RecentUsage: recentUsage,
 	}
+}
+
+func (s *TenantState) PracticeScope(id string) (WorkspaceView, uint64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws := s.Workspaces[id]
+	if ws == nil || ws.Archived {
+		return WorkspaceView{}, s.LastSeq, false
+	}
+	return *ws, s.LastSeq, true
 }
 
 func (s *TenantState) GetWorkspace(id string) (*WorkspaceView, bool) {

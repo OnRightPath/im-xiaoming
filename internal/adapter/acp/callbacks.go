@@ -223,12 +223,12 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	c.stateMu.RLock()
 	t := c.turn
 	c.stateMu.RUnlock()
-	if c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat) {
+	if c.titleOnly || (c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat)) {
 		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
-	if t != nil && t.req.AutoApprove {
+	if t != nil && c.allowOnce(t, req) {
 		for _, opt := range req.Options {
-			if opt.Kind == sdk.PermissionOptionKindAllowOnce || opt.Kind == sdk.PermissionOptionKindAllowAlways {
+			if opt.Kind == sdk.PermissionOptionKindAllowOnce {
 				return sdk.RequestPermissionResponse{
 					Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId}},
 				}, nil
@@ -270,7 +270,7 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 }
 
 func (c *connClient) ReadTextFile(ctx context.Context, req sdk.ReadTextFileRequest) (sdk.ReadTextFileResponse, error) {
-	if c.agent.IsIsolated() {
+	if !c.hostToolsEnabled() {
 		return sdk.ReadTextFileResponse{}, tenant.ErrForbidden
 	}
 	target := req.Path
@@ -462,7 +462,7 @@ func readBoundedTextLinesFromFile(f *os.File, linePtr, limitPtr *int, maxBytes i
 }
 
 func (c *connClient) WriteTextFile(_ context.Context, req sdk.WriteTextFileRequest) (sdk.WriteTextFileResponse, error) {
-	if c.agent.IsIsolated() {
+	if !c.hostToolsEnabled() {
 		return sdk.WriteTextFileResponse{}, tenant.ErrForbidden
 	}
 	target := req.Path

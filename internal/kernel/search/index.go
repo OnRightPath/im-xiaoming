@@ -161,52 +161,101 @@ func removeDoc(ctx context.Context, tx *sql.Tx, id string) error {
 }
 
 func snippet(text string, pos int) string {
-	if pos < 0 {
-		pos = 0
-	}
-	a := []rune(text)
 	start := max(0, pos-32)
-	return strings.Join(strings.Fields(string(a[start:min(len(a), start+140)])), " ")
+	end := start + 140
+	first := 0
+	chars := 0
+	for offset := range text {
+		if chars == start {
+			first = offset
+		}
+		if chars == end {
+			text = text[:offset]
+			break
+		}
+		chars++
+	}
+	return strings.Join(strings.Fields(strings.Clone(text[first:])), " ")
 }
 
-func (i *Index) Lexical(ctx context.Context, q string) ([]Hit, error) {
-	terms := strings.Fields(strings.ToLower(q))
+func (i *Index) Lexical(ctx context.Context, query string) ([]Hit, error) {
+	return i.lexical(ctx, query, nil, 0)
+}
+
+func (i *Index) LexicalThreads(ctx context.Context, query string, inScope func(string) bool, limit int) ([]Hit, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return i.lexical(ctx, query, inScope, limit)
+}
+
+func (i *Index) lexical(ctx context.Context, query string, inScope func(string) bool, limit int) ([]Hit, error) {
+	terms := strings.Fields(strings.ToLower(query))
 	var match []string
-	for _, t := range terms {
-		if utf8.RuneCountInString(t) >= 3 {
-			match = append(match, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) >= 3 {
+			match = append(match, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
 		}
 	}
-	sqlText := "SELECT docs.id,thread,revision,body.text FROM body JOIN docs ON docs.n=body.rowid"
+	sqlText := "SELECT n,id,thread,revision FROM docs"
 	var args []any
 	if len(match) > 0 {
-		sqlText += " WHERE body MATCH ? ORDER BY rank,docs.id"
+		sqlText += " JOIN body ON docs.n=body.rowid WHERE body MATCH ? ORDER BY rank,docs.id"
 		args = append(args, strings.Join(match, " AND "))
 	} else {
 		sqlText += " ORDER BY docs.id"
 	}
-	rows, err := i.db.QueryContext(ctx, sqlText, args...)
+	tx, err := i.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	body, err := tx.PrepareContext(ctx, "SELECT text FROM body WHERE rowid=?")
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	rows, err := tx.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	seen := make(map[string]bool)
 	var hits []Hit
 next:
 	for rows.Next() {
-		var d projection.SearchDocument
-		if err := rows.Scan(&d.ID, &d.Thread, &d.Revision, &d.Text); err != nil {
+		var rowID int64
+		var hit Hit
+		if err := rows.Scan(&rowID, &hit.Turn, &hit.Thread, &hit.Revision); err != nil {
 			return nil, err
 		}
-		text := strings.ToLower(d.Text)
+		if seen[hit.Thread] || (inScope != nil && !inScope(hit.Thread)) {
+			continue
+		}
+		if limit > 0 && !i.state.SearchCurrent(hit.Thread, hit.Turn, hit.Revision, false) {
+			continue
+		}
+		var original string
+		if err := body.QueryRowContext(ctx, rowID).Scan(&original); err != nil {
+			return nil, err
+		}
+		text := strings.ToLower(original)
 		pos := len(text)
 		for _, term := range terms {
-			p := strings.Index(text, term)
-			if p < 0 {
+			offset := strings.Index(text, term)
+			if offset < 0 {
 				continue next
 			}
-			pos = min(pos, p)
+			pos = min(pos, offset)
 		}
-		hits = append(hits, Hit{Thread: d.Thread, Turn: d.ID, Revision: d.Revision, Snippet: snippet(d.Text, utf8.RuneCountInString(text[:pos]))})
+		hit.Snippet = snippet(original, utf8.RuneCountInString(text[:pos]))
+		hits = append(hits, hit)
+		if limit > 0 {
+			seen[hit.Thread] = true
+			if len(hits) == limit {
+				break
+			}
+		}
 	}
 	return hits, rows.Err()
 }

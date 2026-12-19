@@ -381,6 +381,11 @@ func TestGroupRouting_PrivateNotesNeverLeakToNonTargetAgents(t *testing.T) {
 
 	var seen []RunRequest
 	tr := relayProbe{run: func(req RunRequest) (*RunResult, error) {
+		preview := req
+		if err := preview.SelectSessionPrompt(context.Background(), true); err != nil {
+			return nil, err
+		}
+		req.FreshSessionPrompt = preview.Prompt
 		seen = append(seen, req)
 		reply := "done from " + req.Agent.ID
 		if req.Agent.ID == "a" && len(seen) == 1 {

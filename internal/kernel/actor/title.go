@@ -208,7 +208,6 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 	if err != nil {
 		return "", err
 	}
-	profile := ProfileReview
 	revision := ""
 	if ag.IsIsolated() {
 		replyID := ""
@@ -229,7 +228,6 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 		if revision == "" {
 			return "", tenant.ErrForbidden
 		}
-		profile = ProfileTitle
 	} else {
 		// Never feed a private exchange to a native title task, including after
 		// changing the primary agent or manually regenerating the title.
@@ -297,7 +295,7 @@ func (r *Runtime) generateThreadTitleInternal(ctx context.Context, tc *tenant.Co
 		ThreadID:          ephemeralThreadID,
 		Agent:             ag,
 		CWD:               cwd,
-		Profile:           profile,
+		Profile:           ProfileTitle,
 		Prompt:            prompt,
 		AutoApprove:       false,
 		Model:             ag.DefaultModel,

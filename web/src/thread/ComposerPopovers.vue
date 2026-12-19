@@ -1,12 +1,21 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
-import { AtSign, BookmarkPlus, Check, Loader2, Paperclip, RefreshCw, Shield, Star, Zap } from 'lucide-vue-next'
+import { AtSign, Brain, BookmarkPlus, Check, Loader2, Paperclip, RefreshCw, Shield, Star, Zap } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import UsageMenu from './UsageMenu.vue'
 import SolarEffortSlider, { type EffortChoice } from '@/components/SolarEffortSlider.vue'
 import type { Agent, ConfigOption, OptionChoice } from '@/kernel/types'
 import { effortColorFor } from './composerEffort'
+
+import type { PermissionProfile } from '@/utils/userPrefs'
+
+const profiles = [
+  { id: 'auto', name: '自动审批', detail: '自动允许本次工具请求，包括命令、删除和小明内置操作，立即生效' },
+  { id: 'strict', name: '严格', detail: '逐次确认 Agent 的审批请求' },
+  { id: 'daily', name: '日常', detail: '放行工作区内明确路径的读取和搜索' },
+  { id: 'trusted', name: '信任', detail: '额外放行普通文件编辑，命令和删除仍需确认' },
+] as const
 
 export type ComposerOpenMenu = null | 'agent' | 'model' | 'usage' | 'quota' | 'mobile-tools'
 
@@ -29,7 +38,8 @@ const props = defineProps<{
   savingDefault: boolean
   modeChoices: OptionChoice[]
   currentModeValue: string
-  currentAutoApprove: boolean
+  currentApproval: PermissionProfile
+  draftApproval: boolean
   probingAgent: boolean
   refreshPulse: boolean
   modelMenuStyle: Record<string, string>
@@ -45,10 +55,11 @@ const emit = defineEmits<{
   selectEffort: [value: string, opts: { autoClose?: boolean }]
   toggleDefaultEffort: [value: string]
   selectMode: [mode: string]
-  toggleAutoApprove: []
+  selectApproval: [profile: PermissionProfile]
   refreshModels: []
   triggerUpload: []
   openDraft: []
+  practice: []
   triggerMention: []
   mentionMember: [agentId: string]
 }>()
@@ -275,11 +286,14 @@ const isEffortVisualDefault = computed(
         >
           <BookmarkPlus :size="15" />
           <span class="mobile-tile-label">
-            <span>{{ tr("草稿") }}</span>
+            <span>{{ tr("插入随记") }}</span>
             <em v-if="scratchCount" class="mobile-tile-count mono">{{ scratchCount }}</em>
           </span>
         </button>
 
+        <button type="button" v-if="!isGroupThread" class="mobile-act-tile" @click="emit('practice')">
+          <Brain :size="15" /><span>{{ tr('学习练习') }}</span>
+        </button>
         <button
           v-if="showMobileMentionTile"
           type="button"
@@ -326,17 +340,16 @@ const isEffortVisualDefault = computed(
       <div class="popover-sep" />
     </template>
 
-    <div class="popover-label">{{ tr("工具审批") }}</div>
-    <button type="button" class="popover-item approve-row" role="switch" :aria-checked="currentAutoApprove" @click="emit('toggleAutoApprove')">
-      <Zap v-if="currentAutoApprove" :size="13" class="ic-ok" />
-      <Shield v-else :size="13" class="ic-muted" />
+    <div class="popover-label">{{ draftApproval ? tr("本工作区新对话审批") : tr("本对话审批") }}</div>
+    <button v-for="profile in profiles" :key="profile.id" type="button"
+      class="popover-item approve-row" :aria-pressed="profile.id === currentApproval"
+      @click="emit('selectApproval', profile.id)">
+      <Shield :size="13" class="ic-muted" />
       <div class="agent-opt-text">
-        <div class="agent-opt-name">{{ currentAutoApprove ? tr("自动放行已开启") : tr("手动确认工具调用") }}</div>
-        <div class="agent-opt-sub">{{ currentAutoApprove ? tr("文件修改与命令无需弹窗确认") : tr("高风险操作前等待你的审批") }}</div>
+        <div class="agent-opt-name">{{ tr(profile.name) }}</div>
+        <div class="agent-opt-sub">{{ tr(profile.detail) }}</div>
       </div>
-      <span class="switch-pill" :class="{ on: currentAutoApprove }">
-        <span class="switch-knob" />
-      </span>
+      <Check v-if="profile.id === currentApproval" :size="13" class="check-ic" />
     </button>
     </template>
   </UsageMenu>
@@ -642,7 +655,7 @@ const isEffortVisualDefault = computed(
 @media (max-width: 768px) {
   .mobile-actions-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 76px), 1fr));
     gap: 7px;
   }
   .mobile-act-tile {
@@ -729,4 +742,7 @@ const isEffortVisualDefault = computed(
 .effort-quick {display:flex;flex-wrap:wrap;gap:3px;}
 .effort-quick button {flex:1;padding:6px;font-size:var(--ui-font-control);border-radius:10px;color:var(--ink-secondary);}
 .effort-quick button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent-color);}
+@media (max-width: 380px) {
+  .mobile-actions-grid:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

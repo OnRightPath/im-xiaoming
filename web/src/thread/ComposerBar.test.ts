@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { apiGet, apiPostForm, dispatchCommand } from '@/kernel/protocol'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
+import { useStageStore } from '@/stores/stageStore'
 import ComposerBar from './ComposerBar.vue'
 
 vi.mock('@/kernel/protocol', async (importOriginal) => ({
@@ -42,6 +43,24 @@ it('expands the compact composer for file drags and attaches dropped files', asy
     expect(wrapper.findAll('.attach-chip')).toHaveLength(2)
     expect(card.classes()).not.toContain('dragging-files')
     expect(card.classes()).not.toContain('can-compact')
+  } finally {
+    wrapper.unmount()
+    studio.shutdown()
+  }
+})
+
+it('previews an explicit agenda request without creating a dialogue or running an agent', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const studio = useStudioStore()
+  const wrapper = shallowMount(ComposerBar, { global: { plugins: [pinia] } })
+  try {
+    vi.mocked(dispatchCommand).mockClear()
+    await wrapper.get('textarea').setValue('/日程 明天下午三点提醒我开会')
+    await wrapper.get('.send-btn').trigger('click')
+    expect(useStageStore().scheduleSeed?.text).toBe('明天下午三点提醒我开会')
+    expect(useStageStore().activeSpoke).toBe('schedule')
+    expect(dispatchCommand).not.toHaveBeenCalled()
   } finally {
     wrapper.unmount()
     studio.shutdown()
@@ -308,7 +327,7 @@ it('does not restore a sent message on a failed status write', async () => {
     await flushPromises()
     expect(cmd).toHaveBeenCalledTimes(2)
     expect(chat.element.value).toBe('')
-    expect(studio.lastError).toContain('草稿状态')
+    expect(studio.lastError).toContain('随记状态')
   } finally { close() }
 })
 
@@ -951,8 +970,10 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     await wrapper.get('.mobile-plus-btn').trigger('click')
     await flushPromises()
     const menu = wrapper.get('.mobile-tools-menu')
-    expect(menu.findAll('.mobile-act-tile')).toHaveLength(3)
-    expect(menu.get('.mobile-draft-tile').text()).toContain('草稿')
+    expect(menu.findAll('.mobile-act-tile').map(tile => tile.text())).toEqual([
+      '上传文件', '插入随记1', '学习练习', '协作点名',
+    ])
+    expect(menu.get('.mobile-draft-tile').text()).toContain('插入随记')
     expect(menu.get('.mobile-draft-tile').text()).toContain('1')
     const menuRows = menu.findAll('.popover-item').map((b) => b.text())
     expect(menuRows).toEqual(['会话上下文', '执行模式与审批策略'])
@@ -969,6 +990,12 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     await menu.get('.mobile-draft-tile').trigger('click')
     await flushPromises()
     expect(wrapper.find('.draft-preview').exists()).toBe(true)
+
+    await wrapper.get('.mobile-plus-btn').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.mobile-act-tile').find(tile => tile.text() === '学习练习')!.trigger('click')
+    expect(useStageStore().practiceSeed).toEqual({ graphView: 'auto', workspaceId: 'ws1', threadId: 't-direct' })
+    useStageStore().practiceSeed = null
 
     // Group member chips remain inside the tools menu.
     studio.activeThreadId = 't-group'

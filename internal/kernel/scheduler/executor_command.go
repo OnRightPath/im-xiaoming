@@ -110,7 +110,7 @@ func (s *Service) executeCommand(
 	}
 
 	// Optional failure diagnostic escalation: spawn an AI thread ONLY when the command fails.
-	if outcome.status == store.RunStatusFailed && payload.OnFailureAgent && s.actor != nil {
+	if outcome.status == store.RunStatusFailed && payload.OnFailureAgent && s.actor != nil && !active.agenda {
 		diagThreadID := s.spawnFailureDiagnosis(tc, job, wsID, payload, outcome, startedAt)
 		if diagThreadID != "" {
 			outcome.threadID = diagThreadID
@@ -322,6 +322,6 @@ func (s *Service) spawnFailureDiagnosis(
 		failedOutcome.errText,
 		truncateRunText(failedOutcome.bodyMarkdown, 4000),
 	)
-	_, _ = s.actor.SendMessageWithID(tc, threadID, diagPrompt, false, "")
+	_, _ = s.actor.StartMessage(tc, threadID, diagPrompt, false)
 	return threadID
 }

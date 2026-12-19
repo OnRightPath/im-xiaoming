@@ -10,7 +10,9 @@ const studio = useStudioStore()
 const gitStatus = ref<any>(null)
 const diffLines = ref<string[]>([])
 const changedFiles = ref<string[]>([])
+const restoreFiles = ref<string[]>([])
 const commitMsg = ref('')
+const previewVersion = ref('')
 const busy = ref(false)
 const feedback = ref('')
 const snapMenuOpen = ref(false)
@@ -67,6 +69,10 @@ let request: AbortController | undefined
 let context = 0
 
 async function refresh() {
+  previewVersion.value = ''
+  restoreFiles.value = []
+  changedFiles.value = []
+  diffLines.value = []
   request?.abort()
   const wsId = workspaceId.value
   if (!wsId) return
@@ -87,6 +93,7 @@ async function refresh() {
     ])
     if (ctrl.signal.aborted) return
     gitStatus.value = status.status
+    previewVersion.value = diff.version || ''
     changedFiles.value = diff.files || []
     diffLines.value = diff.diff ? String(diff.diff).split('\n') : []
   } catch (e: any) {
@@ -117,8 +124,8 @@ function captureManual() {
 
 function commitAll() {
   const message = commitMsg.value.trim()
-  if (!message || selected.value) return
-  return runAction('workspace.git.commit', { message }, (res) => {
+  if (!message || selected.value || !previewVersion.value) return
+  return runAction('workspace.git.commit', { message, version: previewVersion.value }, (res) => {
     if (commitMsg.value.trim() === message) commitMsg.value = ''
     return tr("已提交 {0}", [res.oid || ''])
   })
@@ -127,7 +134,13 @@ function commitAll() {
 function rollbackActive() {
   const targetOid = selected.value?.beforeOid
   if (!targetOid) return
-  return runAction('workspace.snapshot.restore', { targetOid }, () => tr("已回滚至 {0}", [targetOid.slice(0, 7)]))
+  const wholeWorkspace = targetOid === selected.value?.afterOid
+  if (wholeWorkspace && !window.confirm(tr("恢复整个工作区？将先备份当前文件，再恢复到所选快照。"))) return
+  const files = selected.value?.directoryKey ? [...restoreFiles.value] : undefined
+  if (files && !files.length) return
+  return runAction('workspace.snapshot.restore', {
+    snapshotId: selected.value?.id, targetOid, wholeWorkspace, ...(files ? { files } : {}),
+  }, () => files ? tr("已撤回所选文件") : tr("已回滚至 {0}", [targetOid.slice(0, 7)]))
 }
 
 function lineClass(line: string) {
@@ -222,10 +235,10 @@ onBeforeUnmount(() => {
     <div class="diff-scroll">
       <div class="diff-inner">
         <div v-if="selected" class="snap-banner">
-          <span>{{ tr("回合快照") }} <code class="mono">{{ selected.afterOid?.slice(0, 7) }}</code></span>
-          <button type="button" class="btn btn-outline btn-sm" :disabled="busy" @click="rollbackActive">
+          <span>{{ selected.directoryKey ? selected.label : tr("回合快照") }} <code class="mono">{{ selected.afterOid?.slice(0, 7) }}</code></span>
+          <button type="button" class="btn btn-outline btn-sm" :disabled="busy || (!!selected.directoryKey && !restoreFiles.length)" @click="rollbackActive">
             <RotateCcw :size="12" />
-            <span>{{ tr("回滚到此回合前") }}</span>
+            <span>{{ selected.directoryKey ? tr("撤回所选文件") : selected.beforeOid === selected.afterOid ? tr("恢复整个工作区") : tr("撤回本批") }}</span>
           </button>
         </div>
 
@@ -236,13 +249,20 @@ onBeforeUnmount(() => {
             :placeholder="tr('输入提交说明，一键提交当前改动…')"
             @keydown.enter="handleEnterKey($event, commitAll)"
           />
-          <button type="button" class="btn btn-primary btn-sm" :disabled="!commitMsg.trim() || busy" @click="commitAll">
+          <button type="button" class="btn btn-primary btn-sm" :disabled="!commitMsg.trim() || busy || !previewVersion" @click="commitAll">
             <GitCommit :size="12.5" />
             <span>{{ tr("提交") }}</span>
           </button>
         </div>
 
-        <div v-if="changedFiles.length" class="file-pills">
+        <fieldset v-if="selected?.directoryKey" class="restore-files" :disabled="busy">
+          <legend>{{ tr("本轮期间的改动可能包含你的手动编辑。只勾选要撤回的文件。") }}</legend>
+          <label v-for="file in changedFiles" :key="file" class="mono">
+            <input v-model="restoreFiles" type="checkbox" :value="file">
+            <bdi>{{ file }}</bdi>
+          </label>
+        </fieldset>
+        <div v-else-if="changedFiles.length" class="file-pills">
           <span v-for="f in changedFiles" :key="f" class="pill mono">{{ f }}</span>
         </div>
 
@@ -271,6 +291,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.restore-files { min-width: 0; max-height: 32vh; overflow: auto; border: 1px solid var(--glass-border); }
+.restore-files label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.restore-files bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-lens {
   display: flex;
   flex-direction: column;

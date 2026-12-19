@@ -25,7 +25,7 @@ async function finish() {
   const title = fields.title.trim()
   const content = fields.content.trim()
   if (!title && !content) {
-    error.value = t('草稿不能为空')
+    error.value = t('随记不能为空')
     return
   }
   saving.value = true
@@ -76,7 +76,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="scratch-edit" @keydown="shortcut" @focusout="blur">
     <input v-model="fields.title" :placeholder="t('标题（可选）…')" :readonly="saving" />
-    <textarea ref="body" v-model="fields.content" rows="3" :aria-label="t('草稿输入框')" :readonly="saving" />
+    <textarea ref="body" v-model="fields.content" rows="3" :aria-label="t('随记输入框')" :readonly="saving" />
     <footer>
       <span role="alert">{{ error }}</span>
       <button type="button" class="btn btn-ghost btn-sm" :disabled="saving" @mousedown.prevent @click="cancel">{{ t('取消') }}</button>

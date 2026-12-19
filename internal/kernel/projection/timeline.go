@@ -5,12 +5,43 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 )
 
 type TimelineOptions struct {
 	Limit  int
 	Before uint64 // exclusive creation sequence; still valid after a deletion
 	Slim   bool
+}
+
+func (s *TenantState) HasSnapshot(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, snap := range s.Snapshots {
+		if snap.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *TenantState) FindSnapshot(workspaceID, snapshotID, beforeOID string) *SnapshotView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var match *SnapshotView
+	for _, snapshot := range s.Snapshots {
+		if snapshot.WorkspaceID != workspaceID || snapshot.BeforeOID != beforeOID {
+			continue
+		}
+		if snapshotID != "" && snapshot.ID != snapshotID {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = snapshot
+	}
+	return match.cloneSlim()
 }
 
 type TimelinePage struct {
@@ -131,6 +162,10 @@ func (s *TenantState) ReadThinking(ctx context.Context, threadID, turnID string)
 		s.mu.RUnlock()
 		return "", nil, false, nil
 	}
+	if thread := s.Threads[t.ThreadID]; thread != nil && thread.ScheduledJobID != "" {
+		s.mu.RUnlock()
+		return "", nil, false, nil
+	}
 	turn, seq := t.clone(), s.LastSeq
 	s.mu.RUnlock()
 	if err := s.history.read(ctx, []*TurnView{turn}, seq, "thought"); err != nil {
@@ -156,4 +191,50 @@ func (s *TenantState) GetTurnThinkingDetail(threadID, turnID string) (string, []
 func (s *TenantState) GetTurnThinking(threadID, turnID string) (string, bool) {
 	text, _, ok := s.GetTurnThinkingDetail(threadID, turnID)
 	return text, ok
+}
+
+// LatestExchange reads visible text only for the most recent completed pair.
+// Callers cannot attribute earlier, deleted or incomplete answers to a new task.
+func (s *TenantState) LatestExchange(ctx context.Context, threadID string, after uint64) (question, reply *TurnView, err error) {
+	page := s.timelineWindow(threadID, TimelineOptions{Limit: 2, Slim: true})
+	if len(page.Turns) != 2 {
+		return nil, nil, nil
+	}
+	q, r := page.Turns[0], page.Turns[1]
+	if q.Role != "user" || q.CreatedSeq <= after || r.Role != "assistant" || r.Status != "done" || r.CreatedSeq <= q.CreatedSeq {
+		return nil, nil, nil
+	}
+	if err := page.history.read(ctx, page.Turns, page.Seq, "text"); err != nil {
+		return nil, nil, err
+	}
+	return q, r, nil
+}
+
+// CompletedLesson checks delivery without reading response bodies. A new
+// board with extra turns or a changed recipient has no single known method.
+func (s *TenantState) CompletedLesson(workspace, thread, reply, prompt string, after uint64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	th := s.Threads[thread]
+	turns := s.Turns[thread]
+	n := 2
+	if prompt != "" {
+		n = 4
+	}
+	if th == nil || th.WorkspaceID != workspace || th.Kind != "direct" || len(turns) != n || turns[n-1].ID != reply {
+		return false
+	}
+	for i, t := range turns {
+		if t.WorkspaceID != workspace || t.Status != "done" || t.CreatedSeq <= after {
+			return false
+		}
+		if i%2 == 0 {
+			if t.Role != "user" {
+				return false
+			}
+		} else if t.Role != "assistant" || t.ActorID != th.AgentID {
+			return false
+		}
+	}
+	return strings.HasPrefix(turns[0].Content, "# 白板教学回答格式") && (n == 2 || strings.Contains(turns[2].Content, "【学习者继续追问】\n"+prompt+"\n"))
 }

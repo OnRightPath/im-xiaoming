@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, nextTick } from 'vue'
@@ -9,6 +9,7 @@ import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { deleteDirectTextTarget } from './directDelete'
 import SurfaceHost from './SurfaceHost.vue'
+import DocSurface from './DocSurface.vue'
 
 const apiGetMock = vi.fn()
 const dispatchCommandMock = vi.fn()
@@ -39,7 +40,7 @@ const DocStub = defineComponent({
     filePath: String,
     content: String,
   },
-  emits: ['pick', 'directEdit', 'focusAnchor', 'openFileRef', 'toggleDiff'],
+  emits: ['pick', 'directEdit', 'dirty', 'focusAnchor', 'openFileRef', 'toggleDiff'],
   template: '<div class="doc-stub" :data-content="content" />',
 })
 
@@ -90,7 +91,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     dispatchCommandMock.mockReset().mockResolvedValue({})
   })
 
-  function mountHost() {
+  function mountHost(realEditor = false) {
     const studio = useStudioStore()
     const stage = useStageStore()
     studio.projected.workspaces = [
@@ -104,7 +105,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
       global: {
         stubs: {
           SpreadsheetSurface: SpreadsheetStub,
-          DocSurface: DocStub,
+          DocSurface: realEditor ? DocSurface : DocStub,
           SymbolActionBar: SymbolBarStub,
           ExecutionDock: true,
           WebSurface: true,
@@ -120,6 +121,73 @@ describe('SurfaceHost safety & concurrency guards', () => {
     })
     return { studio, stage, wrapper }
   }
+
+  it('only attaches the chosen file to a task and awaits consent after the first successful edit', async () => {
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', version: 'v1', content: 'shape = [4, 4, 5]' } : { entries: [] })
+    const { studio, stage, wrapper } = mountHost()
+    const episode = { id: 'ep', revision: 2, topic: '轴序', origin: { path: 'paper.pdf' }, created: '', attribution: 'unknown' as const,
+      next: { action: 'return', reason: '自己试' } }
+    stage.taskSession = { workspaceId: 'ws-1', episode, decision: episode.next }
+    studio.openFile('model.py')
+    await flushPromises()
+    await wrapper.get('.task-review .summary').trigger('click')
+    await wrapper.get('.task-review input[type=checkbox]').setValue(true)
+    await wrapper.get('.task-review input[placeholder]').setValue('通道,设备,次数')
+    await wrapper.get('.task-review select').setValue('设备')
+    await wrapper.findAll('.task-review input[type=number]')[1].setValue(6)
+    const bound = { ...episode, revision: 3, target: { path: 'model.py', version: 'v1', line: 1 },
+      rule: { order: ['通道', '设备', '次数'], axis: '设备', size: 6 } }
+    dispatchCommandMock.mockResolvedValueOnce({ episode: bound, decision: episode.next })
+    await wrapper.get('.task-review .primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenCalledWith('learn.episode', expect.objectContaining({
+      action: 'bind', rule: bound.rule, target: bound.target, id: 'ep', revision: 2,
+    }))
+    const edit = async () => {
+      wrapper.getComponent(DocStub).vm.$emit('directEdit', 'shape = [4, 6, 5]')
+      await flushPromises()
+    }
+    studio.openFile('unrelated.py')
+    await flushPromises()
+    dispatchCommandMock.mockResolvedValueOnce({ version: 'other' })
+    await edit()
+    expect(dispatchCommandMock.mock.calls.at(-1)?.[1]).not.toHaveProperty('episodeId')
+    studio.openFile('model.py')
+    await flushPromises()
+    dispatchCommandMock.mockRejectedValueOnce(new Error('conflict'))
+    await edit()
+    expect(stage.taskSession.episode.first).toBeUndefined()
+    dispatchCommandMock.mockResolvedValueOnce({ version: 'v2', episode: {
+      ...bound, revision: 4, first: { seq: 5, result: 'match' },
+    } })
+    await edit()
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('workspace.file.write', expect.objectContaining({ episodeId: 'ep', version: 'v1' }))
+    expect(wrapper.get('.task-review').text()).toContain('首次修改符合约定')
+    expect(wrapper.get<HTMLSelectElement>('.task-review select').element.value).toBe('unknown')
+    await wrapper.get('.task-review select').setValue('self')
+    await wrapper.get('.task-review .primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('learn.episode', {
+      action: 'save', id: 'ep', revision: 4, topic: '轴序', report: 'self', workspaceId: 'ws-1',
+    })
+    expect(stage.taskSession).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('does not highlight stale lines when returning from a saved learning episode', async () => {
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', version: 'changed', content: 'new revision' } : { entries: [] })
+    const { studio, wrapper } = mountHost()
+    studio.openFile('paper.md', 12, 'old')
+    await flushPromises()
+    expect(wrapper.get('[role=status]').text()).toContain('原文件已变化')
+    expect(wrapper.getComponent(DocStub).attributes('target-line')).toBeUndefined()
+    studio.openFile('paper.md', 1, 'changed')
+    await flushPromises()
+    expect(wrapper.getComponent(DocStub).attributes('target-line')).toBe('1')
+    wrapper.unmount()
+  })
 
   it('offers direct downloads from the file drawer without opening a preview', async () => {
     apiGetMock.mockResolvedValue({
@@ -242,9 +310,92 @@ describe('SurfaceHost safety & concurrency guards', () => {
     await nextTick()
     await wrapper.get('.anchor-verify-card .btn-outline').trigger('click')
     await flushPromises()
-    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', targetOid: 'right' })
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', snapshotId: 'snap', targetOid: 'right' })
     expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.update', { id: 'edit', status: 'open' })
     wrapper.unmount()
+  })
+
+  it('restores a conflicting draft across navigation and requires review of the new disk version', async ({ onTestFinished }) => {
+    let version = 'v1'
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', content: 'disk ' + version, version } : { entries: [] })
+    const { studio, wrapper } = mountHost(true)
+    onTestFinished(() => wrapper.unmount())
+    studio.openFile('a.txt')
+    await flushPromises()
+    await wrapper.get('.sub-ops .doc-quiet-btn').trigger('click')
+    await wrapper.get('textarea.doc-editor').setValue('unsaved')
+    dispatchCommandMock.mockRejectedValueOnce(new Error('HTTP 409'))
+    await wrapper.get('.sub-ops .btn-primary').trigger('click')
+    await flushPromises()
+    expect(studio.lastError).toContain('409')
+    studio.openFile('b.txt')
+    await flushPromises()
+    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+    version = 'v2'
+    studio.openFile('a.txt')
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('unsaved')
+    expect(wrapper.get('[role=alert]').text()).toContain('磁盘内容已变化')
+    expect(wrapper.get('.sub-ops .btn-primary').attributes('disabled')).toBeDefined()
+    await wrapper.get('[role=alert] button').trigger('click')
+    dispatchCommandMock.mockResolvedValueOnce({ version: 'v3' })
+    await wrapper.get('.sub-ops .btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('workspace.file.write', {
+      workspaceId: 'ws-1', path: 'a.txt', content: 'unsaved', version: 'v2',
+    })
+    studio.openFile('a.txt')
+    await flushPromises()
+    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+  })
+
+  it('keeps an empty draft scoped to the original workspace and session', async ({ onTestFinished }) => {
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', content: 'disk', version: 'v1' } : { entries: [] })
+    const { studio, wrapper } = mountHost(true)
+    onTestFinished(() => wrapper.unmount())
+    async function open(workspace: string) {
+      studio.activeWorkspaceId = workspace
+      studio.openFile('a.txt')
+      await flushPromises()
+    }
+    await open('ws-1')
+    await wrapper.get('.sub-ops .doc-quiet-btn').trigger('click')
+    await wrapper.get('textarea.doc-editor').setValue('')
+    await open('ws-2')
+    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+    await open('ws-1')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('')
+    studio.sessionEpoch++
+    await open('ws-1')
+    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+  })
+
+  it.each(['second', 'disk'])('keeps edits made during a save, including an undo to "%s"', async (text) => {
+    let finish!: (result: { version: string }) => void
+    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
+      ? { kind: 'text', content: 'disk', version: 'v1' } : { entries: [] })
+    dispatchCommandMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { studio, wrapper } = mountHost(true)
+    onTestFinished(() => wrapper.unmount())
+    studio.openFile('a.txt')
+    await flushPromises()
+    await wrapper.get('.sub-ops .doc-quiet-btn').trigger('click')
+    await wrapper.get('textarea.doc-editor').setValue('first')
+    await wrapper.get('.sub-ops .btn-primary').trigger('click')
+    await wrapper.get('textarea.doc-editor').setValue(text)
+    studio.openFile('b.txt')
+    await flushPromises()
+    studio.openFile('a.txt')
+    await flushPromises()
+    finish({ version: 'v2' })
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe(text)
+    await wrapper.get('.sub-ops .btn-primary').trigger('click')
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('workspace.file.write', {
+      workspaceId: 'ws-1', path: 'a.txt', content: text, version: 'v2',
+    })
   })
 
   it('does not replace a newly opened document when an older save finishes', async () => {
@@ -418,6 +569,42 @@ describe('SurfaceHost safety & concurrency guards', () => {
     wrapper.unmount()
   })
 
+  it('refreshes the active workspace after a burst and keeps the draft version on conflict', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    let version = 'first'
+    apiGetMock.mockImplementation(async (path: string) => path.startsWith('/api/query/files')
+      ? { entries: [{ name: 'demo.ts', path: 'demo.ts', isDir: false, size: 10, modified: 0 }] }
+      : { path: 'demo.ts', kind: 'text', version, content: version })
+    const { wrapper, studio } = mountHost()
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    await wrapper.get('.entry-row').trigger('click')
+    await flushPromises()
+    const doc = wrapper.findComponent(DocStub)
+    expect(doc.props('content')).toBe('first')
+    const event = { id: 'one', seq: 1, ts: '', workspaceId: 'ws-1', kind: 'workspace.file.mutated', payload: { path: 'demo.ts', op: 'write' } } as const
+    version = 'second'
+    studio.projected.recentEvents.unshift({ ...event, id: 'two', seq: 2, workspaceId: 'ws-2' }, event)
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(doc.props('content')).toBe('second')
+    doc.vm.$emit('dirty', true)
+    version = 'third'
+    studio.projected.recentEvents.unshift({ ...event, id: 'three', seq: 3 })
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(doc.props('content')).toBe('second')
+    dispatchCommandMock.mockRejectedValueOnce(new Error('HTTP 409'))
+    doc.vm.$emit('directEdit', 'draft')
+    await flushPromises()
+    expect(studio.lastError).toContain('409')
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
+      workspaceId: 'ws-1', path: 'demo.ts', version: 'second', content: 'draft',
+    })
+    expect(doc.props('content')).toBe('second')
+  })
+
   it('uses pick.target.line in handleDirectDelete so earlier matching lines are preserved', async () => {
     apiGetMock.mockImplementation((path: string) => {
       if (path.startsWith('/api/query/files')) {
@@ -428,6 +615,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
       return Promise.resolve({
         path: 'demo.ts',
         kind: 'text',
+        version: 'original',
         content: 'const a = 1 // return\nfunction run() {\n  return\n}\n',
       })
     })
@@ -449,6 +637,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
       workspaceId: 'ws-1',
       path: 'demo.ts',
+      version: 'original',
       content: 'const a = 1 // return\nfunction run() {\n}\n',
     })
     wrapper.unmount()

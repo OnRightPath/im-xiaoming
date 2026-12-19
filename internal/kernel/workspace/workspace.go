@@ -209,7 +209,7 @@ func (m *Manager) ReadFile(tc *tenant.Context, rootPath, relPath string) (string
 	return string(raw), size, nil
 }
 
-func (m *Manager) WriteFile(tc *tenant.Context, rootPath, relPath, content string) error {
+func (m *Manager) WriteFile(tc *tenant.Context, rootPath, relPath, content, version string) error {
 	safeRoot, target, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, relPath)
 	if err != nil {
 		return err
@@ -219,7 +219,7 @@ func (m *Manager) WriteFile(tc *tenant.Context, rootPath, relPath, content strin
 	if err != nil || rel == "." {
 		return tenant.ErrPathEscape
 	}
-	return tenant.WriteFileInRoot(safeRoot, rel, []byte(content), 0o644)
+	return tenant.SaveVersionInRoot(safeRoot, rel, []byte(content), version)
 }
 
 func (m *Manager) WriteFileStream(tc *tenant.Context, rootPath, relPath string, r io.Reader, maxBytes int64) (int64, error) {
@@ -433,17 +433,16 @@ func copyFileIfExists(src, dst string) bool {
 	return true
 }
 
-func seedTempSnapshotIndex(safeRoot, tmpIdxPath string) {
-	cachePath := filepath.Join(safeRoot, ".git", snapshotIndexCacheName)
+func seedTempSnapshotIndex(gitDir, tmpIdxPath string) {
+	cachePath := filepath.Join(gitDir, snapshotIndexCacheName)
 	if copyFileIfExists(cachePath, tmpIdxPath) {
 		return
 	}
-	realIdx := filepath.Join(safeRoot, ".git", "index")
+	realIdx := filepath.Join(gitDir, "index")
 	_ = copyFileIfExists(realIdx, tmpIdxPath)
 }
 
-func saveSnapshotIndexCache(safeRoot, tmpIdxPath string) {
-	gitDir := filepath.Join(safeRoot, ".git")
+func saveSnapshotIndexCache(gitDir, tmpIdxPath string) {
 	st, err := os.Stat(gitDir)
 	if err != nil || !st.IsDir() {
 		return
@@ -484,6 +483,12 @@ func (m *Manager) ensureSnapshotRepo(ctx context.Context, tc *tenant.Context, ro
 }
 
 func (m *Manager) captureTreeInRepo(ctx context.Context, tc *tenant.Context, safeRoot string) (string, error) {
+	select {
+	case m.scanSlots <- struct{}{}:
+		defer func() { <-m.scanSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	tmpIdxPath, err := m.createTempIndexPath(tc)
 	if err != nil {
 		return "", err
@@ -492,17 +497,27 @@ func (m *Manager) captureTreeInRepo(ctx context.Context, tc *tenant.Context, saf
 		_ = os.Remove(tmpIdxPath)
 		_ = os.Remove(tmpIdxPath + ".lock")
 	}()
-	seedTempSnapshotIndex(safeRoot, tmpIdxPath)
+	gitDir := filepath.Join(safeRoot, ".git")
+	if info, err := os.Lstat(gitDir); err == nil && info.Mode().IsRegular() && tc.IsAdmin() {
+		location, err := m.runGit(ctx, tc, safeRoot, nil, "rev-parse", "--absolute-git-dir")
+		if err != nil {
+			return "", err
+		}
+		if candidate := strings.TrimSpace(location); filepath.Base(filepath.Dir(candidate)) == "worktrees" && filepath.Base(filepath.Dir(filepath.Dir(candidate))) == ".git" {
+			gitDir = candidate
+		}
+	}
+	seedTempSnapshotIndex(gitDir, tmpIdxPath)
 
 	idxEnv := map[string]string{"GIT_INDEX_FILE": tmpIdxPath}
-	if _, err := m.runGit(ctx, tc, safeRoot, idxEnv, "add", "-A", "--", ".", ":(exclude)node_modules", ":(exclude).venv", ":(exclude).cache", ":(exclude)__pycache__", ":(exclude)dist", ":(exclude)target"); err != nil {
+	if _, err := m.runGit(ctx, tc, safeRoot, idxEnv, "add", "-A", "--", ".", ":(exclude,glob)[n]ode_modules/**", ":(exclude,glob)[.]venv/**", ":(exclude,glob)[.]cache/**", ":(exclude,glob)[_]_pycache__/**", ":(exclude,glob)[d]ist/**", ":(exclude,glob)[t]arget/**"); err != nil {
 		return "", err
 	}
 	treeOID, err := m.runGit(ctx, tc, safeRoot, idxEnv, "write-tree")
 	if err != nil {
 		return "", err
 	}
-	saveSnapshotIndexCache(safeRoot, tmpIdxPath)
+	saveSnapshotIndexCache(gitDir, tmpIdxPath)
 	return strings.TrimSpace(treeOID), nil
 }
 
@@ -543,15 +558,9 @@ func (m *Manager) FinalizeTurnSnapshot(ctx context.Context, tc *tenant.Context, 
 		return nil, nil
 	}
 
-	namesOut, err := m.runGit(ctx, tc, safeRoot, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "--end-of-options", beforeTreeOID, afterTreeOID)
+	changed, err := m.changedPaths(ctx, tc, safeRoot, beforeTreeOID, afterTreeOID)
 	if err != nil {
 		return nil, err
-	}
-	var changed []string
-	for _, line := range strings.Split(strings.TrimSpace(namesOut), "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			changed = append(changed, t)
-		}
 	}
 	if len(changed) == 0 {
 		return nil, nil
@@ -696,112 +705,6 @@ func (m *Manager) pruneSnapshotRefs(ctx context.Context, tc *tenant.Context, saf
 	}
 }
 
-// DiffSnapshots returns changed file paths and unified diff between two validated snapshot OIDs,
-// or working-tree diff when both OIDs are empty.
-func (m *Manager) DiffSnapshots(ctx context.Context, tc *tenant.Context, rootPath, fromOID, toOID string) ([]string, string, error) {
-	safeRoot, _, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, "")
-	if err != nil {
-		return nil, "", err
-	}
-	if fromOID != "" || toOID != "" {
-		if err := validateOID(fromOID); err != nil {
-			return nil, "", err
-		}
-		if err := validateOID(toOID); err != nil {
-			return nil, "", err
-		}
-	}
-	if _, err := os.Stat(filepath.Join(safeRoot, ".git")); err != nil {
-		return nil, "", nil
-	}
-	var namesOut, diffOut string
-	if fromOID != "" && toOID != "" {
-		namesOut, err = m.runGit(ctx, tc, safeRoot, nil, "diff", "--no-ext-diff", "--name-only", "--end-of-options", fromOID, toOID)
-		if err != nil {
-			return nil, "", err
-		}
-		diffOut, err = m.runGit(ctx, tc, safeRoot, nil, "diff", "--no-ext-diff", "--no-color", "--end-of-options", fromOID, toOID)
-		if err != nil {
-			return nil, "", err
-		}
-	} else {
-		namesOut, _ = m.runGit(ctx, tc, safeRoot, nil, "diff", "--no-ext-diff", "--name-only")
-		diffOut, _ = m.runGit(ctx, tc, safeRoot, nil, "diff", "--no-ext-diff", "--no-color")
-	}
-	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(namesOut), "\n") {
-		if strings.TrimSpace(line) != "" {
-			files = append(files, strings.TrimSpace(line))
-		}
-	}
-	return files, diffOut, nil
-}
-
-// RestoreSnapshot rolls the working tree back to targetOID cleanly,
-// including removing files created after targetOID, without touching the real git index.
-func (m *Manager) RestoreSnapshot(ctx context.Context, tc *tenant.Context, rootPath, targetOID string) error {
-	safeRoot, _, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, "")
-	if err != nil {
-		return err
-	}
-	defer m.LockWrites(safeRoot)()
-	if err := validateOID(strings.TrimSpace(targetOID)); err != nil {
-		return err
-	}
-	if _, err := m.runGit(ctx, tc, safeRoot, nil, "cat-file", "-e", "--end-of-options", targetOID+"^{tree}"); err != nil {
-		return fmt.Errorf("invalid snapshot oid %s: %w", targetOID, err)
-	}
-	tmpIdxPath, err := m.createTempIndexPath(tc)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = os.Remove(tmpIdxPath)
-		_ = os.Remove(tmpIdxPath + ".lock")
-	}()
-
-	idxEnv := map[string]string{"GIT_INDEX_FILE": tmpIdxPath}
-	if _, err := m.runGit(ctx, tc, safeRoot, idxEnv, "add", "-A", "--", ".", ":(exclude)node_modules", ":(exclude).venv", ":(exclude).cache", ":(exclude)__pycache__", ":(exclude)dist", ":(exclude)target"); err != nil {
-		return fmt.Errorf("index workspace before restore %s: %w", targetOID, err)
-	}
-	if _, err := m.runGit(ctx, tc, safeRoot, idxEnv, "read-tree", "--reset", "-u", "--end-of-options", targetOID); err != nil {
-		return fmt.Errorf("restore snapshot %s: %w", targetOID, err)
-	}
-	return nil
-}
-
-func (m *Manager) GitCommit(ctx context.Context, tc *tenant.Context, rootPath, message string, files []string) (string, error) {
-	safeRoot, _, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, "")
-	if err != nil {
-		return "", err
-	}
-	defer m.LockWrites(safeRoot)()
-	if strings.TrimSpace(message) == "" {
-		return "", errors.New("commit message is required")
-	}
-	if len(files) == 0 {
-		if _, err := m.runGit(ctx, tc, safeRoot, nil, "add", "-A"); err != nil {
-			return "", err
-		}
-	} else {
-		args := append([]string{"add", "--"}, files...)
-		if _, err := m.runGit(ctx, tc, safeRoot, nil, args...); err != nil {
-			return "", err
-		}
-	}
-	env := map[string]string{
-		"GIT_AUTHOR_NAME":     tc.DisplayName,
-		"GIT_AUTHOR_EMAIL":    tc.Username + "@im-xiaoming.local",
-		"GIT_COMMITTER_NAME":  tc.DisplayName,
-		"GIT_COMMITTER_EMAIL": tc.Username + "@im-xiaoming.local",
-	}
-	if _, err := m.runGit(ctx, tc, safeRoot, env, "commit", "--no-verify", "-m", message); err != nil {
-		return "", err
-	}
-	oid, _ := m.runGit(ctx, tc, safeRoot, nil, "rev-parse", "--short", "HEAD")
-	return strings.TrimSpace(oid), nil
-}
-
 // runGit executes git strictly through sandbox.Engine with scrubbed env and code-execution hooks disabled.
 func (m *Manager) runGit(ctx context.Context, tc *tenant.Context, dir string, extraEnv map[string]string, args ...string) (string, error) {
 	return m.runGitWithStdin(ctx, tc, dir, extraEnv, "", args...)
@@ -824,6 +727,24 @@ func (m *Manager) runGitWithStdin(ctx context.Context, tc *tenant.Context, dir s
 }
 
 func (m *Manager) execGit(ctx context.Context, tc *tenant.Context, dir string, extraEnv map[string]string, stdin string, args ...string) (string, error) {
+	return m.gitOutput(ctx, tc, dir, extraEnv, stdin, 0, args...)
+}
+
+type gitBuffer struct {
+	data     bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (out *gitBuffer) Write(chunk []byte) (int, error) {
+	if out.limit > 0 && len(chunk) > out.limit-out.data.Len() {
+		out.exceeded = true
+		return 0, io.ErrShortWrite
+	}
+	return out.data.Write(chunk)
+}
+
+func (m *Manager) gitOutput(ctx context.Context, tc *tenant.Context, dir string, extraEnv map[string]string, stdin string, limit int, args ...string) (string, error) {
 	env := map[string]string{
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_CONFIG_GLOBAL":   "/dev/null",
@@ -846,11 +767,16 @@ func (m *Manager) execGit(ctx context.Context, tc *tenant.Context, dir string, e
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	var out, errBuf bytes.Buffer
+	out := gitBuffer{limit: limit}
+	var errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if out.exceeded {
+		return "", errors.New("合入差异超过 4 MiB，请先在工作树中缩小变更范围")
+	}
+	if err != nil {
 		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
 	}
-	return out.String(), nil
+	return out.data.String(), nil
 }

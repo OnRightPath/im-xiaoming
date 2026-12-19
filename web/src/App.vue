@@ -4,9 +4,12 @@ import { installKyantGlassEngine, teardownKyantGlassEngine } from '@/utils/kyant
 import StillBackdrop from '@/chrome/StillBackdrop.vue'
 import AmbientBackdrop from '@/chrome/AmbientBackdrop.vue'
 import TurnCompletionNotice from '@/chrome/TurnCompletionNotice.vue'
+import { t as tr } from '@/i18n'
 import { LOGIN_HANDOFF_MS } from '@/modals/loginDirector'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
+import { useStageStore } from '@/stores/stageStore'
+import { useUiStore } from '@/stores/uiStore'
 
 let workspaceShellPromise: Promise<typeof import('@/chrome/WorkspaceShell.vue')['default']> | null = null
 const loadWorkspaceShell = () =>
@@ -23,9 +26,28 @@ const WhiteboardExplainView = defineAsyncComponent(() =>
   import('@/views/WhiteboardExplainView.vue').then((m) => m.default),
 )
 
+const PracticeDialog = defineAsyncComponent(() => import('@/stages/PracticeDialog.vue'))
+const stage = useStageStore()
 const auth = useAuthStore()
 const studio = useStudioStore()
-const viewMode = new URLSearchParams(window.location.search).get('view') || ''
+const ui = useUiStore()
+const viewMode = ref(new URLSearchParams(window.location.search).get('view') || '')
+const detached = computed(() => viewMode.value === 'file' || viewMode.value === 'whiteboard')
+const appTitle = document.title
+
+function openNoticeThread(threadId: string) {
+  if (!studio.threadById.has(threadId)) {
+    studio.setError(tr('对话不存在或已被删除'))
+    return
+  }
+  while (ui.closeTopOverlay()) { /* Reveal the dialogue even behind stacked overlays. */ }
+  void studio.jumpToThread(threadId)
+  if (detached.value) {
+    window.history.replaceState(null, '', window.location.pathname)
+    document.title = appTitle
+    viewMode.value = ''
+  }
+}
 
 const loginIgniting = ref(false)
 const loginAttemptPending = ref(false)
@@ -59,7 +81,7 @@ function prefersReducedMotion(): boolean {
 }
 
 const showAmbient = computed(
-  () => !auth.user || handoffActive.value || (viewMode !== 'file' && viewMode !== 'whiteboard'),
+  () => !auth.user || handoffActive.value || !detached.value,
 )
 const ambientRunning = computed(() =>
   !auth.user ? loginIgniting.value : Boolean(studio.activeThread?.running),
@@ -131,7 +153,7 @@ onMounted(() => {
   window.addEventListener('storage', auth.syncVisualStyle)
   // Prefetch the main workspace chunk in parallel with `/api/auth/me` on authenticated boot
   // to eliminate the serial hydrate -> import WorkspaceShell waterfall.
-  if (viewMode !== 'file' && viewMode !== 'whiteboard') {
+  if (!detached.value) {
     void loadWorkspaceShell()
   }
   void auth.hydrate()
@@ -166,8 +188,10 @@ function onLoginStart() {
   />
   <TurnCompletionNotice
     v-if="auth.user"
+    :key="studio.sessionEpoch"
     :signal="studio.lastTurnCompleted"
-    :thread-title="studio.projected.threads.find((thread) => thread.id === studio.lastTurnCompleted?.threadId)?.title || ''"
+    :thread-title="studio.threadById.get(studio.lastTurnCompleted?.threadId || '')?.title"
+    @open-thread="openNoticeThread"
   />
   <div v-if="!auth.ready" class="boot-screen" data-native-drag="true">正在加载 im 小明…</div>
   <template v-else>
@@ -175,6 +199,9 @@ function onLoginStart() {
     <FileFullView :key="'file-' + studio.sessionEpoch" v-if="auth.user && shellReady && viewMode === 'file'" />
     <WhiteboardExplainView :key="'whiteboard-' + studio.sessionEpoch" v-else-if="auth.user && shellReady && viewMode === 'whiteboard'" />
     <WorkspaceShell :key="'shell-' + studio.sessionEpoch" v-else-if="auth.user && shellReady" :entering="handoffActive" />
+
+    <PracticeDialog v-if="auth.user && shellReady && stage.practiceSeed" :seed="stage.practiceSeed"
+      :key="'practice-' + studio.sessionEpoch" @close="stage.practiceSeed = null" />
 
     <LoginView
       v-if="!auth.user || handoffActive"

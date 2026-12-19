@@ -17,6 +17,8 @@ import (
 	"im-xiaoming/internal/kernel/tenant"
 )
 
+const searchResultLimit = 100
+
 var credentialPattern = regexp.MustCompile(`(?i)(sk-[a-z0-9._-]{8,}|bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:password|api[_-]?key|token|secret)\s*[:=])`)
 
 func searchableCloudText(text string) bool {
@@ -82,7 +84,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 		embed := s.searchEmbedder(tc.UserID, enabled)
 		hits, partial, err = idx.Semantic(ctx, q, allowed, embed)
 	} else {
-		hits, err = idx.Lexical(ctx, q)
+		hits, err = idx.LexicalThreads(ctx, q, inScope, searchResultLimit)
 	}
 	if err != nil {
 		writeErr(w, 503, "search unavailable")
@@ -94,7 +96,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 		if !seen[h.Thread] && inScope(h.Thread) && st.SearchCurrent(h.Thread, h.Turn, h.Revision, req.Semantic) {
 			result = append(result, h)
 			seen[h.Thread] = true
-			if len(result) >= 100 {
+			if len(result) >= searchResultLimit {
 				break
 			}
 		}

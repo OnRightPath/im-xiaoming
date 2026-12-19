@@ -65,9 +65,15 @@ func (s *Service) executeAgentTurn(
 		sessionMode = store.SessionModeNewThread
 	}
 
+	priorThread := payload.ThreadID
 	threadID, err := s.ensureScheduledThread(tc, job, &payload, wsID, agentID, modelName, effort, sessionMode, startedAt.In(loc))
 	if err != nil {
 		return execOutcome{status: store.RunStatusFailed, errText: err.Error()}
+	}
+	if sessionMode == store.SessionModeReuse && priorThread != threadID {
+		if updatedRaw, err := json.Marshal(payload); err == nil {
+			_ = s.control.UpdateScheduledJobPayload(tc.UserID, job.ID, updatedRaw)
+		}
 	}
 	_ = s.control.UpdateScheduledRunThread(runID, threadID)
 
@@ -179,23 +185,11 @@ func (s *Service) ensureScheduledThread(
 	}
 
 	if sessionMode == store.SessionModeReuse && strings.TrimSpace(payload.ThreadID) != "" {
-		if existing, ok := st.GetThread(strings.TrimSpace(payload.ThreadID)); ok {
-			if existing.WorkspaceID != wsID || existing.AgentID != agentID || existing.Model != model || existing.ThinkingEffort != effort || existing.Kind != "direct" {
-				return "", errors.New("scheduled thread settings changed, select a new session")
-			}
-			if existing.Running || s.actor.IsThreadActive(tc.UserID, existing.ID) {
-				return "", errors.New("scheduled thread is busy")
-			}
-			patch := map[string]any{}
-			if existing.AutoApprove != payload.AutoApprove {
-				patch["autoApprove"] = payload.AutoApprove
-			}
-			if existing.Archived {
-				patch["archived"] = false
-			}
-			if len(patch) > 0 {
-				_, _ = s.journal.Append(tc, journal.EventThreadUpdated, existing.WorkspaceID, existing.ID, "", "scheduler", patch)
-			}
+		// A saved ID is only a hint. Never adopt a user conversation or another job's context.
+		if existing, ok := st.GetThread(strings.TrimSpace(payload.ThreadID)); ok &&
+			existing.ScheduledJobID == job.ID && !existing.Archived && !existing.Running &&
+			existing.WorkspaceID == wsID && existing.AgentID == agentID && existing.Model == model &&
+			existing.ThinkingEffort == effort && existing.Kind == "direct" && !s.actor.IsThreadActive(tc.UserID, existing.ID) {
 			return existing.ID, nil
 		}
 	}
@@ -207,6 +201,7 @@ func (s *Service) ensureScheduledThread(
 
 	threadID := uuid.NewString()
 	tv := projection.ThreadView{
+		ScheduledJobID: job.ID,
 		ID:             threadID,
 		WorkspaceID:    wsID,
 		Title:          title,
@@ -214,7 +209,6 @@ func (s *Service) ensureScheduledThread(
 		AgentID:        agentID,
 		Model:          model,
 		ThinkingEffort: effort,
-		AutoApprove:    payload.AutoApprove,
 		ACPSessions:    map[string]string{},
 		Queue:          []projection.QueueItem{},
 	}
@@ -224,9 +218,6 @@ func (s *Service) ensureScheduledThread(
 
 	if sessionMode == store.SessionModeReuse {
 		payload.ThreadID = threadID
-		if updatedRaw, err := json.Marshal(payload); err == nil {
-			_ = s.control.UpdateScheduledJobPayload(tc.UserID, job.ID, updatedRaw)
-		}
 	}
 	return threadID, nil
 }
@@ -259,7 +250,7 @@ func (s *Service) archiveOldScheduledThreads(tc *tenant.Context, jobID, currentT
 			continue
 		}
 		th, ok := st.GetThread(tid)
-		if !ok || th.Archived || th.Running {
+		if !ok || th.ScheduledJobID != jobID || th.Archived || th.Running {
 			continue
 		}
 		_, _ = s.journal.Append(tc, journal.EventThreadUpdated, th.WorkspaceID, tid, "", "scheduler", map[string]any{
@@ -277,81 +268,59 @@ func (s *Service) dispatchAndAwaitAgentTurn(
 	prompt string,
 	autoApprove bool,
 ) execOutcome {
-	sub, _, subErr := s.journal.Subscribe(tc.UserID, 1024)
-	if subErr == nil {
+	if err := ctx.Err(); err != nil {
+		return execOutcome{status: store.RunStatusCancelled, threadID: threadID, errText: err.Error()}
+	}
+	var events <-chan journal.Event
+	var overflow <-chan struct{}
+	if !autoApprove {
+		sub, _, err := s.journal.Subscribe(tc.UserID, 1024)
+		if err != nil {
+			return execOutcome{status: store.RunStatusFailed, threadID: threadID, errText: err.Error()}
+		}
 		defer s.journal.Unsubscribe(sub)
+		events, overflow = sub.Ch, sub.Done
 	}
-
-	userTurnID := "sched-" + uuid.NewString()[:16]
-	if _, err := s.actor.SendMessageWithID(tc, threadID, prompt, false, userTurnID); err != nil {
-		return execOutcome{
-			status:   store.RunStatusFailed,
-			threadID: threadID,
-			errText:  err.Error(),
-		}
+	run, err := s.actor.StartMessage(tc, threadID, prompt, autoApprove)
+	if err != nil {
+		return execOutcome{status: store.RunStatusFailed, threadID: threadID, errText: err.Error()}
 	}
-
-	pollTicker := time.NewTicker(250 * time.Millisecond)
-	defer pollTicker.Stop()
-
-	doneByEvent := false
-	for !doneByEvent {
-		var subCh <-chan journal.Event
-		var subDone <-chan struct{}
-		if sub != nil {
-			subCh = sub.Ch
-			subDone = sub.Done
-		}
-
+	observing := false
+	for {
 		select {
+		case <-run.Done:
+			return s.collectAgentOutcome(tc.UserID, threadID, run.ID)
 		case <-ctx.Done():
-			s.actor.Cancel(tc, threadID)
-			status := store.RunStatusCancelled
-			errMsg := "run cancelled"
+			select {
+			case <-run.Done:
+				return s.collectAgentOutcome(tc.UserID, threadID, run.ID)
+			default:
+			}
+			run.Cancel()
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				status = store.RunStatusFailed
-				errMsg = "run timed out"
+				return execOutcome{status: store.RunStatusFailed, threadID: threadID, errText: "run timed out"}
 			}
-			return execOutcome{
-				status:   status,
-				threadID: threadID,
-				errText:  errMsg,
-			}
-
-		case ev, ok := <-subCh:
-			if !ok {
-				sub = nil
-				continue
-			}
+			return execOutcome{status: store.RunStatusCancelled, threadID: threadID, errText: "run cancelled"}
+		case <-overflow:
+			run.Cancel()
+			return execOutcome{status: store.RunStatusFailed, threadID: threadID, errText: "approval stream unavailable"}
+		case ev := <-events:
 			if ev.ThreadID != threadID {
 				continue
 			}
-			switch ev.Kind {
-			case journal.EventTurnPermissionAsked:
-				if !autoApprove {
-					s.autoDenyInteractivePermission(tc, ev)
-				}
-			case journal.EventTurnCompleted, journal.EventTurnInterrupted:
-				// Only exit once the thread worker finishes draining this prompt.
-				if !s.actor.IsThreadActive(tc.UserID, threadID) {
-					doneByEvent = true
-				}
+			if ev.Kind == journal.EventTurnUserMessage {
+				observing = ev.TurnID == run.ID
 			}
-
-		case <-subDone:
-			// Subscription closed/overflowed; continue relying on pollTicker.
-			sub = nil
-
-		case <-pollTicker.C:
-			if !s.actor.IsThreadActive(tc.UserID, threadID) {
-				if s.hasCompletedAssistantAfter(tc.UserID, threadID, userTurnID) {
-					doneByEvent = true
+			if observing && ev.Kind == journal.EventTurnPermissionAsked {
+				select {
+				case <-run.Done:
+					return s.collectAgentOutcome(tc.UserID, threadID, run.ID)
+				default:
+					s.autoDenyInteractivePermission(tc, ev)
 				}
 			}
 		}
 	}
-
-	return s.collectAgentOutcome(tc.UserID, threadID, userTurnID)
 }
 
 func (s *Service) autoDenyInteractivePermission(tc *tenant.Context, ev journal.Event) {
@@ -382,25 +351,6 @@ func (s *Service) autoDenyInteractivePermission(tc *tenant.Context, ev journal.E
 		"optionId":  rejectOption,
 	})
 	s.policy.CommitApproval(resv, rejectOption)
-}
-
-func (s *Service) hasCompletedAssistantAfter(userID int64, threadID, userTurnID string) bool {
-	st, err := s.proj.StateFor(userID)
-	if err != nil {
-		return false
-	}
-	turns := st.ThreadSnapshot(threadID).Turns
-	seenUser := false
-	for _, t := range turns {
-		if t.ID == userTurnID {
-			seenUser = true
-			continue
-		}
-		if seenUser && t.Role == "assistant" && t.Status != "streaming" {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) collectAgentOutcome(userID int64, threadID, userTurnID string) execOutcome {
@@ -451,18 +401,16 @@ func (s *Service) collectAgentOutcome(userID int64, threadID, userTurnID string)
 	}
 
 	body := strings.Join(parts, "\n\n---\n\n")
-	if len(parts) == 0 && lastStatus == store.RunStatusSucceeded {
-		// Check thread completion status as fallback.
-		if th, ok := st.GetThread(threadID); ok && th.LastCompletedStatus == "error" {
-			lastStatus = store.RunStatusFailed
-			lastErr = "agent turn failed"
-		}
+	if len(replies) == 0 {
+		lastStatus = store.RunStatusFailed
+		lastErr = "agent did not complete a reply"
 	}
 
 	return execOutcome{
-		status:   lastStatus,
-		threadID: threadID,
-		summary:  truncateRunText(body, 600),
-		errText:  lastErr,
+		status:       lastStatus,
+		threadID:     threadID,
+		bodyMarkdown: body,
+		summary:      truncateRunText(body, 600),
+		errText:      lastErr,
 	}
 }

@@ -1,0 +1,13 @@
+[Unit]
+StopWhenUnneeded=yes
+After=network.target
+
+[Service]
+Type=oneshot
+RuntimeDirectory=im-kvm
+RuntimeDirectoryMode=0700
+RemainAfterExit=yes
+ExecStart=/bin/bash /etc/im-xiaoming/power.sh start
+ExecStopPost=/bin/bash /etc/im-xiaoming/power.sh stop
+TimeoutStartSec=58
+TimeoutStopSec=65

@@ -17,9 +17,13 @@ let ws: WebSocket | null = null
 let ro: ResizeObserver | null = null
 let resizeRaf: number | null = null
 
-function connect() {
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+function connect(attempt = 0) {
   cleanupSocket()
-  const wsId = studio.activeWorkspace?.id || 'ws-default'
+  const wsId = studio.activeWorkspace?.id
+  if (!wsId) return
+  const previousFocus = document.activeElement
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const curWs = new WebSocket(`${proto}//${window.location.host}/api/pty?workspaceId=${encodeURIComponent(wsId)}`)
   ws = curWs
@@ -29,6 +33,10 @@ function connect() {
     if (ws !== curWs) return
     connected.value = true
     sendResize()
+    if (document.activeElement === previousFocus && window.innerWidth > 768 &&
+        (previousFocus === document.body || previousFocus?.closest('.term-shell, button'))) {
+      term?.focus()
+    }
   }
   curWs.onmessage = (e) => {
     if (ws !== curWs || !term) return
@@ -41,6 +49,12 @@ function connect() {
   curWs.onclose = () => {
     if (ws !== curWs) return
     ws = null
+    // Only retry failed handshakes. A closed shell may have exited intentionally.
+    if (!connected.value && attempt < 2) {
+      retryTimer = setTimeout(() => connect(attempt + 1), 500 * (attempt + 1))
+      return
+    }
+    term?.writeln('\r\n' + tr(connected.value ? '终端已断开，请点击右上角重连' : '终端连接失败，请点击右上角重连'))
     connected.value = false
   }
 }
@@ -60,6 +74,7 @@ function scheduleResize() {
 }
 
 function cleanupSocket() {
+  clearTimeout(retryTimer)
   if (ws) {
     const prev = ws
     ws = null
@@ -123,7 +138,7 @@ onMounted(() => {
 })
 
 watch(() => studio.activeWorkspace?.id, () => {
-  term?.clear()
+  term?.reset()
   connect()
 })
 
@@ -144,7 +159,7 @@ onBeforeUnmount(() => {
       <div class="term-head">
         <span class="status-dot" :class="{ online: connected }" />
         <span class="mono term-cwd">{{ studio.activeWorkspace?.path || 'sandbox shell' }}</span>
-        <button type="button" class="term-reconnect-btn" :title="tr('重连终端')" @click="connect">
+        <button type="button" class="term-reconnect-btn" :title="tr('重连终端')" @click="connect()">
           <RefreshCw :size="12.5" />
         </button>
       </div>

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,27 +15,38 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
 
 func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		WorkspaceID    string   `json:"workspaceId"`
-		Title          string   `json:"title"`
-		Kind           string   `json:"kind"`
-		AgentID        string   `json:"agentId"`
-		Model          string   `json:"model"`
-		Mode           string   `json:"mode"`
-		FastMode       string   `json:"fastMode"`
-		ThinkingEffort string   `json:"thinkingEffort"`
-		AutoApprove    bool     `json:"autoApprove"`
-		GroupMode      string   `json:"groupMode"`
-		GroupHostID    string   `json:"groupHostId"`
-		GroupMembers   []string `json:"groupMembers"`
+		WorkspaceID       string   `json:"workspaceId"`
+		Title             string   `json:"title"`
+		Kind              string   `json:"kind"`
+		AgentID           string   `json:"agentId"`
+		Model             string   `json:"model"`
+		Mode              string   `json:"mode"`
+		FastMode          string   `json:"fastMode"`
+		ThinkingEffort    string   `json:"thinkingEffort"`
+		PermissionProfile string   `json:"permissionProfile"`
+		AutoApprove       *bool    `json:"autoApprove"`
+		GroupMode         string   `json:"groupMode"`
+		GroupHostID       string   `json:"groupHostId"`
+		GroupMembers      []string `json:"groupMembers"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.PermissionProfile == "" && p.AutoApprove == nil {
+		p.PermissionProfile = sandbox.Automatic
+	}
+	if p.PermissionProfile != "" {
+		if !sandbox.ValidProfile(p.PermissionProfile) {
+			return nil, policy.ErrInvalidInput
+		}
+		p.AutoApprove = nil
 	}
 	if p.Kind == "" {
 		p.Kind = "direct"
@@ -122,7 +134,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	id := uuid.NewString()
 	tv := projection.ThreadView{
 		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
-		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, AutoApprove: p.AutoApprove, ThinkingEffort: effort,
+		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: p.PermissionProfile, AutoApprove: p.AutoApprove != nil && *p.AutoApprove, ThinkingEffort: effort,
 		FastMode:  p.FastMode,
 		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
 		ACPSessions: map[string]string{},
@@ -139,20 +151,21 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 
 func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		ThreadID       string    `json:"threadId"`
-		WorkspaceID    *string   `json:"workspaceId"`
-		Title          *string   `json:"title"`
-		AgentID        *string   `json:"agentId"`
-		Mode           *string   `json:"mode"`
-		Model          *string   `json:"model"`
-		FastMode       *string   `json:"fastMode"`
-		ThinkingEffort *string   `json:"thinkingEffort"`
-		AutoApprove    *bool     `json:"autoApprove"`
-		Pinned         *bool     `json:"pinned"`
-		Archived       *bool     `json:"archived"`
-		GroupMode      *string   `json:"groupMode"`
-		GroupHostID    *string   `json:"groupHostId"`
-		GroupMembers   *[]string `json:"groupMembers"`
+		ThreadID          string    `json:"threadId"`
+		WorkspaceID       *string   `json:"workspaceId"`
+		Title             *string   `json:"title"`
+		AgentID           *string   `json:"agentId"`
+		Mode              *string   `json:"mode"`
+		Model             *string   `json:"model"`
+		FastMode          *string   `json:"fastMode"`
+		ThinkingEffort    *string   `json:"thinkingEffort"`
+		PermissionProfile *string   `json:"permissionProfile"`
+		AutoApprove       *bool     `json:"autoApprove"`
+		Pinned            *bool     `json:"pinned"`
+		Archived          *bool     `json:"archived"`
+		GroupMode         *string   `json:"groupMode"`
+		GroupHostID       *string   `json:"groupHostId"`
+		GroupMembers      *[]string `json:"groupMembers"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
@@ -227,6 +240,16 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if p.AutoApprove != nil {
 		patch["autoApprove"] = *p.AutoApprove
 	}
+	if p.PermissionProfile != nil {
+		if !sandbox.ValidProfile(*p.PermissionProfile) {
+			return nil, policy.ErrInvalidInput
+		}
+		patch["permissionProfile"] = *p.PermissionProfile
+		patch["autoApprove"] = false
+	} else if workspaceSwitched {
+		patch["permissionProfile"] = sandbox.Strict
+		patch["autoApprove"] = false
+	}
 	if p.Pinned != nil {
 		patch["pinned"] = *p.Pinned
 	}
@@ -258,6 +281,7 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	}
 
 	if workspaceSwitched || agentSwitched {
+		patch["directory"] = nil
 		// A hot swap keeps per-agent sessions. Both paths must commit the
 		// change before another prompt can be promoted from the queue.
 		apply := s.actor.CancelThreadAndRun
@@ -284,6 +308,9 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	ev, err := s.journal.Append(tc, journal.EventThreadUpdated, "", tid, "", tc.Username, patch)
 	if err != nil {
 		return nil, err
+	}
+	if s.actor != nil && (patch["permissionProfile"] == sandbox.Automatic || patch["autoApprove"] == true) {
+		s.actor.ApprovePendingTools(tc, tid)
 	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
@@ -586,7 +613,23 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 	if p.Project != nil {
 		decision["project"] = p.Project
 	}
-	ev, err := s.journal.Append(tc, journal.EventTurnPermissionDecided, authWorkspaceID, authThreadID, authTurnID, tc.Username, decision)
+	var ev journal.Event
+	st, err := s.proj.StateFor(tc.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if thread, ok := st.GetThread(authThreadID); ok && thread.ScheduledJobID != "" {
+		if s.scheduler == nil {
+			return nil, policy.ErrNotFound
+		}
+		seq, checkErr := s.scheduler.AgendaApproval(tc, authThreadID, authTurnID, reqID)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		ev, err = s.journal.AppendAtSeq(tc.UserID, seq, journal.BatchEvent{Kind: journal.EventTurnPermissionDecided, WorkspaceID: authWorkspaceID, ThreadID: authThreadID, TurnID: authTurnID, ActorID: tc.Username, Payload: decision})
+	} else {
+		ev, err = s.journal.Append(tc, journal.EventTurnPermissionDecided, authWorkspaceID, authThreadID, authTurnID, tc.Username, decision)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +640,7 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 
 // threadFork branches an existing thread up to upToTurnId (or the latest turn if omitted)
 // into a new independent thread preserving all prior turns.
-func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadFork(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID    string `json:"threadId"`
 		UpToTurnID  string `json:"upToTurnId"`
@@ -611,229 +654,70 @@ func (s *Service) threadFork(tc *tenant.Context, raw json.RawMessage) (map[strin
 	if srcID == "" {
 		return nil, fmt.Errorf("%w: threadId required", policy.ErrInvalidInput)
 	}
-	st, err := s.proj.StateFor(tc.UserID)
-	if err != nil {
-		return nil, err
-	}
-	src, ok := st.GetThread(srcID)
-	if !ok {
-		return nil, fmt.Errorf("%w: thread not found", policy.ErrNotFound)
-	}
-
-	page, err := st.ReadTimeline(context.Background(), srcID, projection.TimelineOptions{})
-	if err != nil {
-		return nil, err
-	}
-	turns := page.Turns
-	var copied []*projection.TurnView
 	upTo := strings.TrimSpace(p.UpToTurnID)
-	foundUpTo := upTo == ""
-	for _, t := range turns {
-		if upTo != "" && t.ID == upTo && p.ExcludeTurn {
-			foundUpTo = true
-			break
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		copied = append(copied, t)
-		if upTo != "" && t.ID == upTo {
-			foundUpTo = true
-			break
+		st, err := s.proj.StateFor(tc.UserID)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if !foundUpTo {
-		return nil, fmt.Errorf("%w: turn %q not found", policy.ErrNotFound, upTo)
-	}
+		src, count, seq := st.ForkPoint(srcID, upTo, p.ExcludeTurn)
+		if src == nil {
+			return nil, fmt.Errorf("%w: thread not found", policy.ErrNotFound)
+		}
+		if count < 0 {
+			return nil, fmt.Errorf("%w: turn %q not found", policy.ErrNotFound, upTo)
+		}
 
-	title := strings.TrimSpace(p.Title)
-	if title == "" {
-		base := strings.TrimSuffix(src.Title, " · 分支")
-		if base == "" {
-			base = "对话"
+		title := strings.TrimSpace(p.Title)
+		if title == "" {
+			base := strings.TrimSuffix(src.Title, " · 分支")
+			if base == "" {
+				base = "对话"
+			}
+			title = base + " · 分支"
 		}
-		title = base + " · 分支"
-	}
 
-	now := time.Now().UTC()
-	newID := uuid.NewString()
-	tv := projection.ThreadView{
-		ID:               newID,
-		WorkspaceID:      src.WorkspaceID,
-		Title:            title,
-		Kind:             src.Kind,
-		AgentID:          src.AgentID,
-		Mode:             src.Mode,
-		Model:            src.Model,
-		ThinkingEffort:   src.ThinkingEffort,
-		FastMode:         src.FastMode,
-		AutoApprove:      src.AutoApprove,
-		GroupMode:        src.GroupMode,
-		GroupHostID:      src.GroupHostID,
-		GroupMembers:     append([]string(nil), src.GroupMembers...),
-		ParentThreadID:   src.ID,
-		ForkedFromTurnID: upTo,
-		ACPSessions:      map[string]string{},
-		Queue:            []projection.QueueItem{},
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-
-	batch := make([]journal.BatchEvent, 0, 2+len(copied)*4)
-	batch = append(batch, journal.BatchEvent{
-		Kind:        journal.EventThreadCreated,
-		WorkspaceID: src.WorkspaceID,
-		ThreadID:    newID,
-		ActorID:     tc.Username,
-		Payload:     tv,
-		Timestamp:   now,
-	})
-
-	for _, t := range copied {
-		turnID := uuid.NewString()
-		turnWS := t.WorkspaceID
-		if turnWS == "" && t.Snapshot != nil {
-			turnWS = t.Snapshot.WorkspaceID
+		now := time.Now().UTC()
+		newID := uuid.NewString()
+		tv := projection.ThreadView{
+			ID:                newID,
+			WorkspaceID:       src.WorkspaceID,
+			Title:             title,
+			Kind:              src.Kind,
+			AgentID:           src.AgentID,
+			Mode:              src.Mode,
+			Model:             src.Model,
+			ThinkingEffort:    src.ThinkingEffort,
+			FastMode:          src.FastMode,
+			PermissionProfile: src.PermissionProfile, AutoApprove: src.AutoApprove,
+			GroupMode:        src.GroupMode,
+			GroupHostID:      src.GroupHostID,
+			GroupMembers:     append([]string(nil), src.GroupMembers...),
+			ParentThreadID:   src.ID,
+			ForkedFromTurnID: upTo,
+			ACPSessions:      map[string]string{},
+			Queue:            []projection.QueueItem{},
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		}
-		if turnWS == "" {
-			turnWS = src.WorkspaceID
-		}
-		if t.Role == "user" {
-			batch = append(batch, journal.BatchEvent{
-				Kind:        journal.EventTurnUserMessage,
-				WorkspaceID: turnWS,
-				ThreadID:    newID,
-				TurnID:      turnID,
-				ActorID:     t.ActorID,
-				Payload:     projection.UserMessage{Content: t.Content, IsolatedTargets: t.IsolatedTargets, Unresolved: t.IsolatedTargets == nil},
-				Timestamp:   t.CreatedAt,
-			})
+
+		// A concurrent deletion can change which messages the prefix includes.
+		// Revalidate the boundary instead of copying past the selected turn.
+		ev, err := s.journal.AppendAtSeq(tc.UserID, seq, journal.BatchEvent{
+			Kind: journal.EventThreadForked, WorkspaceID: src.WorkspaceID, ThreadID: newID,
+			ActorID: tc.Username, Timestamp: now, Payload: projection.ThreadFork{ThreadView: tv, CopiedTurns: count},
+		})
+		if errors.Is(err, journal.ErrSequenceChanged) {
 			continue
 		}
-		actorID := t.ActorID
-		if actorID == "" {
-			actorID = src.AgentID
+		if err != nil {
+			return nil, err
 		}
-		batch = append(batch, journal.BatchEvent{
-			Kind:        journal.EventTurnStarted,
-			WorkspaceID: turnWS,
-			ThreadID:    newID,
-			TurnID:      turnID,
-			ActorID:     actorID,
-			Payload:     map[string]string{"actorName": t.ActorName, "model": t.Model},
-			Timestamp:   t.CreatedAt,
-		})
-		if t.Thinking != "" {
-			batch = append(batch, journal.BatchEvent{
-				Kind:        journal.EventTurnThoughtDelta,
-				WorkspaceID: turnWS,
-				ThreadID:    newID,
-				TurnID:      turnID,
-				ActorID:     actorID,
-				Payload:     map[string]string{"text": t.Thinking},
-				Timestamp:   t.CreatedAt,
-			})
-		}
-		if t.Content != "" {
-			batch = append(batch, journal.BatchEvent{
-				Kind:        journal.EventTurnTextDelta,
-				WorkspaceID: turnWS,
-				ThreadID:    newID,
-				TurnID:      turnID,
-				ActorID:     actorID,
-				Payload:     map[string]string{"text": t.Content},
-				Timestamp:   t.CreatedAt,
-			})
-		}
-		for _, tv := range t.Tools {
-			batch = append(batch, journal.BatchEvent{
-				Kind:        journal.EventTurnToolEvent,
-				WorkspaceID: turnWS,
-				ThreadID:    newID,
-				TurnID:      turnID,
-				ActorID:     actorID,
-				Payload:     projection.ToolEventFromView(tv),
-				Timestamp:   t.CreatedAt,
-			})
-		}
-		if len(t.Plan) > 0 {
-			batch = append(batch, journal.BatchEvent{
-				Kind:        journal.EventTurnPlanUpdated,
-				WorkspaceID: turnWS,
-				ThreadID:    newID,
-				TurnID:      turnID,
-				ActorID:     actorID,
-				Payload:     append([]projection.PlanStep(nil), t.Plan...),
-				Timestamp:   t.CreatedAt,
-			})
-		}
-		if t.Snapshot != nil {
-			snapCopy := *t.Snapshot
-			snapCopy.ID = uuid.NewString()
-			if snapCopy.WorkspaceID == "" {
-				snapCopy.WorkspaceID = turnWS
-			}
-			snapCopy.ThreadID = newID
-			snapCopy.TurnID = turnID
-			snapCopy.ChangedFiles = append([]string(nil), t.Snapshot.ChangedFiles...)
-			batch = append(batch, journal.BatchEvent{
-				Kind:        journal.EventSnapshotCreated,
-				WorkspaceID: snapCopy.WorkspaceID,
-				ThreadID:    newID,
-				TurnID:      turnID,
-				ActorID:     actorID,
-				Payload:     snapCopy,
-				Timestamp:   t.CreatedAt,
-			})
-		}
-		status := strings.TrimSpace(t.Status)
-		switch status {
-		case "done", "cancelled", "error":
-		case "streaming":
-			status = "cancelled"
-		case "":
-			status = "done"
-		}
-		batch = append(batch, journal.BatchEvent{
-			Kind:        journal.EventTurnCompleted,
-			WorkspaceID: turnWS,
-			ThreadID:    newID,
-			TurnID:      turnID,
-			ActorID:     actorID,
-			Payload: map[string]any{
-				"status":       status,
-				"inputTokens":  t.InputTokens,
-				"outputTokens": t.OutputTokens,
-				"contextSize":  t.ContextSize,
-				"contextUsed":  t.ContextUsed,
-				"costSource":   t.CostSource, "cachedReadTokens": t.CachedReadTokens,
-				"costUsd":    t.CostUSD,
-				"durationMs": t.DurationMs,
-			},
-			Timestamp: t.CreatedAt,
-		})
+		return map[string]any{"thread": tv, "copiedTurns": count, "seq": ev.Seq}, nil
 	}
-
-	// Preserve historical turn timestamps above while resetting the newly forked
-	// thread's activity timestamp to its creation time so old conversations do not
-	// immediately qualify for auto-archiving.
-	if len(copied) > 0 {
-		batch = append(batch, journal.BatchEvent{
-			Kind:        journal.EventThreadUpdated,
-			WorkspaceID: src.WorkspaceID,
-			ThreadID:    newID,
-			ActorID:     tc.Username,
-			Payload:     map[string]any{},
-			Timestamp:   now,
-		})
-	}
-
-	evs, err := s.journal.AppendBatchForUser(tc.UserID, batch)
-	if err != nil {
-		return nil, err
-	}
-	var lastSeq uint64
-	if len(evs) > 0 {
-		lastSeq = evs[len(evs)-1].Seq
-	}
-	return map[string]any{"thread": tv, "copiedTurns": len(copied), "seq": lastSeq}, nil
 }
 
 // threadTurnDeleteLast removes the last dialogue exchange (assistant reply + preceding user prompt,

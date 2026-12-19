@@ -36,14 +36,94 @@ function history(seq: number, turns: TurnView[], bootstrapSeq = 2) {
   })
 }
 
-function emit(seq: number, kind: string, text = '') {
-  receive({ seq, kind, id: String(seq), turnId: 'reply', threadId: 'th', payload: { text }, ts })
+function emit(seq: number, kind: 'turn.text_delta' | 'turn.thought_delta' | 'turn.completed' | '__resync__' | 'turn.started' | 'thread.updated' | 'thread.deleted', text = '') {
+  const base = { seq, id: String(seq), turnId: 'reply', threadId: 'th', ts }
+  if (kind === 'turn.text_delta' || kind === 'turn.thought_delta') receive({ ...base, kind, payload: { text } })
+  else receive({ ...base, kind, payload: {} })
 }
 
 describe('thread history and live event reconciliation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     command.mockReset().mockResolvedValue({})
+  })
+
+  it('consumes scheduled runs without dialogue or completion notices', async ({ onTestFinished }) => {
+    const studio = useStudioStore()
+    history(2, [])
+    await studio.boot()
+    onTestFinished(() => studio.shutdown())
+    const base = { threadId: 'task', ts }
+    receive({ ...base, id: '3', seq: 3, kind: 'thread.created', payload: { id: 'task', scheduledJobId: 'job' } })
+    receive({ ...base, id: '4', seq: 4, turnId: 'run', kind: 'turn.started', payload: {} })
+    receive({ ...base, id: '5', seq: 5, turnId: 'run', kind: 'turn.completed', payload: { status: 'done' } })
+    expect(studio.projected.lastSeq).toBe(5)
+    expect(studio.threadById.has('task')).toBe(false)
+    expect(studio.projected.turnsByThread.task).toBeUndefined()
+    expect(studio.lastTurnCompleted).toBeNull()
+  })
+
+  it.for([true, false])('opens a fork from one page without announcing its history (stream first: %s)', async (streamFirst, { onTestFinished }) => {
+    const studio = useStudioStore()
+    history(2, [{ ...turn, status: 'done', content: 'original' }])
+    await studio.boot()
+    onTestFinished(() => studio.shutdown())
+    const branch = { id: 'branch', workspaceId: 'ws', title: 'Branch', parentThreadId: 'th', forkedFromTurnId: 'reply' }
+    const created: JournalEvent<'thread.forked'> = { id: '3', seq: 3, threadId: branch.id, kind: 'thread.forked', ts, payload: { ...branch, copiedTurns: 1000 } }
+    const page = Array.from({ length: 80 }, (_, i) => ({
+      ...turn, id: 'b' + i, threadId: branch.id, status: 'done', content: 'history ' + i,
+    }))
+    command.mockResolvedValueOnce({ thread: branch, seq: 3 })
+    let finish!: () => void
+    get.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ seq: 3, turns: page, hasMore: true, before: '900' })
+    }))
+    const fork = studio.forkThread('reply')
+    if (streamFirst) {
+      receive(created)
+      expect(studio.projected.threads.find(t => t.id === branch.id)).toMatchObject(branch)
+      expect(studio.projected.turnsByThread.branch).toBeUndefined()
+      expect(studio.activeThreadId).toBe('th')
+    }
+    await vi.waitFor(() => expect(studio.loadingThreadId).toBe(branch.id))
+    expect(studio.activeThreadId).toBe('th')
+    expect(studio.activeTurns[0].content).toBe('original')
+    finish()
+    expect(await fork).toBe(branch.id)
+    if (!streamFirst) receive(created)
+    expect(studio.activeThread?.running).toBe(false)
+    expect(studio.activeThread?.lastCompletedSeq).toBeUndefined()
+    expect(studio.activeTurns).toHaveLength(80)
+    expect(studio.activeTurns.at(-1)?.id).toBe('b79')
+    expect(studio.hasEarlierTurns).toBe(true)
+    expect(studio.projected.lastSeq).toBe(3)
+    expect(studio.lastTurnCompleted).toBeNull()
+    expect(command).toHaveBeenCalledTimes(1)
+    for (const [i, kind] of (['turn.started', 'turn.completed'] as const).entries()) {
+      receive({ seq: i + 4, id: String(i + 4), threadId: branch.id, turnId: 'new', kind, ts, payload: {} })
+    }
+    expect(studio.lastTurnCompleted).toMatchObject({ seq: 5, threadId: 'branch', turnId: 'new' })
+    expect(studio.activeTurns.at(-1)?.status).toBe('done')
+  })
+
+  it('keeps a newer selection when the edited fork finishes loading', async ({ onTestFinished }) => {
+    const studio = useStudioStore()
+    history(2, [{ ...turn, status: 'done' }])
+    await studio.boot()
+    onTestFinished(() => studio.shutdown())
+    command.mockResolvedValueOnce({ thread: { id: 'branch', parentThreadId: 'th' } })
+    let finish!: () => void
+    get.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ seq: 3, turns: [] })
+    }))
+    const fork = studio.forkThread('reply', true)
+    await vi.waitFor(() => expect(studio.loadingThreadId).toBe('branch'))
+    await studio.selectThread('other')
+    finish()
+    expect(await fork).toBe('')
+    expect(studio.activeThreadId).toBe('other')
+    expect(studio.projected.turnsByThread.branch).toBeUndefined()
+    expect(studio.lastError).toBe('')
   })
 
   it.each([
@@ -67,7 +147,7 @@ describe('thread history and live event reconciliation', () => {
     history(3, [{ ...turn, content: 'unchanged', status: 'interrupted', recoveryForTurnId: 'original' }])
     const loading = studio.selectThread('th', { force: true })
     for (const seq of [3, 4]) {
-      receive({ seq, id: String(seq), threadId: 'other', kind: 'turn.queued', payload: { id: 'q' + seq }, ts })
+      receive({ seq, id: String(seq), threadId: 'other', kind: 'turn.queued', payload: { id: 'q' + seq, content: 'queued' }, ts })
     }
     await loading
     expect(studio.activeTurns[0]).toMatchObject({ status: 'interrupted', recoveryForTurnId: 'original' })
@@ -214,6 +294,26 @@ describe('thread history and live event reconciliation', () => {
     expect(studio.lastError).toContain('原消息已不存在')
     expect(command.mock.calls.some(([kind]) => kind === 'thread.send')).toBe(false)
     studio.shutdown()
+  })
+
+  it('restores a pending queue entry when resync precedes its matching receipt', async ({ onTestFinished }) => {
+    const studio = useStudioStore()
+    onTestFinished(() => studio.shutdown())
+    history(2, [])
+    await studio.boot()
+    studio.activeThread!.running = true
+    let finish!: (value: unknown) => void
+    command.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = studio.sendMessage('later')
+    const id = studio.activeThread!.queue[0].id
+    history(4, [], 4)
+    emit(4, '__resync__')
+    await vi.waitFor(() => expect(studio.projected.hydratedSeqByThread.th).toBe(4))
+    finish({ queued: true, queueItemId: id })
+    await pending
+    expect(studio.activeThread?.queue).toEqual([{ id, content: 'later' }])
+    receive({ seq: 5, kind: 'turn.queued', id: '5', threadId: 'th', payload: { id, content: 'later' }, ts })
+    expect(studio.activeThread?.queue).toHaveLength(1)
   })
 
   it('moves an optimistic send to the queue when the receipt arrives after resync', async () => {

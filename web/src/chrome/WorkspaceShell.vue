@@ -12,6 +12,10 @@ import { useShortcutPreferences } from '@/shortcuts/preferences'
 import { executeCommand, onGlobalKeydown as dispatchGlobalKeydown, registerCommand } from '@/shortcuts/registry'
 import type { CommandId } from '@/shortcuts/bindings'
 import { dispatchCommand } from '@/kernel/protocol'
+import TaskReview from '@/learning/TaskReview.vue'
+import ScratchStage from '@/stages/ScratchStage.vue'
+import { discard } from '@/learning/episode'
+import AgendaNotice from './AgendaNotice.vue'
 import FocusThread from '@/thread/FocusThread.vue'
 import ChatSelectionBar from './ChatSelectionBar.vue'
 import LeftRail from './LeftRail.vue'
@@ -22,7 +26,6 @@ const SearchPaletteModal = defineAsyncComponent(() => import('@/modals/SearchPal
 const SettingsModal = defineAsyncComponent(() => import('@/modals/SettingsModal.vue'))
 const WorkspaceManagerModal = defineAsyncComponent(() => import('@/modals/WorkspaceManagerModal.vue'))
 const ScheduleStage = defineAsyncComponent(() => import('@/stages/ScheduleStage.vue'))
-const ScratchStage = defineAsyncComponent(() => import('@/stages/ScratchStage.vue'))
 const WhiteboardStage = defineAsyncComponent(() => import('@/stages/WhiteboardStage.vue'))
 const SurfaceHost = defineAsyncComponent(() => import('@/surfaces/SurfaceHost.vue'))
 
@@ -47,6 +50,12 @@ watch(() => studio.settingsOpen, (open) => {
 const ui = useUiStore()
 const stage = useStageStore()
 const scratch = useScratchStore()
+watch(() => studio.activeWorkspaceId, id => {
+  if (stage.taskSession && stage.taskSession.workspaceId !== id) {
+    discard(stage.taskSession)
+    stage.taskSession = null
+  }
+}, { flush: 'sync' })
 let unregisterOverlayCloser: (() => void) | null = null
 const stopShortcutPrefs = useShortcutPreferences(() => auth.user?.username)
 let lastThreadId = ''
@@ -182,6 +191,8 @@ onBeforeUnmount(() => {
             <ShieldAlert :size="13" />
             <span>{{ tr("有待审批或待确认提问（处理后将自动收起还你画布焦点）") }}</span>
           </div>
+          <TaskReview v-if="stage.taskSession && !stage.spokeOpen && stage.taskSession.workspaceId === studio.activeWorkspaceId"
+            :key="stage.taskSession.episode.id" :session="stage.taskSession" />
           <FocusThread />
         </div>
 
@@ -212,6 +223,7 @@ onBeforeUnmount(() => {
       <button v-if="scratch.canUndo" type="button" @click="scratch.undo">{{ tr('撤销') }}</button>
     </div>
 
+    <AgendaNotice />
     <ChatSelectionBar />
     <SearchPaletteModal v-if="studio.searchOpen" @close="studio.searchOpen = false" />
     <CreateGroupModal v-if="studio.createGroupOpen" @close="studio.createGroupOpen = false" />
@@ -299,6 +311,9 @@ onBeforeUnmount(() => {
   flex-direction: column;
   position: relative;
   transition: width 220ms var(--ease-liquid), flex-basis 220ms var(--ease-liquid);
+}
+.dialogue-pane > .task-review {
+  margin-top: calc(var(--topbar-height) + var(--safe-top));
 }
 .dialogue-pane.companion {
   flex: 0 0 min(410px, 38%);

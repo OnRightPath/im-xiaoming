@@ -39,11 +39,18 @@ function toneOf(kind: string) {
 
 const sandboxLabel = computed(() => {
   const sb = studio.kernelInfo.sandbox
-  if (sb?.bwrapAvailable) return tr("bwrap 强隔离")
-  return sb?.mode || 'strict'
+  switch (sb?.posture) {
+    case 'admin-direct': return tr('管理员直连')
+    case 'development-fallback': return tr('开发降级 · 未隔离')
+    case 'disabled': return tr('已关闭')
+    case 'blocked': return tr('隔离不可用 · 已阻止')
+    case 'bwrap': return tr('bwrap 强隔离')
+  }
+  if (sb?.bwrapAvailable && sb.mode !== 'disabled') return tr("bwrap 强隔离")
+  return sb?.mode || tr('未知')
 })
 
-const sandboxHealthy = computed(() => Boolean(studio.kernelInfo.sandbox?.bwrapAvailable))
+const sandboxHealthy = computed(() => studio.kernelInfo.sandbox?.posture === 'bwrap')
 
 const serverPrivacyEnabled = computed(() => {
   const p = studio.kernelInfo.privacy
@@ -108,11 +115,14 @@ function formatTokens(n: number) {
     <div class="kernel-grid">
       <div class="set-card k-card">
         <div class="k-head">
-          <span class="k-ic ok"><ShieldCheck :size="14" /></span>
+          <span class="k-ic" :class="{ ok: sandboxHealthy }"><ShieldCheck :size="14" /></span>
           <span class="k-label">{{ tr("执行沙箱") }}</span>
           <span class="k-dot" :class="{ ok: sandboxHealthy }" />
         </div>
         <div class="k-val mono">{{ sandboxLabel }}</div>
+        <small v-if="studio.kernelInfo.sandbox?.nativeBroker !== undefined" class="k-label">
+          {{ studio.kernelInfo.sandbox.nativeBroker ? tr('原生 MCP 服务就绪') : tr('原生 MCP 服务不可用') }}
+        </small>
       </div>
 
       <div class="set-card k-card">

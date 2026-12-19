@@ -254,7 +254,11 @@ func (a *Adapter) TestAgent(ctx context.Context, tc *tenant.Context, ag *store.A
 		return res
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	timeout := 20 * time.Second
+	if profile, ok := a.isolatedProfile(ag.ID); ok && profile.KVM != nil {
+		timeout = 90 * time.Second
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req := actor.RunRequest{
 		Tenant:   tc,

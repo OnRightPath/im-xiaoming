@@ -1,10 +1,39 @@
+import type { Graph } from '@/learning/graph'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import type { AgendaSource } from '@/kernel/journal.generated'
+import type { Reflection } from '@/kernel/whiteboardReflection'
+import type { TaskAnchor, TaskSession } from '@/learning/episode'
 import type { CanvasLens } from '@/kernel/types'
 
 export type ActiveSpoke = 'none' | 'canvas' | 'whiteboard' | 'scratch' | 'schedule'
 
+export interface PracticeSeed {
+  workspaceId: string
+  threadId?: string
+  topic?: string
+  reflection?: Reflection
+  graphView?: 'auto' | 'domain' | 'personal'
+  diagram?: { graph: Graph; source: string; focus: string }
+  graphDraft?: { statement: string; source: string; related?: string }
+  agendaId?: string
+  recordId?: string
+}
+
+export interface ScheduleSeed {
+  reviewAt?: string
+  text?: string
+  source?: AgendaSource
+  itemId?: string
+  pending?: boolean
+  due?: string
+  parentId?: string
+}
+
 export interface InShellWhiteboardSeed {
+  origin?: TaskAnchor
+  workspaceId?: string
+  threadId?: string
   quote: string
   surroundingContext?: string
   sourceTitle?: string
@@ -28,7 +57,11 @@ export const useStageStore = defineStore('stage', () => {
   const dialogueExpanded = ref(false)
   const dialoguePinned = ref(false)
   const autoSlideApproval = ref(false)
+  const scratchFocusId = ref('')
+  const practiceSeed = ref<PracticeSeed | null>(null)
+  const scheduleSeed = ref<ScheduleSeed | null>(null)
   const whiteboardSeed = ref<InShellWhiteboardSeed | null>(null)
+  const taskSession = ref<TaskSession | null>(null)
   const pendingApprovalCount = ref(0)
 
   const spokeOpen = computed(() => activeSpoke.value !== 'none')
@@ -60,7 +93,8 @@ export const useStageStore = defineStore('stage', () => {
     }
   }
 
-  function openScratch(fullScreen = false) {
+  function openScratch(fullScreen = false, focusId = '') {
+    scratchFocusId.value = focusId
     // On phones the companion covers the entire stage, including its close button.
     if (fullScreen) {
       dialoguePinned.value = false
@@ -92,7 +126,12 @@ export const useStageStore = defineStore('stage', () => {
     }
   }
 
-  function openSchedule() {
+  function openSchedule(seed?: ScheduleSeed, fullScreen = false) {
+    scheduleSeed.value = seed || null
+    if (fullScreen) {
+      dialoguePinned.value = false
+      autoSlideApproval.value = false
+    }
     activeSpoke.value = 'schedule'
     if (!dialoguePinned.value) {
       dialogueExpanded.value = false
@@ -155,7 +194,11 @@ export const useStageStore = defineStore('stage', () => {
     dialogueExpanded.value = false
     dialoguePinned.value = false
     autoSlideApproval.value = false
+    scratchFocusId.value = ''
+    practiceSeed.value = null
+    scheduleSeed.value = null
     whiteboardSeed.value = null
+    taskSession.value = null
     pendingApprovalCount.value = 0
   }
 
@@ -167,7 +210,11 @@ export const useStageStore = defineStore('stage', () => {
     dialoguePinned,
     autoSlideApproval,
     companionOpen,
+    scratchFocusId,
+    practiceSeed,
+    scheduleSeed,
     whiteboardSeed,
+    taskSession,
     pendingApprovalCount,
     openCanvas,
     openWhiteboard,

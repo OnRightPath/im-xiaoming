@@ -2,6 +2,7 @@ import type { ComputedRef, Ref } from 'vue'
 import type { Agent, ThreadView, WorkspaceView } from '@/kernel/types'
 import { buildInitialWhiteboardPrompt } from '@/kernel/whiteboardSpec'
 import { storeWhiteboardSeed, type AgentPref } from '@/utils/userPrefs'
+import type { TaskAnchor } from '@/learning/episode'
 import { useStageStore } from './stageStore'
 import { useUiStore } from './uiStore'
 
@@ -25,11 +26,15 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
     }
   }
 
-  function openWhiteboardExplain(quote: string, surroundingContext?: string) {
+  function openWhiteboardExplain(quote: string, surroundingContext?: string, file?: TaskAnchor) {
+    const turnId = ui.selectionDraft?.turnId
+    const workspaceId = activeWorkspace.value?.id
+    const threadId = activeThread.value?.id
+    const origin = file ? { ...file, threadId } : turnId && threadId ? { turnId, threadId } : undefined
     ui.selectionDraft = null
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote) return
-    stage.openWhiteboard(seed)
+    stage.openWhiteboard({ ...seed, workspaceId, origin })
     if (ui.isMobile) {
       ui.railOpen = false
     }
@@ -44,7 +49,7 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote && !existingThreadId) return
     const wsId = activeWorkspace.value?.id || 'ws-default'
-    const agentId = activeThread.value?.agentId || agents.value[0]?.id || ''
+    const agentId = activeThread.value?.agentId || ''
     const ag = agents.value.find((a) => a.id === agentId)
     const agPref = agentId ? getAgentPref(agentId) : {}
     const urlParams = new URLSearchParams({ view: 'whiteboard' })
@@ -55,7 +60,6 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
         agentId,
         model: activeThread.value?.model || ag?.defaultModel || agPref.model || '',
         mode: activeThread.value?.mode || agPref.mode || '',
-        autoApprove: activeThread.value?.autoApprove ?? agPref.autoApprove ?? false,
         createdAt: Date.now(),
       })
       if (!sid && !existingThreadId) {

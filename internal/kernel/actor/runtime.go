@@ -16,6 +16,7 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/pkg/grouprouting"
@@ -68,7 +69,23 @@ type StreamEvent struct {
 	Data any
 }
 
+type ExecutionScope struct {
+	OwnerKind   string
+	OwnerID     string
+	ActionID    string
+	RunID       string
+	WorkspaceID string
+}
+
+type scopeContextKey struct{}
+type backgroundRunKey struct{}
+
 type RunRequest struct {
+	WorkspaceID        string
+	PeerGuide          string
+	Background         bool
+	Scope              ExecutionScope
+	Guest              *GuestRequest
 	IsolationRevision  string
 	Files              map[string]runner.File
 	Tenant             *tenant.Context
@@ -79,6 +96,9 @@ type RunRequest struct {
 	Profile            Profile
 	Prompt             string
 	FreshSessionPrompt string
+	buildFresh         func(context.Context) (string, error)
+	CurrentApproval    func() string
+	PermissionProfile  string
 	AutoApprove        bool
 	Mode               string
 	Model              string
@@ -128,8 +148,11 @@ type GlobalPrivacySyncer interface {
 }
 
 type activeRun struct {
-	cancel  context.CancelFunc
-	agentID string
+	cancel      context.CancelFunc
+	agentID     string
+	done        chan struct{}
+	autoApprove *bool
+	scope       ExecutionScope
 }
 
 // Runtime is the single unified Actor scheduler with strict per-thread serialization.
@@ -151,7 +174,6 @@ type Runtime struct {
 	queueLocks           map[string]*threadQueueLock
 	sessionGen           map[string]uint64
 	pendingAutoTitle     map[string]string
-	wbFullGuideSent      map[string]bool
 	collabGuideSent      map[string]string
 	maxRelayHops         int
 	dequeueMaxRetries    int
@@ -184,7 +206,6 @@ func NewRuntime(
 		queueLocks:       make(map[string]*threadQueueLock),
 		sessionGen:       make(map[string]uint64),
 		pendingAutoTitle: make(map[string]string),
-		wbFullGuideSent:  make(map[string]bool),
 		collabGuideSent:  make(map[string]string),
 		maxRelayHops:     defaultMaxAgentRelayHops,
 	}
@@ -318,14 +339,46 @@ func (r *Runtime) SendMessageWithID(tc *tenant.Context, threadID, content string
 }
 
 type MessageRequest struct {
-	ThreadID    string `json:"threadId"`
-	Content     string `json:"content"`
-	Interrupt   bool   `json:"interrupt"`
-	ClientID    string `json:"clientId"`
-	RetryTurnID string `json:"retryTurnId,omitempty"`
+	PracticeAgent     string `json:"practiceAgent,omitempty"`
+	PracticeWorkspace string `json:"practiceWorkspace,omitempty"`
+	ThreadID          string `json:"threadId"`
+	Content           string `json:"content"`
+	Interrupt         bool   `json:"interrupt"`
+	ClientID          string `json:"clientId"`
+	RetryTurnID       string `json:"retryTurnId,omitempty"`
 }
 
 func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendResult, error) {
+	return r.submitMessage(tc, req, nil)
+}
+
+type MessageRun struct {
+	ID     string
+	Done   <-chan struct{}
+	Cancel func()
+}
+
+func (r *Runtime) StartMessage(tc *tenant.Context, threadID, content string, autoApprove bool) (MessageRun, error) {
+	return r.StartScopedMessage(tc, ExecutionScope{}, threadID, content, autoApprove)
+}
+
+func (r *Runtime) StartScopedMessage(tc *tenant.Context, scope ExecutionScope, threadID, content string, autoApprove bool) (MessageRun, error) {
+	run := &activeRun{done: make(chan struct{}), autoApprove: &autoApprove, scope: scope}
+	result, err := r.submitMessage(tc, MessageRequest{ThreadID: threadID, Content: content}, run)
+	if err != nil {
+		return MessageRun{}, err
+	}
+	if result.Duplicate || result.Queued {
+		return MessageRun{}, errors.New("message was not started")
+	}
+	return MessageRun{ID: result.TurnID, Done: run.done, Cancel: func() {
+		unlock := r.lockThreadQueue(runKey(tc.UserID, threadID))
+		defer unlock()
+		r.cancelRunIfActive(tc.UserID, threadID, run)
+	}}, nil
+}
+
+func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediate *activeRun) (SendResult, error) {
 	threadID, interrupt, clientID := req.ThreadID, req.Interrupt, req.ClientID
 	content := strings.TrimSpace(req.Content)
 	if content == "" {
@@ -351,20 +404,44 @@ func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendRes
 	if !ok {
 		return SendResult{}, fmt.Errorf("%w: thread not found", policy.ErrNotFound)
 	}
+	if th.ScheduledJobID != "" && immediate == nil {
+		return SendResult{}, policy.ErrNotFound
+	}
+	if immediate != nil && immediate.scope.OwnerKind == "agenda" {
+		scope := immediate.scope
+		state, _ := st.AgendaSnapshot()
+		run := state.FindRun(scope.OwnerID, scope.RunID)
+		if scope.WorkspaceID != th.WorkspaceID || scope.ActionID != th.ScheduledJobID || !state.Items[scope.OwnerID].CurrentRun(run) || run.ActionID != scope.ActionID || run.ThreadID != threadID || run.Status != "running" {
+			return SendResult{}, policy.ErrInvalidInput
+		}
+	}
 	if _, err := r.resolveWorkspaceCWD(tc, th.WorkspaceID); err != nil {
 		return SendResult{}, err
 	}
 
+	if req.PracticeAgent != "" || req.PracticeWorkspace != "" {
+		if req.PracticeAgent == "" || req.PracticeAgent != th.AgentID || req.PracticeWorkspace != th.WorkspaceID || th.Kind == "group" || IsSlashCommand(content) || interrupt {
+			return SendResult{}, policy.ErrAgentDenied
+		}
+		targets, err := r.resolveTargetAgents(tc, th, content)
+		if err != nil {
+			return SendResult{}, err
+		}
+		if len(targets) != 1 || targets[0].ID != req.PracticeAgent {
+			return SendResult{}, policy.ErrAgentDenied
+		}
+	}
 	// Also recognize messages accepted before durable receipt IDs were introduced.
 	if tid, role, text, found := st.TurnIdentity(itemID); found {
-		if tid != threadID || role != "user" || text != content {
+		original, _ := st.RetryMessage(threadID, itemID)
+		if tid != threadID || role != "user" || text != content || original.PracticeAgent != req.PracticeAgent || original.PracticeWorkspace != req.PracticeWorkspace {
 			return SendResult{}, errClientIDConflict
 		}
 		return SendResult{TurnID: itemID, Duplicate: true}, nil
 	}
 	for _, item := range th.Queue {
 		if item.ID == itemID {
-			if item.Content != content {
+			if item.Content != content || item.PracticeAgent != req.PracticeAgent || item.PracticeWorkspace != req.PracticeWorkspace {
 				return SendResult{}, errClientIDConflict
 			}
 			// Safely resume draining if persisted queue items were stranded without an active worker.
@@ -372,16 +449,24 @@ func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendRes
 			return SendResult{Queued: true, QueueItemID: itemID, Duplicate: true}, nil
 		}
 	}
-	item := projection.QueueItem{ID: itemID, Content: content}
+	item := projection.QueueItem{ID: itemID, Content: content, PracticeAgent: req.PracticeAgent, PracticeWorkspace: req.PracticeWorkspace}
 	if req.RetryTurnID != "" {
 		original, ok := st.RetryMessage(threadID, req.RetryTurnID)
 		if !ok || original.Content != content {
 			return SendResult{}, policy.ErrInvalidInput
 		}
+		if original.PracticeAgent != "" {
+			if th.Kind == "group" || th.AgentID != original.PracticeAgent || th.WorkspaceID != original.PracticeWorkspace {
+				return SendResult{}, policy.ErrAgentDenied
+			}
+			item.PracticeAgent, item.PracticeWorkspace = original.PracticeAgent, original.PracticeWorkspace
+		}
 		item.IsolatedTargets = original.IsolatedTargets
+		item.AccessID = original.AccessID
 		err = r.ReviseQueueItem(tc, th, &item, content)
 	} else {
 		item.IsolatedTargets, err = r.queueTargets(tc, th, content)
+		item.AccessID = directoryID(th, item.IsolatedTargets)
 	}
 	if err != nil {
 		return SendResult{}, err
@@ -390,6 +475,14 @@ func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendRes
 	if r.closed {
 		r.mu.Unlock()
 		return SendResult{}, errors.New("runtime closed")
+	}
+	if item.PracticeAgent != "" && (r.active[key] != nil || len(th.Queue) != 0 || th.Running) {
+		r.mu.Unlock()
+		return SendResult{}, fmt.Errorf("%w: 对话正在进行，请稍后再问", policy.ErrInvalidInput)
+	}
+	if immediate != nil && (r.active[key] != nil || len(th.Queue) != 0 || th.Running) {
+		r.mu.Unlock()
+		return SendResult{}, errors.New("scheduled thread is busy")
 	}
 	if cur := r.active[key]; cur != nil {
 		r.mu.Unlock()
@@ -412,7 +505,12 @@ func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendRes
 		return result, nil
 	}
 	ctx, cancel := context.WithCancel(r.closeCtx)
-	r.active[key] = &activeRun{cancel: cancel, agentID: th.AgentID}
+	run := immediate
+	if run == nil {
+		run = &activeRun{}
+	}
+	run.cancel, run.agentID = cancel, th.AgentID
+	r.active[key] = run
 	r.wg.Add(1)
 	r.mu.Unlock()
 
@@ -426,7 +524,7 @@ func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendRes
 			ActorID: tc.Username, Payload: map[string]bool{"archived": false},
 		})
 	}
-	result, err := r.commitSend(tc.UserID, itemID, content, events)
+	result, err := r.commitSend(tc.UserID, item, events)
 	if err != nil || result.Duplicate {
 		cancel()
 		r.mu.Lock()
@@ -446,7 +544,13 @@ func (r *Runtime) SubmitMessage(tc *tenant.Context, req MessageRequest) (SendRes
 		})
 	}
 
-	go r.runThreadLoop(ctx, tc, threadID, item)
+	if run.autoApprove != nil {
+		ctx = context.WithValue(ctx, backgroundRunKey{}, true)
+	}
+	if run.scope.OwnerKind != "" {
+		ctx = context.WithValue(ctx, scopeContextKey{}, run.scope)
+	}
+	go r.runThreadLoop(ctx, tc, threadID, item, run.done)
 	return result, nil
 }
 
@@ -524,7 +628,7 @@ func (r *Runtime) ResetThreadAndRun(tc *tenant.Context, threadID string, fn func
 	r.mu.Unlock()
 
 	r.cancelCurrent(tc.UserID, threadID)
-	r.clearWhiteboardGuideState(tc.UserID, threadID)
+	r.clearCollabGuideState(tc.UserID, threadID)
 	if r.transport != nil {
 		r.transport.ResetThread(tc.UserID, threadID)
 	}
@@ -538,7 +642,7 @@ func (r *Runtime) persistSessionIfCurrent(
 	tc *tenant.Context,
 	workspaceID, threadID, agentID, acpSessionID string,
 	expectedGen uint64,
-	newSession, markFullWBGuide bool,
+	newSession bool,
 	collabSig string,
 ) bool {
 	key := runKey(tc.UserID, threadID)
@@ -561,38 +665,20 @@ func (r *Runtime) persistSessionIfCurrent(
 			return false
 		}
 	}
-	if markFullWBGuide {
-		r.markFullWhiteboardGuideSent(tc.UserID, threadID, agentID)
-	}
 	if collabSig != "" {
 		r.markCollabGuideSent(tc.UserID, threadID, agentID, collabSig)
 	}
 	return true
 }
 
-func wbGuideKey(userID int64, threadID, agentID string) string {
+func collabGuideKey(userID int64, threadID, agentID string) string {
 	return fmt.Sprintf("%d:%s:%s", userID, threadID, agentID)
-}
-
-func (r *Runtime) hasSentFullWhiteboardGuide(userID int64, threadID, agentID string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.wbFullGuideSent[wbGuideKey(userID, threadID, agentID)]
-}
-
-func (r *Runtime) markFullWhiteboardGuideSent(userID int64, threadID, agentID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.wbFullGuideSent) > 4096 {
-		clear(r.wbFullGuideSent)
-	}
-	r.wbFullGuideSent[wbGuideKey(userID, threadID, agentID)] = true
 }
 
 func (r *Runtime) sentCollabGuideSignature(userID int64, threadID, agentID string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.collabGuideSent[wbGuideKey(userID, threadID, agentID)]
+	return r.collabGuideSent[collabGuideKey(userID, threadID, agentID)]
 }
 
 func (r *Runtime) markCollabGuideSent(userID int64, threadID, agentID, sig string) {
@@ -604,18 +690,13 @@ func (r *Runtime) markCollabGuideSent(userID int64, threadID, agentID, sig strin
 	if len(r.collabGuideSent) > 4096 {
 		clear(r.collabGuideSent)
 	}
-	r.collabGuideSent[wbGuideKey(userID, threadID, agentID)] = sig
+	r.collabGuideSent[collabGuideKey(userID, threadID, agentID)] = sig
 }
 
-func (r *Runtime) clearWhiteboardGuideState(userID int64, threadID string) {
+func (r *Runtime) clearCollabGuideState(userID int64, threadID string) {
 	prefix := fmt.Sprintf("%d:%s:", userID, threadID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for k := range r.wbFullGuideSent {
-		if strings.HasPrefix(k, prefix) {
-			delete(r.wbFullGuideSent, k)
-		}
-	}
 	for k := range r.collabGuideSent {
 		if strings.HasPrefix(k, prefix) {
 			delete(r.collabGuideSent, k)
@@ -623,10 +704,13 @@ func (r *Runtime) clearWhiteboardGuideState(userID int64, threadID string) {
 	}
 }
 
-func (r *Runtime) runThreadLoop(ctx context.Context, tc *tenant.Context, threadID string, item projection.QueueItem) {
+func (r *Runtime) runThreadLoop(ctx context.Context, tc *tenant.Context, threadID string, item projection.QueueItem, done chan struct{}) {
 	defer r.wg.Done()
 	if item.ID != "" {
 		r.runThreadPrompt(ctx, tc, threadID, item)
+		if done != nil {
+			close(done)
+		}
 	}
 	for {
 		ctx, next := r.nextQueuedPrompt(tc, threadID)
@@ -720,7 +804,11 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		r.recordTurnFailure(tc, th, th.AgentID, targetErr)
 		return
 	}
-	if !item.MatchesTargets(isolatedTargetIDs(targets)) {
+	if item.PracticeAgent != "" && (len(targets) != 1 || targets[0].ID != item.PracticeAgent || th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent) {
+		r.recordTurnFailure(tc, th, "system", policy.ErrAgentDenied)
+		return
+	}
+	if !item.MatchesTargets(isolatedTargetIDs(targets)) || item.AccessID != directoryID(th, item.IsolatedTargets) {
 		r.recordTurnFailure(tc, th, "system", errIsolationChanged)
 		return
 	}
@@ -733,7 +821,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		maxHops = defaultMaxAgentRelayHops
 	}
 	hopsUsed := 0
-	skipRelay := isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
+	skipRelay := item.PracticeAgent != "" || isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
 	startedAny := false
 
 	for len(queue) > 0 && ctx.Err() == nil {
@@ -760,6 +848,9 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		r.mu.Lock()
 		if cur := r.active[key]; cur != nil {
 			cur.agentID = step.agentID
+			if cur.autoApprove != nil {
+				th.AutoApprove = *cur.autoApprove
+			}
 		}
 		sessionGen := r.sessionGen[key]
 		r.mu.Unlock()
@@ -779,7 +870,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		if ag == nil || ctx.Err() != nil {
 			continue
 		}
-		if ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID {
+		if (item.PracticeAgent != "" && (th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent)) || ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID || item.AccessID != directoryID(th, item.IsolatedTargets) {
 			r.recordTurnFailure(tc, th, step.agentID, errIsolationChanged)
 			return
 		}
@@ -1019,7 +1110,11 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	if r.policy != nil {
 		authErr = r.policy.AuthorizeTurn(tc, ag.ID, modelName)
 	}
-	if err := log.append(journal.EventTurnStarted, map[string]string{"actorName": ag.Name, "model": modelName}); err != nil {
+	started := map[string]string{"actorName": ag.Name, "model": modelName}
+	if ag.IsIsolated() {
+		started["isolatedUserTurn"] = userTurnID
+	}
+	if err := log.append(journal.EventTurnStarted, started); err != nil {
 		log.recordInterruption(err, true)
 		return actorTurnOutcome{}
 	}
@@ -1033,6 +1128,7 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	var prompts turnPrompts
 	var files map[string]runner.File
 	var isolationRevision string
+	var guest *GuestRequest
 	if ag.IsIsolated() {
 		var err error
 		grant, err = r.grant(ctx, tc, log, cwd, ag, modelName, userTurnID, prompt)
@@ -1040,9 +1136,20 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 			log.fail(err)
 			return actorTurnOutcome{}
 		}
-		files, isolationRevision, prompts = grant.snapshot.Files, grant.revision, grant.prompts
+		guest, isolationRevision, prompts = grant.guest, grant.revision, grant.prompts
+		if grant.snapshot != nil {
+			files = grant.snapshot.Files
+		}
 		cwd = runner.Workdir
 	} else if r.workspace != nil {
+		if roots, ok := r.transport.(interface{ OverlapsShare(string) bool }); ok && roots.OverlapsShare(cwd) {
+			unlock, err := r.workspace.ReserveWrites(ctx, cwd)
+			if err != nil {
+				log.fail(err)
+				return actorTurnOutcome{}
+			}
+			defer unlock()
+		}
 		snapCtx, snapCancel := context.WithTimeout(ctx, autoSnapshotTimeout)
 		beforeTree, _ = r.workspace.CaptureTree(snapCtx, tc, cwd)
 		snapCancel()
@@ -1060,8 +1167,21 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
 	stream := newTurnStream(log, r.policy, cancelStream)
+	scope, _ := ctx.Value(scopeContextKey{}).(ExecutionScope)
+	if guest != nil {
+		last := ""
+		guest.Progress = func(phase string) {
+			if phase != last {
+				_ = log.append(journal.EventThreadUpdated, map[string]string{"guestPhase": phase})
+				last = phase
+			}
+		}
+	}
 	res, err := r.transport.RunTurn(streamCtx, RunRequest{
+		WorkspaceID: th.WorkspaceID, PeerGuide: formatAgentCollaborationGuide(ag.ID, callablePeers), Background: ctx.Value(backgroundRunKey{}) == true || scope.RunID != "",
+		Scope:              scope,
 		IsolationRevision:  isolationRevision,
+		Guest:              guest,
 		Files:              files,
 		Tenant:             tc,
 		ThreadID:           th.ID,
@@ -1071,51 +1191,36 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		Profile:            ProfileChat,
 		Prompt:             prompts.current,
 		FreshSessionPrompt: prompts.fresh,
-		AutoApprove:        th.AutoApprove,
-		Mode:               th.Mode,
-		Model:              modelName,
-		ThinkingEffort:     effort,
-		FastMode:           fastMode,
-		OnEvent:            stream.onEvent,
+		buildFresh:         prompts.buildFresh,
+		PermissionProfile:  th.PermissionProfile, AutoApprove: th.AutoApprove,
+		Mode:            th.Mode,
+		Model:           modelName,
+		ThinkingEffort:  effort,
+		FastMode:        fastMode,
+		CurrentApproval: func() string { return r.approvalProfile(tc, th.ID) },
+		OnEvent: func(ev StreamEvent) {
+			stream.onEvent(ev)
+			if ev.Type == "permission_request" && streamCtx.Err() == nil && ctx.Value(backgroundRunKey{}) != true && scope.RunID == "" && r.policy != nil {
+				data, _ := ev.Data.(map[string]any)
+				id, _ := data["requestId"].(string)
+				options, _ := data["options"].([]map[string]any)
+				for _, opt := range options {
+					if option, _ := opt["optionId"].(string); opt["kind"] == "allow_once" && option != "" {
+						r.policy.MarkToolReady(tc.UserID, th.ID, id, option)
+						r.ApprovePendingTools(tc, th.ID)
+						break
+					}
+				}
+			}
+		},
 	})
-	if writeErr := stream.close(); writeErr != nil {
-		log.interrupt(writeErr)
-		return actorTurnOutcome{}
+	if guest != nil {
+		guest.Progress("")
 	}
-	if err != nil {
-		log.fail(err)
-		return actorTurnOutcome{}
+	writeErr := stream.close()
+	if grant != nil && grant.finish != nil {
+		err = errors.Join(err, grant.finish())
 	}
-	if res == nil {
-		res = &RunResult{}
-	}
-
-	if grant != nil && len(res.Changes) > 0 {
-		if ctx.Err() != nil {
-			log.fail(ctx.Err())
-			return actorTurnOutcome{}
-		}
-		if err := r.stagePatch(log, grant.snapshot, res.Changes); err != nil {
-			log.fail(err)
-			return actorTurnOutcome{}
-		}
-	}
-	newSession := res.ACPSessionID != "" && res.ACPSessionID != prompts.sessionID
-	markFullGuide := prompts.sentGuide || (newSession && prompts.freshGuide)
-	collabSigToMark := prompts.sentCollabSig
-	if collabSigToMark == "" && newSession && prompts.freshCollabSig != "" {
-		collabSigToMark = prompts.freshCollabSig
-	}
-	if hook := r.beforePersistSession; hook != nil {
-		hook(th.ID, ag.ID)
-	}
-	// Keep the completed turn and its usage even if session persistence
-	// fails, but do not dispatch another relay against stale session state.
-	sessionCurrent := true
-	if newSession || markFullGuide || collabSigToMark != "" {
-		sessionCurrent = r.persistSessionIfCurrent(tc, th.WorkspaceID, th.ID, ag.ID, res.ACPSessionID, sessionGen, newSession, markFullGuide, collabSigToMark)
-	}
-
 	if r.workspace != nil && beforeTree != nil && beforeTree.TreeOID != "" {
 		afterCtx, afterCancel := context.WithTimeout(context.Background(), autoSnapshotTimeout)
 		if afterTree, treeErr := r.workspace.CaptureTree(afterCtx, tc, cwd); treeErr == nil && afterTree != nil && afterTree.TreeOID != "" && afterTree.TreeOID != beforeTree.TreeOID {
@@ -1134,6 +1239,46 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 			}
 		}
 		afterCancel()
+	}
+	if writeErr != nil {
+		log.interrupt(writeErr)
+		return actorTurnOutcome{}
+	}
+	if err != nil {
+		log.fail(err)
+		return actorTurnOutcome{}
+	}
+	if res == nil {
+		res = &RunResult{}
+	}
+
+	if grant != nil && len(res.Changes) > 0 {
+		if grant.snapshot == nil {
+			log.fail(tenant.ErrForbidden)
+			return actorTurnOutcome{}
+		}
+		if ctx.Err() != nil {
+			log.fail(ctx.Err())
+			return actorTurnOutcome{}
+		}
+		if err := r.stagePatch(log, grant.snapshot, res.Changes); err != nil {
+			log.fail(err)
+			return actorTurnOutcome{}
+		}
+	}
+	newSession := res.ACPSessionID != "" && res.ACPSessionID != prompts.sessionID
+	collabSigToMark := prompts.sentCollabSig
+	if collabSigToMark == "" && newSession && prompts.freshCollabSig != "" {
+		collabSigToMark = prompts.freshCollabSig
+	}
+	if hook := r.beforePersistSession; hook != nil {
+		hook(th.ID, ag.ID)
+	}
+	// Keep the completed turn and its usage even if session persistence
+	// fails, but do not dispatch another relay against stale session state.
+	sessionCurrent := true
+	if newSession || collabSigToMark != "" {
+		sessionCurrent = r.persistSessionIfCurrent(tc, th.WorkspaceID, th.ID, ag.ID, res.ACPSessionID, sessionGen, newSession, collabSigToMark)
 	}
 
 	usage := r.turnUsage(th.ID, ag.ID, modelName, res)
@@ -1283,4 +1428,34 @@ func matchMentionedAgents(text string, candidates []*store.AgentRecord) []*store
 		}
 	}
 	return out
+}
+
+func (r *Runtime) approvalProfile(tc *tenant.Context, threadID string) string {
+	if st, err := r.proj.StateFor(tc.UserID); err == nil {
+		if th, ok := st.GetThread(threadID); ok {
+			return sandbox.Profile(th.PermissionProfile, th.AutoApprove)
+		}
+	}
+	return sandbox.Strict
+}
+
+func (r *Runtime) ApprovePendingTools(tc *tenant.Context, threadID string) {
+	if r.policy == nil {
+		return
+	}
+	for id, option := range r.policy.ReadyTools(tc.UserID, threadID) {
+		if r.approvalProfile(tc, threadID) != sandbox.Automatic {
+			return
+		}
+		res, ok := r.policy.ReserveApproval(tc.UserID, id)
+		if !ok {
+			continue
+		}
+		_, err := r.journal.Append(tc, journal.EventTurnPermissionDecided, res.WorkspaceID, threadID, res.TurnID, tc.Username, map[string]string{"requestId": id, "optionId": option})
+		if err != nil {
+			r.policy.RestoreApproval(res)
+			continue
+		}
+		r.policy.CommitApproval(res, option)
+	}
 }

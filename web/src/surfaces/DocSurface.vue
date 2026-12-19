@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Code2, Eye, GitCompare, Save } from 'lucide-vue-next'
 import { renderMarkdown } from '@/kernel/markdown'
 import type { AnchorView } from '@/kernel/types'
 import { extractCleanSelectionText, extractSurroundingContext } from '@/utils/selectionText'
 import { highlightHtmlAnchors } from '@/utils/highlightHtmlAnchors'
-import { highlightCodeToLinesAsync } from '@/utils/codeHighlight'
+import { chunkLines, useCodeLines } from './useFilePreview'
 import { computeLineDiff } from '@/pointing/inlineDiff'
 import type { PointPick, SymbolAction } from '@/pointing/types'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
@@ -14,25 +14,36 @@ import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 const props = defineProps<{
   filePath: string
   content: string
+  draftText?: string
   anchors: AnchorView[]
   beforeContent: string | null
   showInlineDiff: boolean
   targetLine?: number | null
   readOnly?: boolean
   saving?: boolean
+  saveBlocked?: boolean
 }>()
 
 const emit = defineEmits<{
   pick: [p: PointPick]
   directEdit: [content: string]
+  dirty: [value: boolean]
+  draft: [text: string]
   focusAnchor: [id: string]
   openFileRef: [payload: { path: string; line?: number }]
   toggleDiff: []
 }>()
 
-const editMode = ref(false)
+const editMode = ref(props.draftText !== undefined)
 const showCode = ref(false)
-const draft = ref(props.content)
+const draft = ref(props.draftText ?? props.content)
+const editorText = computed({
+  get: () => draft.value,
+  set(text: string) {
+    draft.value = text
+    emit('draft', text)
+  },
+})
 const readerEl = ref<HTMLElement | null>(null)
 const surfaceEl = ref<HTMLElement | null>(null)
 let unregisterSaveShortcut: (() => void) | null = null
@@ -40,7 +51,8 @@ let unregisterSaveShortcut: (() => void) | null = null
 watch(
   [() => props.filePath, () => props.content, () => props.readOnly],
   ([path, content, readOnly], [oldPath, oldContent]) => {
-    if (path !== oldPath || readOnly || draft.value === oldContent) draft.value = content
+    const clean = props.draftText === undefined && draft.value === oldContent
+    if (path !== oldPath || readOnly || clean) draft.value = content
     if (path !== oldPath || readOnly) editMode.value = false
   },
 )
@@ -59,41 +71,17 @@ watch(
   { immediate: true },
 )
 
-const LINE_CHUNK_SIZE = 50
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(props.filePath))
 const dirty = computed(() => draft.value !== props.content)
-const lines = computed(() => props.content.split('\n'))
-const lineChunks = computed(() => {
-  const list = lines.value
-  const chunks: { start: number; items: string[] }[] = []
-  for (let i = 0; i < list.length; i += LINE_CHUNK_SIZE) {
-    chunks.push({ start: i, items: list.slice(i, i + LINE_CHUNK_SIZE) })
-  }
-  return chunks
-})
-const highlightedLines = shallowRef<string[] | null>(null)
-let highlightSeq = 0
+watch(dirty, value => emit('dirty', value), { flush: 'sync' })
+const { lines, lineChunks, highlightedLines } = useCodeLines(
+  () => props.content, () => props.filePath, () => isMarkdown.value && !showCode.value,
+)
 let touchSelTimer: ReturnType<typeof setTimeout> | null = null
 let touchMoved = false
 
-watch(
-  () => [props.content, props.filePath, isMarkdown.value && !showCode.value] as const,
-  ([content, filePath, skipCode]) => {
-    const seq = ++highlightSeq
-    highlightedLines.value = null
-    if (skipCode || !content) {
-      return
-    }
-    void highlightCodeToLinesAsync(content, filePath).then((res) => {
-      if (seq === highlightSeq) highlightedLines.value = res
-    })
-  },
-  { immediate: true },
-)
-
 onBeforeUnmount(() => {
   unregisterSaveShortcut?.()
-  highlightSeq++
   if (touchSelTimer !== null) {
     clearTimeout(touchSelTimer)
     touchSelTimer = null
@@ -109,15 +97,7 @@ const inlineDiff = computed(() => {
   return computeLineDiff(props.beforeContent, props.content)
 })
 
-const diffChunks = computed(() => {
-  const list = inlineDiff.value?.lines
-  if (!list?.length) return []
-  const chunks: { start: number; items: typeof list }[] = []
-  for (let i = 0; i < list.length; i += LINE_CHUNK_SIZE) {
-    chunks.push({ start: i, items: list.slice(i, i + LINE_CHUNK_SIZE) })
-  }
-  return chunks
-})
+const diffChunks = computed(() => chunkLines(inlineDiff.value?.lines ?? []))
 
 const symbolActions = computed<SymbolAction[]>(() =>
   isMarkdown.value
@@ -302,7 +282,7 @@ function onMarkdownClick(ev: MouseEvent) {
 }
 
 function saveDirect() {
-  if (!dirty.value || props.readOnly || props.saving) return
+  if (!dirty.value || props.readOnly || props.saving || props.saveBlocked) return
   emit('directEdit', draft.value)
 }
 
@@ -360,7 +340,7 @@ function onTextareaKeydown(ev: KeyboardEvent) {
           v-if="editMode && !readOnly"
           type="button"
           class="btn btn-primary btn-sm"
-          :disabled="!dirty || saving"
+          :disabled="!dirty || saving || saveBlocked"
           @click="saveDirect"
         >
           <Save :size="12.5" />
@@ -389,7 +369,7 @@ function onTextareaKeydown(ev: KeyboardEvent) {
 
     <div v-else-if="editMode" class="doc-scroll doc-editor-wrap">
       <textarea
-        v-model="draft"
+        v-model="editorText"
         class="doc-sheet doc-editor mono"
         spellcheck="false"
         @keydown="onTextareaKeydown"

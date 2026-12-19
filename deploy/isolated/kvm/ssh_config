@@ -1,0 +1,13 @@
+Host im-kvm
+    HostName im-kvm
+    User im-launch
+    IdentityFile /etc/im-xiaoming/launch_key
+    IdentitiesOnly yes
+    IdentityAgent none
+    UserKnownHostsFile /etc/im-xiaoming/known_hosts
+    GlobalKnownHostsFile /dev/null
+    StrictHostKeyChecking yes
+    ProxyCommand /usr/bin/ncat -U /run/im-kvm-proxy.sock
+
+Host * !im-kvm
+    ProxyCommand /bin/false

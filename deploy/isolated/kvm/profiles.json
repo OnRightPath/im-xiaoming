@@ -1,0 +1,26 @@
+[
+  {
+    "id": "isolated-claude-kvm",
+    "name": "Claude · KVM",
+    "ssh": "im-kvm",
+    "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "command": [
+      "claude-agent-acp"
+    ],
+    "credential": "ANTHROPIC_API_KEY",
+    "socks": "127.0.0.1:1085",
+    "hosts": [
+      "api.anthropic.com"
+    ],
+    "kvm": {
+      "memoryMiB": 512,
+      "projects": [
+        {
+          "id": "demo",
+          "root": "/srv/projects/demo",
+          "trees": "/srv/projects/demo-trees"
+        }
+      ]
+    }
+  }
+]

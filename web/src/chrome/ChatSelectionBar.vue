@@ -1,14 +1,23 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BookmarkPlus, Check, Copy, MessageSquarePlus, Sparkles, X } from 'lucide-vue-next'
+import { CalendarPlus, BookmarkPlus, Check, Copy, MessageSquarePlus, Sparkles, X } from 'lucide-vue-next'
 import { extractCleanSelectionText } from '@/utils/selectionText'
+import { useStageStore } from '@/stores/stageStore'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
 import { registerCommand } from '@/shortcuts/registry'
 
 const studio = useStudioStore()
 const scratch = useScratchStore()
+const stage = useStageStore()
+
+function planSelection() {
+  const text = draft.value?.fullText || draft.value?.quote
+  if (!text) return
+  stage.openSchedule({ text, source: { kind: 'thread', ref: studio.activeThreadId, workspaceId: studio.activeWorkspaceId } }, studio.isMobile)
+  studio.selectionDraft = null
+}
 const copied = ref(false)
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -28,7 +37,7 @@ const posStyle = computed(() => {
   if (!d || studio.isMobile) return {}
   const maxW = typeof window !== 'undefined' ? window.innerWidth : 1200
   return {
-    left: `${Math.max(150, Math.min(maxW - 150, d.x))}px`,
+    left: `${Math.max(224, Math.min(maxW - 224, d.x))}px`,
     top: `${Math.max(60, d.y)}px`,
   }
 })
@@ -128,9 +137,12 @@ function quoteInChat() {
         <Sparkles :size="13" />
         <span>{{ tr("白板讲解") }}</span>
       </button>
-      <button type="button" class="pop-btn" :title="tr('📌 零打断丢进草稿区')" @click="saveToScratch">
+      <button type="button" class="pop-btn" :title="tr('存入随记')" @click="saveToScratch">
         <BookmarkPlus :size="13" />
-        <span>{{ tr("存草稿") }}</span>
+        <span>{{ tr("存入随记") }}</span>
+      </button>
+      <button type="button" class="pop-btn" @click="planSelection">
+        <CalendarPlus :size="13" /><span>{{ tr('加入日程') }}</span>
       </button>
       <button type="button" class="pop-btn" :title="tr('引用到对话框追问')" @click="quoteInChat">
         <MessageSquarePlus :size="13" />

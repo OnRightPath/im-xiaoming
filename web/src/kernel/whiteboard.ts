@@ -7,6 +7,7 @@
  * 2. Legacy/inline <im-xiaoming-whiteboard>...</im-xiaoming-whiteboard> tags in normal chat.
  */
 
+import { parseDiagram, type Graph } from '@/learning/graph'
 import { findProtectedCodeRanges } from './protectedCode'
 import { MAX_WHITEBOARD_SVG_CHARS } from './markdown'
 import type { VisualContinuityItem } from './whiteboardSpec'
@@ -28,6 +29,7 @@ export interface WhiteboardStep {
 }
 
 export type WhiteboardViewKind =
+  | 'graph'
   | 'draw'
   | 'steps'
   | 'interactive'
@@ -66,6 +68,7 @@ export interface WhiteboardAnalogyPair {
 }
 
 export interface WhiteboardData {
+  graph?: Graph
   kind: WhiteboardViewKind
   title: string
   topics?: string[]
@@ -103,6 +106,7 @@ export type TurnSegment =
   | { type: 'whiteboard_pending'; title: string }
 
 const VALID_KINDS = new Set<WhiteboardViewKind>([
+  'graph',
   'draw',
   'steps',
   'interactive',
@@ -402,6 +406,16 @@ function normalizeViewObject(obj: any, isStreaming = false): WhiteboardData | nu
     else return null
   }
 
+  if (kind === 'graph') {
+    const graph = !isStreaming && parseDiagram(obj)
+    if (!graph) return null
+    const title = typeof obj.title === 'string' && obj.title.trim() || defaultTitleForKind(kind)
+    const alt = Object.values(graph.relations).map(r =>
+      [graph.mentions[r.from].name, r.kind, graph.mentions[r.to].name, r.condition].filter(Boolean).join(' ')
+    ).join('；').slice(0, 600)
+    return { kind, title, graph, alt, svg: '', steps: [] }
+  }
+
   // Validate required payload for non-streaming completed views
   if (!isStreaming) {
     if (kind === 'draw' && !svg.includes('<svg')) return null
@@ -452,6 +466,7 @@ function normalizeViewObject(obj: any, isStreaming = false): WhiteboardData | nu
 function defaultTitleForKind(kind: WhiteboardViewKind): string {
   switch (kind) {
     case 'steps': return '边讲边画'
+    case 'graph': return '知识图谱'
     case 'draw': return '概念白板'
     case 'interactive': return '交互实验白板'
     case 'compare': return '核心对比'
@@ -469,6 +484,7 @@ function hasStreamingRenderableContent(view: WhiteboardData): boolean {
       return view.svg.includes('<svg') || view.steps.length > 0
     case 'draw':
       return view.svg.includes('<svg')
+    case 'graph':
     case 'interactive':
       // Never execute half-streamed HTML/JS mid-generation; mount cleanly once complete.
       return false

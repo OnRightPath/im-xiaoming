@@ -23,6 +23,7 @@ type UsageProvider interface {
 }
 
 type pendingApproval struct {
+	onceOption  string
 	requestID   string
 	userID      int64
 	workspaceID string
@@ -30,6 +31,7 @@ type pendingApproval struct {
 	turnID      string
 	ch          chan string
 	export      *projectApproval
+	options     []string
 	reserved    bool
 	decided     bool
 	cancelled   bool
@@ -60,6 +62,9 @@ type ApprovalReservation struct {
 // SelectProject validates a subset of the frozen manifest before journaling.
 // Only CommitApproval publishes it to the waiting turn.
 func (r *ApprovalReservation) SelectProject(option string, selection *ProjectSelection) error {
+	if r.pending.options != nil && !slices.Contains(r.pending.options, option) {
+		return ErrInvalidInput
+	}
 	export := r.pending.export
 	if export == nil || option != "allow_once" {
 		if selection != nil || export != nil && option != "reject_once" {
@@ -170,7 +175,11 @@ func (g *Gate) RegisterProjectApproval(requestID string, userID int64, threadID 
 	return g.registerApproval(requestID, userID, threadID, export), &export.selection
 }
 
-func (g *Gate) registerApproval(requestID string, userID int64, threadID string, export *projectApproval) <-chan string {
+func (g *Gate) RegisterDirectoryApproval(requestID string, userID int64, threadID string, options []string) <-chan string {
+	return g.registerApproval(requestID, userID, threadID, nil, options...)
+}
+
+func (g *Gate) registerApproval(requestID string, userID int64, threadID string, export *projectApproval, options ...string) <-chan string {
 	ch := make(chan string, 1)
 	g.mu.Lock()
 	g.approvals[requestID] = &pendingApproval{
@@ -179,6 +188,7 @@ func (g *Gate) registerApproval(requestID string, userID int64, threadID string,
 		threadID:  threadID,
 		ch:        ch,
 		export:    export,
+		options:   slices.Clone(options),
 	}
 	g.mu.Unlock()
 	return ch
@@ -246,6 +256,11 @@ func (g *Gate) CommitApproval(resv *ApprovalReservation, optionID string) bool {
 		g.mu.Unlock()
 		return false
 	}
+	if p.options != nil && !slices.Contains(p.options, optionID) {
+		g.mu.Unlock()
+		g.RestoreApproval(resv)
+		return false
+	}
 	if p.export != nil && optionID == "allow_once" {
 		if resv.selection == nil {
 			g.mu.Unlock()
@@ -304,4 +319,25 @@ func (g *Gate) CancelThreadApprovals(userID int64, threadID string) {
 		default:
 		}
 	}
+}
+
+// MarkToolReady publishes the one-time option only after the request is journaled.
+func (g *Gate) MarkToolReady(userID int64, threadID, id, option string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if p := g.approvals[id]; p != nil && p.userID == userID && p.threadID == threadID && p.turnID != "" && p.export == nil && len(p.options) == 0 {
+		p.onceOption = option
+	}
+}
+
+func (g *Gate) ReadyTools(userID int64, threadID string) map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ready := map[string]string{}
+	for id, p := range g.approvals {
+		if p.userID == userID && p.threadID == threadID && p.onceOption != "" {
+			ready[id] = p.onceOption
+		}
+	}
+	return ready
 }

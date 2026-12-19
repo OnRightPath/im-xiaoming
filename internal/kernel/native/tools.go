@@ -1,0 +1,81 @@
+// Package native is the allowlist shared by the stdio bridge and host.
+// Identity, workspace, approval decisions and executable commands are never tool arguments.
+package native
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+type Call struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+type Handler func(context.Context, Call) (string, error)
+
+type Tool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+	Write       bool           `json:"-"`
+}
+
+func tool(name, desc, fields string, write bool) Tool {
+	props := map[string]any{}
+	required := []string{}
+	for _, key := range strings.Fields(fields) {
+		if !strings.HasSuffix(key, "?") {
+			required = append(required, key)
+		}
+		props[strings.TrimSuffix(key, "?")] = map[string]string{"type": "string"}
+	}
+	return Tool{name, desc, map[string]any{"type": "object", "additionalProperties": false, "properties": props, "required": required}, write}
+}
+
+var Tools = []Tool{
+	tool("workspace_context", "Get workspace and Git status, tracked files and recent task facts.", "", false),
+	tool("workspace_status", "Current workspace, host sandbox, approvals and privacy status.", "", false),
+	tool("knowledge_lookup", "Search built-in public course concepts by ID, name, subject or chapter. A unique connected result includes a board for whiteboard_render (kind graph, body is JSON text). No private learning records or graph writes.", "query", false),
+	tool("whiteboard_guide", "Get native whiteboard teaching and drawing rules on demand. Optional kind: studio (NDJSON), steps, draw, interactive, graph, compare, formula, cause, analogy, instance, quiz.", "kind?", false),
+	tool("whiteboard_render", "Display one native board in chat. body is JSON text or self-contained interactive HTML. Do not repeat it in prose.", "title kind body", false),
+	tool("whiteboard_update", "Append a revised board in chat, keeping earlier versions. Supply the complete replacement.", "title kind body", false),
+	tool("schedule_list", "List current workspace agent schedules for this agent.", "", false),
+	tool("schedule_create", "Schedule this agent. Use five-field cron and IANA timezone. Future runs do not auto-approve tools.", "name prompt cron timezone", true),
+	tool("schedule_update", "Replace and enable this agent's cron schedule.", "jobId name prompt cron timezone", true),
+	tool("schedule_run", "Run one listed agent schedule now.", "jobId", true),
+	tool("schedule_delete", "Delete one listed agent schedule.", "jobId", true),
+	tool("scratch_list", "Read this workspace's scratch notes.", "", false),
+	tool("scratch_create", "Save a note in this workspace.", "content title?", true),
+	tool("canvas_list", "List this workspace's canvas artifacts.", "", false),
+	tool("canvas_annotate", "Attach a quoted annotation to a listed artifact.", "artifactId quote note", true),
+	tool("memory_recent", "Read recent conversation text in this thread.", "", false),
+	tool("collaboration_peers", "List callable peers and handoff syntax for this turn.", "", false),
+}
+
+func (c Call) Parse() (Tool, map[string]string, error) {
+	for _, t := range Tools {
+		if t.Name != c.Name {
+			continue
+		}
+		args := map[string]string{}
+		if len(c.Arguments) > 0 {
+			if err := json.Unmarshal(c.Arguments, &args); err != nil || args == nil {
+				return Tool{}, nil, fmt.Errorf("expected object of strings")
+			}
+		}
+		for key := range args {
+			if _, ok := t.InputSchema["properties"].(map[string]any)[key]; !ok {
+				return Tool{}, nil, fmt.Errorf("unexpected argument %q", key)
+			}
+		}
+		for _, key := range t.InputSchema["required"].([]string) {
+			if strings.TrimSpace(args[key]) == "" {
+				return Tool{}, nil, fmt.Errorf("%s required", key)
+			}
+		}
+		return t, args, nil
+	}
+	return Tool{}, nil, fmt.Errorf("unknown native tool %q", c.Name)
+}

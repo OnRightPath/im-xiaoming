@@ -2,7 +2,7 @@
 import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { loadWhiteboardSeed, storeWhiteboardSeed } from '@/utils/userPrefs'
+import { loadWhiteboardSeed, storeWhiteboardSeed, saveUserPrefs } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
 import { useScratchStore } from './scratchStore'
 import { useStageStore } from './stageStore'
@@ -650,11 +650,20 @@ describe('useStudioStore + useUiStore decomposition', () => {
         thinkingEffort: 'xhigh',
       },
     })
+    saveUserPrefs("default", { lastAutoApprove: false, agentPrefs: { codex: { autoApprove: false } } })
     await studio.createThread({ workspaceId: 'ws-1', agentId: 'codex' })
     expect(dispatchCommandMock).toHaveBeenLastCalledWith('thread.create', expect.objectContaining({
       agentId: 'codex',
       model: 'gpt-6',
       thinkingEffort: 'xhigh',
+      permissionProfile: 'auto',
+    }))
+
+    studio.rememberWorkspaceApproval('ws-1', 'strict')
+    dispatchCommandMock.mockResolvedValueOnce({ seq: 3 })
+    await studio.createThread({ workspaceId: 'ws-1', agentId: 'codex' })
+    expect(dispatchCommandMock).toHaveBeenLastCalledWith('thread.create', expect.objectContaining({
+      permissionProfile: 'strict',
     }))
 
     studio.shutdown()

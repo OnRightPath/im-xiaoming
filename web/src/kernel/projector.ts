@@ -1,3 +1,4 @@
+import type { AgendaState, AgendaFact, AgendaRun } from './journal.generated'
 import { markRaw } from 'vue'
 import { isAskQuestionTool, normalizeAskToolInput } from './askQuestion'
 import type {
@@ -114,6 +115,7 @@ export function upsertThreadLocally(
     model: raw.model ?? existing?.model ?? '',
     fastMode: raw.fastMode ?? existing?.fastMode,
     thinkingEffort: raw.thinkingEffort ?? existing?.thinkingEffort ?? 'medium',
+    permissionProfile: raw.permissionProfile ?? existing?.permissionProfile,
     autoApprove: raw.autoApprove ?? existing?.autoApprove ?? false,
     pinned: raw.pinned ?? existing?.pinned ?? false,
     archived: raw.archived ?? existing?.archived ?? false,
@@ -154,10 +156,12 @@ export interface ProjectedState {
   lastSeq: number
   hydratedSeqByThread: Record<string, number>
   workspaces: WorkspaceView[]
+  scheduledThreads: Set<string>
   threads: ThreadView[]
   turnsByThread: Record<string, TurnView[]>
   artifacts: ArtifactView[]
   anchors: AnchorView[]
+  agenda: AgendaState
   scratches: ScratchView[]
   learnTopics: LearnTopicView[]
   snapshots: SnapshotView[]
@@ -166,15 +170,34 @@ export interface ProjectedState {
   recentEvents: JournalEvent[]
 }
 
+export function projectAgenda(state: AgendaState, seq: number, { item, run }: AgendaFact) {
+  if (seq <= state.seq) return
+  if (item) state.items[item.id] = item
+  if (run) {
+    const history: AgendaRun[] = [run]
+    for (const prior of state.runs[run.itemId] || []) {
+      if (prior.id === run.id) continue
+      const resolved = prior.status === 'uncertain' && run.trigger === 'retry' && prior.key === run.key && prior.attempt < run.attempt
+      if (history.length < 20 || prior.status === 'running' || (prior.status === 'uncertain' && !resolved)) {
+        history.push(resolved ? { ...prior, status: 'verified', summary: '已确认未执行并重试' } : prior)
+      }
+    }
+    state.runs[run.itemId] = history
+  }
+  state.seq = seq
+}
+
 export function createEmptyState(): ProjectedState {
   return {
     lastSeq: 0,
     hydratedSeqByThread: {},
     workspaces: [],
+    scheduledThreads: new Set(),
     threads: [],
     turnsByThread: {},
     artifacts: [],
     anchors: [],
+    agenda: { items: {}, runs: {}, seq: 0 },
     scratches: [],
     learnTopics: [],
     snapshots: [],
@@ -210,7 +233,7 @@ export function recomputeUsageWindows(state: ProjectedState, nowMs = Date.now())
   state.usage.unpriced24hTurns = unpriced24h
 }
 
-export function deletedTurnIds(ev: JournalEvent): Set<string> {
+export function deletedTurnIds(ev: JournalEvent<'turn.deleted'>): Set<string> {
   const ids = new Set<string>()
   if (ev.turnId) ids.add(ev.turnId)
   if (Array.isArray(ev.payload?.turnIds)) {
@@ -241,6 +264,33 @@ export function reduceEvent(
   }
   state.lastSeq = ev.seq
 
+  // Consume the journal sequence without publishing background turns as dialogue.
+  if (ev.kind === 'thread.created' && ev.payload.scheduledJobId) {
+    const id = ev.payload.id || ev.threadId
+    if (id) state.scheduledThreads.add(id)
+    return 'ignored'
+  }
+  if (ev.kind.startsWith('agenda.')) {
+    if (ev.seq <= state.agenda.seq) return 'ignored'
+    projectAgenda(state.agenda, ev.seq, ev.payload as AgendaFact)
+    return 'applied'
+  }
+  if (ev.threadId && state.scheduledThreads.has(ev.threadId) &&
+      (ev.kind === 'turn.permission.requested' || ev.kind === 'turn.permission.resolved')) {
+    if (ev.seq <= state.agenda.seq) return 'ignored'
+    const run = Object.values(state.agenda.runs).flat().find(entry => entry.status === 'running' && entry.threadId === ev.threadId)
+    const request = ev.payload.requestId
+    if (run && request) {
+      const approvals = { ...run.approvals }
+      if (ev.kind === 'turn.permission.requested') approvals[request] = { turnId: ev.turnId || '', permission: ev.payload }
+      else delete approvals[request]
+      projectAgenda(state.agenda, ev.seq, { run: { ...run, approvals } })
+      return 'applied'
+    }
+  }
+  if (ev.threadId && state.scheduledThreads.has(ev.threadId) &&
+      (ev.kind.startsWith('turn.') || ev.kind.startsWith('thread.'))) return 'ignored'
+
   if (ev.kind !== 'turn.text_delta' && ev.kind !== 'turn.thought_delta') {
     state.recentEvents.unshift(markRaw(ev))
     if (state.recentEvents.length > 80) {
@@ -248,12 +298,12 @@ export function reduceEvent(
     }
   }
 
-  const p = ev.payload || {}
+  const { kind, payload: p } = ev
   // The thread GET contains the timeline only. Even when it covers this event,
   // continue advancing the global cursor, thread metadata, queue and usage.
   const covered = !!ev.threadId && (state.hydratedSeqByThread[ev.threadId] || 0) >= ev.seq
 
-  switch (ev.kind) {
+  switch (kind) {
     case 'workspace.registered': {
       const idx = state.workspaces.findIndex((w) => w.id === p.id)
       const item: WorkspaceView = {
@@ -281,33 +331,53 @@ export function reduceEvent(
       state.workspaces = state.workspaces.filter((w) => w.id !== ev.workspaceId)
       break
 
+    // Inherited turns are history. Only the paged thread GET populates them.
+    case 'thread.forked':
     case 'thread.created': {
-      const th: ThreadView = {
+      const id = p.id || ev.threadId
+      if (!id) break
+      upsertThreadLocally(state, {
         ...p,
-        id: p.id || ev.threadId,
+        id,
+        directory: undefined,
+        pendingWrite: undefined,
+        guestPhase: undefined,
+        writeNotice: undefined,
         workspaceId: p.workspaceId || ev.workspaceId || '',
         acpSessions: p.acpSessions || {},
         queue: p.queue || [],
         running: false,
         createdAt: p.createdAt || ev.ts,
         updatedAt: p.updatedAt || ev.ts,
-      }
-      const idx = state.threads.findIndex((t) => t.id === th.id)
-      if (idx >= 0) state.threads[idx] = th
-      else state.threads.unshift(th)
-      const tEntry = threadIndexCache.get(state.threads)
-      if (tEntry) {
-        tEntry.map.set(th.id, state.threads[idx >= 0 ? idx : 0])
-        tEntry.len = state.threads.length
-      }
+      })
       break
     }
 
     case 'thread.updated': {
       const th = findThread(state, ev.threadId)
       if (th) {
+        if ('directory' in p) {
+          th.directory = p.directory
+          if (p.directory && ev.turnId) {
+            const turns = state.turnsByThread[th.id]
+            const source = turns?.find(turn => turn.id === ev.turnId)?.isolatedUserTurn
+            const user = source && turns?.find(turn => turn.id === source)
+            if (user) user.accessId = p.directory.id
+          }
+        }
+        if ('guestPhase' in p) th.guestPhase = p.guestPhase
+        if (p.pendingWrite) {
+          th.pendingWrite = p.pendingWrite
+          th.writeNotice = undefined
+        }
+        if (p.recoveringWrite && p.recoveringWrite === th.pendingWrite) th.writeNotice = p.reason
+        if (p.finishedWrite && p.finishedWrite === th.pendingWrite) {
+          th.pendingWrite = undefined
+          th.writeNotice = undefined
+        }
         if (typeof p.workspaceId === 'string' && p.workspaceId) {
           if (th.workspaceId && p.workspaceId !== th.workspaceId) {
+            th.directory = undefined
             th.acpSessionId = ''
             th.acpSessions = {}
           }
@@ -315,6 +385,7 @@ export function reduceEvent(
         }
         if (typeof p.title === 'string') th.title = p.title
         if (typeof p.agentId === 'string') {
+          if (p.agentId !== th.agentId) th.directory = undefined
           if (th.kind !== 'group' && p.agentId && th.agentId && p.agentId !== th.agentId) {
             if (th.acpSessionId) {
               th.acpSessions = { ...(th.acpSessions || {}) }
@@ -363,7 +434,13 @@ export function reduceEvent(
         if (typeof p.mode === 'string') th.mode = p.mode
         if (typeof p.fastMode === "string") th.fastMode = p.fastMode
         if (typeof p.thinkingEffort === 'string') th.thinkingEffort = p.thinkingEffort
-        if (typeof p.autoApprove === 'boolean') th.autoApprove = p.autoApprove
+        if (typeof p.autoApprove === 'boolean') {
+          th.autoApprove = p.autoApprove
+          th.permissionProfile = undefined
+        }
+        if (p.permissionProfile === 'strict' || p.permissionProfile === 'daily' || p.permissionProfile === 'trusted' || p.permissionProfile === 'auto') {
+          th.permissionProfile = p.permissionProfile
+        }
         if (typeof p.pinned === 'boolean') th.pinned = p.pinned
         if (typeof p.archived === 'boolean') th.archived = p.archived
         if (typeof p.reviewedSeq === 'number' && p.reviewedSeq > (th.reviewedSeq || 0)) {
@@ -410,6 +487,7 @@ export function reduceEvent(
       const turnId = ev.turnId || ev.id
       const existing = list.find((t) => t.id === turnId)
       if (!covered && existing && p.isolatedTargets) existing.isolatedTargets = p.isolatedTargets
+      if (!covered && existing && p.accessId) existing.accessId = p.accessId
       if (!covered && !existing) {
         const content = p.content || ''
         list.push({
@@ -417,6 +495,7 @@ export function reduceEvent(
           threadId: ev.threadId,
           role: 'user',
           ...(p.isolatedTargets ? { isolatedTargets: p.isolatedTargets } : {}),
+          ...(p.accessId ? { accessId: p.accessId } : {}),
           actorId: ev.actorId || 'user',
           content,
           hasContent: Boolean(content && NON_WHITESPACE_RE.test(content)),
@@ -545,6 +624,7 @@ export function reduceEvent(
         if (p.requestId && turn.permissions.some((perm) => perm.requestId === p.requestId)) break
         turn.permissions.push({
           ...p,
+          title: p.title || '',
           rawInput: markRawSafe(p.rawInput),
           options: markRawSafe(p.options || []),
           status: 'pending',
@@ -610,7 +690,7 @@ export function reduceEvent(
         turn.inputTokens = tokensReported ? p.inputTokens || 0 : 0
         turn.cachedReadTokens = tokensReported ? p.cachedReadTokens || 0 : 0
         turn.outputTokens = tokensReported ? p.outputTokens || 0 : 0
-        if (p.contextSize > 0 || p.contextUsed > 0) {
+        if ((p.contextSize || 0) > 0 || (p.contextUsed || 0) > 0) {
           turn.contextSize = p.contextSize
           turn.contextUsed = p.contextUsed
         }
@@ -639,8 +719,9 @@ export function reduceEvent(
         th.queue ||= []
         const existing = p.id && th.queue.find((q) => q.id === p.id)
         if (existing && p.isolatedTargets) existing.isolatedTargets = p.isolatedTargets
+        if (existing && p.accessId) existing.accessId = p.accessId
         if (!existing) {
-          th.queue.push({ id: p.id, content: p.content, ...(p.isolatedTargets ? { isolatedTargets: p.isolatedTargets } : {}) })
+          th.queue.push({ ...p })
         }
       }
       break
@@ -682,7 +763,7 @@ export function reduceEvent(
     }
 
     case 'snapshot.created': {
-      const snap: SnapshotView = markRawSafe({ ...p, workspaceId: p.workspaceId || ev.workspaceId, createdAt: ev.ts })
+      const snap: SnapshotView = markRawSafe({ ...p, workspaceId: p.workspaceId || ev.workspaceId || '', createdAt: ev.ts })
       state.snapshots.push(snap)
       if (state.snapshots.length > 100) {
         state.snapshots = state.snapshots.slice(-100)
@@ -847,7 +928,7 @@ function deriveAskCardsFromTools(threadTurns: TurnView[] | undefined, current: T
   return out
 }
 
-function addAssistantTurn(state: ProjectedState, ev: JournalEvent, threadId: string) {
+function addAssistantTurn(state: ProjectedState, ev: JournalEvent<'turn.started' | 'turn.interrupted'>, threadId: string) {
   const p = ev.payload || {}
   const list = (state.turnsByThread[threadId] ||= [])
   const turnId = ev.turnId || ev.id
@@ -858,6 +939,7 @@ function addAssistantTurn(state: ProjectedState, ev: JournalEvent, threadId: str
       role: 'assistant',
       actorId: ev.actorId || 'agent',
       actorName: p.actorName || ev.actorId,
+      ...(p.isolatedUserTurn ? { isolatedUserTurn: p.isolatedUserTurn } : {}),
       model: p.model || '',
       content: '',
       thinking: '',

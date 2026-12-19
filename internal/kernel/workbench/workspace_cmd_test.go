@@ -79,10 +79,15 @@ func TestWorkspaceMutations_ReportJournalPersistenceFailureInsteadOfSeqZero(t *t
 
 	// Prepare a valid docx file with a redlined revision for resolve test.
 	docxPath := filepath.Join(wsDir, "doc.docx")
+	version := func() string {
+		data, err := os.ReadFile(docxPath)
+		require.NoError(t, err)
+		return tenant.FileVersion(data)
+	}
 	require.NoError(t, os.WriteFile(docxPath, buildMinimalDocx(t, "hello world"), 0o644))
 	// First apply redline while journal is healthy so a revision exists.
 	_, err = svc.Dispatch(context.Background(), tc, "docx.apply_edits", json.RawMessage(`{
-		"workspaceId":"`+wsID+`","path":"doc.docx","redline":true,
+		"workspaceId":"`+wsID+`","path":"doc.docx","version":"`+version()+`","redline":true,
 		"edits":[{"blockId":"p-0","newText":"hello v2"}]
 	}`))
 	require.NoError(t, err)
@@ -120,7 +125,7 @@ func TestWorkspaceMutations_ReportJournalPersistenceFailureInsteadOfSeqZero(t *t
 
 	// 4. docx.apply_edits
 	res, err = svc.Dispatch(context.Background(), tc, "docx.apply_edits", json.RawMessage(`{
-		"workspaceId":"`+wsID+`","path":"doc.docx","redline":false,
+		"workspaceId":"`+wsID+`","path":"doc.docx","version":"`+version()+`","redline":false,
 		"edits":[{"blockId":"p-0","newText":"hello v3"}]
 	}`))
 	require.ErrorContains(t, err, "journal persistence failed")
@@ -128,10 +133,31 @@ func TestWorkspaceMutations_ReportJournalPersistenceFailureInsteadOfSeqZero(t *t
 
 	// 5. docx.resolve_revisions
 	res, err = svc.Dispatch(context.Background(), tc, "docx.resolve_revisions", json.RawMessage(`{
-		"workspaceId":"`+wsID+`","path":"doc.docx","action":"accept","all":true
+		"workspaceId":"`+wsID+`","path":"doc.docx","version":"`+version()+`","action":"accept","all":true
 	}`))
 	require.ErrorContains(t, err, "journal persistence failed")
 	require.Nil(t, res)
+
+	t.Run("restore stops if backup cannot be recorded", func(t *testing.T) {
+		captured, err := svc.Dispatch(t.Context(), tc, "workspace.snapshot.capture", json.RawMessage(`{"workspaceId":"`+wsID+`"}`))
+		require.NoError(t, err)
+		snapshot := captured["snapshot"].(*projection.SnapshotView)
+		path := filepath.Join(wsDir, "unsaved.txt")
+		require.NoError(t, os.WriteFile(path, []byte("keep me"), 0o644))
+		_, err = jDB.Exec(`CREATE TRIGGER reject_backup BEFORE INSERT ON events
+			WHEN NEW.kind = 'snapshot.created'
+			BEGIN SELECT RAISE(ABORT, 'backup rejected'); END`)
+		require.NoError(t, err)
+		payload, err := json.Marshal(map[string]any{
+			"workspaceId": wsID, "targetOid": snapshot.BeforeOID, "snapshotId": snapshot.ID, "wholeWorkspace": true,
+		})
+		require.NoError(t, err)
+		_, err = svc.Dispatch(t.Context(), tc, "workspace.snapshot.restore", payload)
+		require.ErrorContains(t, err, "backup rejected")
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, "keep me", string(content))
+	})
 }
 
 func TestSnapshotCapture_RejectsSkippedOrUnpinnedSnapshotWithoutPublishingEvent(t *testing.T) {

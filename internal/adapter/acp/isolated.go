@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	sdk "github.com/coder/acp-go-sdk"
 
@@ -35,10 +37,49 @@ type guestRun struct {
 }
 
 func (a *Adapter) beginGuest(ctx context.Context, req actor.RunRequest) (context.Context, func(), error) {
-	select {
-	case a.guestSlots <- struct{}{}:
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+	memory := 0
+	if profile, ok := a.isolatedProfile(req.Agent.ID); ok && profile.KVM != nil {
+		memory = runner.LightMiB
+		if req.Profile == actor.ProfileChat {
+			if req.Guest == nil || !runner.ValidMemory(req.Guest.Launch.MemoryMiB) || req.Guest.Launch.MemoryMiB > profile.KVM.MemoryMiB {
+				return nil, nil, tenant.ErrForbidden
+			}
+			memory = req.Guest.Launch.MemoryMiB
+		}
+	}
+	progress := func(string) {}
+	if req.Guest != nil && req.Guest.Progress != nil {
+		progress = req.Guest.Progress
+	}
+	var free func()
+	for {
+		var err error
+		free, err = a.guestSlots.reserve(ctx, memory, req.Profile != actor.ProfileChat, progress)
+		if err != nil {
+			return nil, nil, err
+		}
+		if req.Guest == nil || req.Guest.Reserve == nil {
+			break
+		}
+		progress("检查共享目录")
+		wait, err := req.Guest.Reserve(ctx)
+		if err == nil && wait == nil {
+			break
+		}
+		free()
+		if err != nil {
+			return nil, nil, err
+		}
+		progress("等待目录释放")
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-wait:
+		}
+	}
+	if req.Guest != nil && req.Guest.RetainBudget != nil {
+		req.Guest.RetainBudget(free)
+		free = nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	run := &guestRun{agentID: req.Agent.ID, cancel: cancel}
@@ -53,14 +94,16 @@ func (a *Adapter) beginGuest(ctx context.Context, req actor.RunRequest) (context
 		a.mu.Lock()
 		delete(a.guestRuns, run)
 		a.mu.Unlock()
-		<-a.guestSlots
+		if free != nil {
+			free()
+		}
 	}), nil
 }
 
 // Revision and spawn use the same snapshot function. The credential digest is
 // process-local and never included in an approval, journal or runner frame.
 func (a *Adapter) IsolationTarget(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord) (actor.IsolationTarget, error) {
-	plan, err := a.prepareIsolation(ctx, tc, ag)
+	plan, err := a.prepareIsolation(ctx, tc, ag, false)
 	if err != nil {
 		return actor.IsolationTarget{}, err
 	}
@@ -71,10 +114,22 @@ func (a *Adapter) IsolationTarget(ctx context.Context, tc *tenant.Context, ag *s
 	if err != nil {
 		return actor.IsolationTarget{}, err
 	}
-	return actor.IsolationTarget{Revision: plan.revision, Remote: plan.profile.SSH, Image: plan.profile.Image, Hosts: hosts}, nil
+	target := actor.IsolationTarget{Revision: plan.revision, Remote: plan.profile.SSH, Image: plan.profile.Image, Hosts: hosts}
+	if machine := plan.profile.KVM; machine != nil {
+		config, err := json.Marshal(plan.profile)
+		if err != nil {
+			return actor.IsolationTarget{}, err
+		}
+		target.ProfileKey = fmt.Sprintf("%x", sha256.Sum256(config))
+		target.MemoryMiB = machine.MemoryMiB
+		for _, project := range machine.Projects {
+			target.Projects = append(target.Projects, actor.IsolationProject{ID: project.ID, Root: project.Root, Trees: project.Trees})
+		}
+	}
+	return target, nil
 }
 
-func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord) (isolatedLaunch, error) {
+func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, probe bool) (isolatedLaunch, error) {
 	var plan isolatedLaunch
 	if tc == nil || !tc.IsAdmin() || ag == nil || !ag.Enabled || !ag.AdminOnly || ag.Backend != "isolated" || ag.Command != "isolated:"+ag.ID || !tc.AllowsAgent(ag.ID) {
 		return plan, tenant.ErrForbidden
@@ -94,6 +149,9 @@ func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *
 	}
 	p = p.Clone()
 	p.Paused = isolated.PausedOptions{}
+	if probe {
+		p.Credential, p.SOCKS, p.Hosts = "", "", nil
+	}
 	imageID, err := p.ResolveImage(ctx)
 	if err != nil {
 		return plan, err
@@ -110,6 +168,9 @@ func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *
 		return plan, ErrAuthBusy
 	}
 	if p.Credential != "" {
+		if a.agentAuth == nil {
+			return isolatedLaunch{}, errors.New("隔离凭据服务不可用")
+		}
 		plan.secret = a.agentAuth.extraSecrets(tc, ag)[p.Credential]
 	}
 	// A change during image or credential lookup invalidates the whole snapshot.
@@ -145,6 +206,25 @@ func (a *Adapter) RegisterIsolated(file string) error {
 	if err != nil {
 		return err
 	}
+	for _, profile := range profiles {
+		if profile.KVM == nil {
+			continue
+		}
+		data, err := filepath.Abs(filepath.Dir(file))
+		if err != nil {
+			return err
+		}
+		if actual, err := filepath.EvalSymlinks(data); err == nil {
+			data = actual
+		}
+		for _, project := range profile.KVM.Projects {
+			for _, root := range []string{project.Root, project.Trees} {
+				if root != "" && (strings.HasPrefix(data+"/", root+"/") || strings.HasPrefix(root+"/", data+"/")) {
+					return errors.New("KVM 共享目录不能与小明数据目录重叠")
+				}
+			}
+		}
+	}
 	for _, p := range profiles {
 		ag, err := a.controlStore().GetAgent(p.ID)
 		if err == nil {
@@ -156,9 +236,13 @@ func (a *Adapter) RegisterIsolated(file string) error {
 		if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
+		specialty := "仅在获准副本中工作，改动需在画布确认"
+		if p.KVM != nil {
+			specialty = "KVM 隔离运行，按授权使用项目副本、直写或独立工作树"
+		}
 		if err = a.controlStore().UpsertAgent(&store.AgentRecord{
 			ID: p.ID, Name: p.Name, Command: "isolated:" + p.ID, Backend: "isolated", Icon: "shield",
-			Specialty: "仅在获准副本中工作，改动需在画布确认", AdminOnly: true, Enabled: true, Builtin: true, SortOrder: 100,
+			Specialty: specialty, AdminOnly: true, Enabled: true, Builtin: true, SortOrder: 100,
 		}); err != nil {
 			return err
 		}
@@ -186,6 +270,39 @@ func (a *Adapter) isolatedProfile(id string) (isolated.Profile, bool) {
 	return profile.Clone(), ok
 }
 
+func (a *Adapter) OverlapsShare(dir string) bool {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	for _, profile := range a.profiles {
+		if profile.KVM == nil {
+			continue
+		}
+		for _, project := range profile.KVM.Projects {
+			for _, root := range []string{project.Root, project.Trees} {
+				if root != "" && (strings.HasPrefix(dir+"/", root+"/") || strings.HasPrefix(root+"/", dir+"/")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (a *Adapter) RecoverGuestBudget(memory int) func() {
+	return a.guestSlots.recoverSlot(memory)
+}
+
+func (a *Adapter) ConfirmGuestStopped(ctx context.Context, agentID, remote, id string) error {
+	profile, ok := a.isolatedProfile(agentID)
+	if !ok || profile.KVM == nil || profile.SSH != remote {
+		return tenant.ErrForbidden
+	}
+	return profile.ConfirmStopped(ctx, id)
+}
+
 func (a *Adapter) IsolatedProfiles() []isolated.Profile {
 	a.cfgMu.RLock()
 	profiles := make([]isolated.Profile, 0, len(a.profiles))
@@ -209,6 +326,17 @@ func (a *Adapter) UpdateIsolatedProfile(profile isolated.Profile) (int, error) {
 		return 0, fmt.Errorf("isolated agent profile not found: %s", profile.ID)
 	}
 	profile.Name = current.Name
+	if current.KVM != nil || profile.KVM != nil {
+		if current.KVM == nil || profile.SSH != current.SSH || profile.Image != current.Image || !slices.Equal(profile.Command, current.Command) {
+			a.cfgMu.Unlock()
+			return 0, errors.New("KVM 运行位置、镜像和命令由部署清单管理")
+		}
+		profile.KVM = current.Clone().KVM
+		if err := profile.Validate(); err != nil {
+			a.cfgMu.Unlock()
+			return 0, err
+		}
+	}
 	profiles := cloneIsolatedProfiles(a.profiles)
 	profiles[profile.ID] = profile.Clone()
 	list := make([]isolated.Profile, 0, len(profiles))
@@ -274,6 +402,36 @@ func writeIsolatedProfiles(file string, profiles []isolated.Profile) error {
 	return nil
 }
 
+func (a *Adapter) awaitGuestStop(profile isolated.Profile, id string, release func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &guestRun{cancel: cancel}
+	a.mu.Lock()
+	a.guestRuns[run] = struct{}{}
+	a.mu.Unlock()
+	go func() {
+		defer cancel()
+		defer func() {
+			a.mu.Lock()
+			delete(a.guestRuns, run)
+			a.mu.Unlock()
+		}()
+		for delay := time.Second; ctx.Err() == nil; delay = min(time.Minute, delay*2) {
+			attempt, stop := context.WithTimeout(ctx, 75*time.Second)
+			err := profile.ConfirmStopped(attempt, id)
+			stop()
+			if err == nil {
+				release()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+	}()
+}
+
 func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantPrivacy bool) (_ *connClient, err error) {
 	ctx, release, err := a.beginGuest(ctx, req)
 	if err != nil {
@@ -284,7 +442,7 @@ func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantP
 			release()
 		}
 	}()
-	plan, err := a.prepareIsolation(ctx, req.Tenant, req.Agent)
+	plan, err := a.prepareIsolation(ctx, req.Tenant, req.Agent, req.Profile == "")
 	if err != nil {
 		return nil, err
 	}
@@ -295,20 +453,69 @@ func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantP
 		if plan.profile.Credential != "" && plan.secret == "" {
 			return nil, errors.New("请先在设置的 ACP 代理中配置独立凭据")
 		}
-	} else if req.Files != nil || req.Prompt != "" || req.FreshSessionPrompt != "" {
+	} else if req.Files != nil || req.Guest != nil || req.Prompt != "" || req.FreshSessionPrompt != "" {
 		return nil, tenant.ErrForbidden
-	} else {
-		// A capability probe cannot spend the user's key or open a tunnel.
-		plan.secret, plan.profile.SOCKS, plan.profile.Hosts = "", "", nil
 	}
 	stderr := newTailBuffer(maxACPStderrBytes)
-	session, err := isolated.Open(ctx, plan.profile, req.Files, plan.secret, stderr)
+	var session *isolated.Session
+	if plan.profile.KVM != nil {
+		launch := isolated.Invocation{Launch: runner.Launch{Resource: runner.Resource{Access: runner.Empty}, MemoryMiB: runner.LightMiB}}
+		if req.Profile == actor.ProfileChat {
+			if req.Guest == nil || req.Files != nil {
+				return nil, tenant.ErrForbidden
+			}
+			launch.Launch = req.Guest.Launch
+			launch.ReadFiles = req.Guest.ReadFiles
+		}
+		if launch.Access != runner.Shared {
+			profile := plan.profile
+			var launched string
+			launch.OnLaunch = func(id string) { launched = id }
+			free := release
+			release = sync.OnceFunc(func() {
+				if launched != "" && (session == nil || session.Close() != nil) {
+					a.awaitGuestStop(profile, launched, free)
+					return
+				}
+				free()
+			})
+		}
+		launch.Check = func(current context.Context) error {
+			if err := current.Err(); err != nil {
+				return err
+			}
+			if req.Guest != nil && req.Guest.Check != nil {
+				return req.Guest.Check(current)
+			}
+			return nil
+		}
+		if req.Guest != nil && req.Guest.Progress != nil {
+			req.Guest.Progress("等待客机内存、启动及挂载确认")
+		}
+		session, err = plan.profile.OpenGuest(ctx, launch, plan.secret, stderr)
+		if req.Guest != nil && req.Guest.Progress != nil {
+			req.Guest.Progress("")
+		}
+	} else {
+		if req.Guest != nil {
+			return nil, tenant.ErrForbidden
+		}
+		session, err = isolated.Open(ctx, plan.profile, req.Files, plan.secret, stderr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("启动隔离代理失败: %w (%.512s)", err, stderr.String())
 	}
 	c := &connClient{adapter: a, tc: req.Tenant, agent: req.Agent, threadID: req.ThreadID, cwd: runner.Workdir,
 		guest: session, releaseGuest: release, stdin: session, stdout: session, stderrBuf: stderr, privacyActive: wantPrivacy, meta: &actor.AgentMeta{AgentID: req.Agent.ID}}
 	c.alive.Store(true)
+	if req.Guest != nil && req.Guest.Stopped != nil {
+		c.releaseGuest = func() {
+			if session.Close() == nil {
+				req.Guest.Stopped()
+			}
+			release()
+		}
+	}
 	c.touch()
 	c.rpc = sdk.NewClientSideConnection(c, session, session)
 	return c.initialize(ctx, req, sdk.ClientCapabilities{Plan: &sdk.PlanCapabilities{}})

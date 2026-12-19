@@ -20,6 +20,12 @@ import (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "native-mcp":
+			if err := privacyexec.RunNativeStdio(os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "privacy-mcp":
 			runPrivacyMCP(os.Args[2:])
 			return

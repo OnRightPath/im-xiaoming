@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小明 · 一个猜想会留下什么</title>
+<style>
+:root {
+  color-scheme: light;
+  --paper: #edf3fa; --sheet: #fff; --ink: #172438; --ink-2: #51637b; --rule: #d2dfea;
+  --accent: #254fbc; --accent-soft: #e8efff; --ok: #07684e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #0e1623; --sheet: #182334; --ink: #eff5ff; --ink-2: #b5c6dd; --rule: #374b65;
+    --accent: #abc7ff; --accent-soft: #233961; --ok: #7fe1bf;
+  }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0; min-height: 100vh; color: var(--ink); padding: clamp(10px,6vh,64px) 10px 22px;
+  background: radial-gradient(ellipse at 15% 0%,var(--accent-soft),transparent 65%),var(--paper);
+  font: 15px/1.65 system-ui,"PingFang SC",sans-serif; overflow-wrap: anywhere;
+}
+main, footer { margin: auto; max-width: 890px }
+main {
+  padding: 6px clamp(14px,3.5vw,32px) clamp(16px,3vw,30px);
+  background: var(--sheet); background: color-mix(in srgb,var(--sheet) 92%,transparent);
+  border: 1px solid var(--sheet); border-radius: 24px; box-shadow: 0 18px 64px #142b5010;
+}
+header, .line, nav, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px }
+header, .line { justify-content: space-between }
+header { padding: 2px 0 5px; border-bottom: 1px solid var(--rule) }
+header strong, .speaker { color: var(--accent); font-size: 14px; font-weight: 650 }
+header strong::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 10px;
+  border: 2px solid; border-radius: 5px 5px 5px 1px; vertical-align: -2px; box-shadow: 3px -3px var(--accent-soft);
+}
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(21px,3.5vw,27px); line-height: 1.4; margin: 18px 0 }
+h2 { font-size: 17px; line-height: 1.5 }
+.layout { display: grid; grid-template-columns: minmax(0,1.58fr) minmax(0,1fr); gap: clamp(20px,4vw,36px) }
+button, select, label { cursor: pointer; font: inherit; min-height: 44px; color: var(--ink) }
+button, select {
+  font-size: 14px; padding: 8px 12px; background: var(--sheet); border: 1px solid var(--rule);
+  border-radius: 12px; max-width: 100%; min-width: 44px;
+}
+button:hover, select:hover { border-color: var(--accent) }
+button:disabled { cursor: default; background: var(--paper); color: var(--ink-2); border-color: var(--rule) }
+textarea {
+  display: block; width: 100%; resize: vertical; padding: 8px 12px; font: inherit;
+  border-radius: 12px; border: 1px solid var(--rule); background: var(--sheet); color: var(--ink);
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+.link { background: none; border: 0; padding: 6px 1px; color: var(--accent) }
+.link:hover { text-decoration: underline }
+button.primary { color: var(--sheet); background: var(--accent); border-color: transparent; font-weight: 600 }
+nav { flex-wrap: nowrap; padding: 4px; border-radius: 15px; background: var(--paper); gap: 2px; margin-bottom: 18px }
+nav button { flex: 1; padding: 5px 1px; background: none; border: 1px solid transparent }
+nav [aria-pressed="true"] { color: var(--accent); background: var(--sheet); font-weight: 650; box-shadow: 0 2px 6px #142b5010 }
+.bubble { margin: 12px 0 14px auto; max-width: 94%; padding: 11px 15px; border-radius: 16px 16px 3px 16px; background: var(--accent-soft) }
+.speaker { margin-bottom: 4px }
+.actions { margin-top: 14px }
+.note, label, footer { font-size: 13px; color: var(--ink-2) }
+.note { margin-top: 6px }
+.option { display: flex; align-items: center; gap: 9px; margin-top: 8px; font-size: 14px; color: var(--ink) }
+input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); flex: none }
+.follow { border-left: 3px solid var(--accent); padding-left: 13px; margin-top: 14px }
+.choice { display: block; width: 100%; text-align: left; margin-top: 8px }
+aside { padding: clamp(14px,2.5vw,22px); background: var(--paper); border-radius: 18px; align-self: start }
+aside .line { border-top: 1px solid var(--rule); padding-top: 10px; margin-top: 13px; font-size: 14px }
+aside b { color: var(--ok); font-weight: 600 }
+aside .actions { margin-top: 0; gap: 14px }
+footer { text-align: center; padding: 13px 4px }
+@media (max-width: 700px) {
+  body { padding-top: 10px }
+  main { max-width: 500px }
+  .layout { grid-template-columns: minmax(0,1fr); gap: 18px }
+  h1 { margin: 12px 0 }
+  nav { margin-bottom: 12px }
+}
+@media (max-width: 360px) {
+  main { padding: 4px 10px 12px; border-radius: 18px }
+  h1 { font-size: 18px }
+  button, nav button { font-size: 13px }
+  button { padding: 7px 9px }
+  header strong { font-size: 13px }
+  .bubble { max-width: 100%; padding: 10px 11px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>小明 · 离线演练</strong><button id="reset" class="link">重置</button></header>
+  <h1>随口说个猜想，会留下什么？</h1>
+  <div class="layout">
+    <div>
+      <nav aria-label="模拟场景">
+        <button aria-controls="chat" aria-pressed="true">随口聊聊</button>
+        <button aria-controls="later" aria-pressed="false">下次对话</button>
+        <button aria-controls="quiz" aria-pressed="false">主动自测</button>
+      </nav>
+      <section id="chat" aria-label="关于注意力区块的猜想">
+        <p class="bubble">我猜，白板翻页后容易跟丢，可能是因为上一步的前提消失了。</p>
+        <p class="speaker">小明</p>
+        <p>可以试试给同一页做两个版本。只在其中一版保留上一步的前提，看看读者能否自己补出下一步。</p>
+        <p id="counterexample" class="follow" hidden>如果同一批人先后看两版，第二次可能只是记住了答案。可以随机分成两组，每人只看一版。</p>
+        <div class="actions">
+          <button id="save">存入随记</button>
+          <button id="challenge" class="link" aria-controls="counterexample" aria-expanded="false">帮我挑个毛病</button>
+        </div>
+        <label class="option" id="permission" hidden><input type="checkbox" id="allow" autocomplete="off">下次有新线索时，可以提一次</label>
+        <p class="note" id="chatNote">只讨论这个想法。保存随记也不会给你打分。</p>
+        <div class="actions"><button class="primary" id="next">模拟下次对话 →</button></div>
+      </section>
+      <section id="later" aria-label="下次对话" hidden>
+        <div class="line">
+          <label for="context">换个场景</label>
+          <select id="context" autocomplete="off">
+            <option value="new">遇到新例子</option>
+            <option value="busy">赶时间</option>
+            <option value="old">只有旧话题</option>
+            <option value="other">换个工作区</option>
+          </select>
+        </div>
+        <p class="bubble" id="prompt"></p>
+        <button class="primary" id="send">模拟发送</button>
+        <div id="reply" aria-live="polite" hidden>
+          <p class="speaker">小明</p>
+          <p id="answer"></p>
+          <div id="offer" class="follow" hidden>
+            <p>这页刚好能试试你存下的猜想。要看看只保留 T 的定义会怎样吗？</p>
+            <div class="actions"><button id="open">看两版</button><button id="decline">先不聊</button></div>
+          </div>
+          <p id="reason" class="note"></p>
+          <button class="link" id="again">再模拟一轮 →</button>
+        </div>
+      </section>
+      <section id="compare" aria-label="接着想" hidden>
+        <h2 tabindex="-1">同一张白板的第二页</h2>
+        <p class="note">第一页都写了「T 是每人记录的天数」。</p>
+        <div class="follow">
+          <p>甲　B × T × 2</p>
+          <p>乙　B × T × 2　<small>T 代表天数</small></p>
+        </div>
+        <p style="margin-top:14px">把读者随机分成两组，各看一版。问「多记录一天，哪一项会变？」比较首次独立答对的比例。</p>
+        <button class="link" id="append">收藏这个验证办法</button>
+        <div id="write">
+          <label class="option" for="draft">你想给原来的猜想补一句什么？</label>
+          <textarea id="draft" rows="2" maxlength="160" placeholder="例如，还可以看看有多少人会翻回上一页。" autocomplete="off"></textarea>
+        </div>
+        <div class="actions">
+          <button id="add" disabled>补进随记</button>
+          <button id="back" class="link">返回</button>
+        </div>
+        <p id="measurement" class="note" role="status" tabindex="-1"></p>
+      </section>
+      <section id="quiz" aria-label="单独自测" hidden>
+        <h2>哪种对照能单独检验图例的作用？</h2>
+        <p class="note">原图没有图例。自测只反馈这道题，之前的猜想不会被评分。</p>
+        <div id="options">
+          <button class="choice" id="both">加图例，同时把线条加粗</button>
+          <button class="choice" id="one">只加图例，其他地方都不动</button>
+        </div>
+        <div id="result" class="follow" hidden>
+          <p id="feedback" tabindex="-1"></p>
+          <p class="note" id="quizNote"></p>
+          <div class="actions">
+            <button id="record">允许下次教学用这次作答</button>
+            <button id="finish" class="link">回到对话</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <aside aria-label="这次操作的结果">
+      <h2>小明会留下什么</h2>
+      <div aria-live="polite" aria-atomic="true">
+        <div class="line"><span>随记</span><b id="noteState"></b></div>
+        <p class="note" id="noteText"></p>
+        <div class="line"><span>主动提起</span><b id="inviteState"></b></div>
+        <p class="note" id="inviteText"></p>
+        <div class="line"><span>学习记录</span><b id="learnState"></b></div>
+        <p class="note" id="learnText"></p>
+      </div>
+      <div class="actions">
+        <button class="link" id="resume" hidden>自己接着想</button>
+        <button class="link" id="cancel" hidden>取消主动提起</button>
+        <button class="link" id="remove" hidden>移除随记</button>
+        <button class="link" id="withdraw" hidden>撤回作答授权</button>
+      </div>
+    </aside>
+  </div>
+</main>
+<footer>虚构对话 · 只在本页模拟 · 不联网，刷新即清空</footer>
+<script>
+const el = id => document.getElementById(id)
+const tabs = [...document.querySelectorAll('nav button')]
+const examples = {
+  new:   {question: '刚翻到 B × T × 2 这一页。T 指什么？', answer: 'T 是每人记录的天数。它在上一页定义过。'},
+  busy:  {question: '赶着演示，直接说 B × T × 2 里的 T 是什么。', answer: 'T 是每人记录的天数。', skip: '你只要答案，这次不展开。'},
+  old:   {question: '关于白板翻页，还是昨天那份材料，先总结一句。', answer: '翻页后，读者可能需要回看上一页才能接上推导。', skip: '没有新例子，不重复提问。'},
+  other: {question: '我在另一个项目里看数据。每天记两项，五天共几项？', answer: '每人共 10 项。', skip: '工作区变了，不查原来的随记。'}
+}
+let note = null
+let invite = 'off'
+let attempt = null
+let origin = 'chat'
+
+function render() {
+  el('save').hidden = !!note
+  el('permission').hidden = !note || invite === 'used'
+  el('allow').checked = invite === 'ready'
+  el('chatNote').textContent = !note ? '只讨论这个想法。保存随记也不会给你打分。'
+    : invite === 'used' ? '已经提过一次。你仍然可以自己接着想。' : '仅限当前工作区的相关对话，不发通知。'
+  el('noteState').textContent = !note ? '未保存' : note.addition ? '已续写' : note.extended ? '已收藏验证办法' : '仅保存猜想'
+  el('noteText').textContent = note ? '翻页后隐藏前提，会让人跟丢吗？' + note.addition : '普通聊天不自动生成随记。'
+  el('inviteState').textContent = {off: '不主动提', ready: '还可提 1 次', used: '已提 1 次'}[invite]
+  el('inviteText').textContent = {
+    off: '保存或翻看随记，都不会开启主动提起。',
+    ready: '有新例子、你也不赶时间时，先回答，再提一句。随时可以取消。',
+    used: '不再重复邀请。跳过不会改变学习记录。'
+  }[invite]
+  const recorded = attempt?.permission === 'recorded'
+  el('learnState').textContent = recorded ? '1 条 · 来自自测' : '0 条'
+  el('learnText').textContent = recorded ? '图例题选了「' + el(attempt.choice).textContent + '」。只说明这次选择。'
+    : attempt?.permission === 'withdrawn' ? '已撤回，之后的教学不再使用这次作答。' : '猜想、讨论和查看示例都不进入能力判断。'
+  el('resume').hidden = !note || !el('compare').hidden
+  el('cancel').hidden = invite !== 'ready'
+  el('remove').hidden = !note
+  el('withdraw').hidden = !recorded
+  el('append').hidden = !note || note.extended
+  el('write').hidden = el('add').hidden = !!note?.addition
+  el('add').disabled = !el('draft').value.trim()
+  el('measurement').textContent = note?.addition
+    ? '演练中计 1 次本人续写。这句话不参与能力评价。'
+    : '演练中本人续写为 0 次。查看和收藏现成方案都不计入。'
+  el('options').hidden = !!attempt
+  el('result').hidden = !attempt
+  if (!attempt) return
+  el('feedback').textContent = attempt.choice === 'one' ? '只改图例，两个版本的差别就能对上这个问题。'
+    : '线条也变粗了。就算读者看得更清楚，也很难分辨是哪项改动起了作用。'
+  el('quizNote').textContent = {
+    local: '默认只在这里看反馈。可单独授权，把本题和选项用于以后教学。',
+    recorded: '已记下这次选择，之前的对话仍不参与评价。',
+    withdrawn: '本次作答已撤回。'
+  }[attempt.permission]
+  el('record').hidden = attempt.permission !== 'local'
+}
+
+function prepare() {
+  el('prompt').textContent = examples[el('context').value].question
+  el('send').hidden = false
+  el('reply').hidden = true
+  el('offer').hidden = true
+}
+function show(id) {
+  if (id === 'compare' && !note) return
+  if (id !== 'compare') origin = id
+  for (const tab of tabs) {
+    const panel = tab.getAttribute('aria-controls')
+    tab.setAttribute('aria-pressed', String(panel === origin))
+    el(panel).hidden = id !== panel
+  }
+  el('compare').hidden = id !== 'compare'
+  if (id !== 'later') prepare()
+  render()
+}
+for (const tab of tabs) tab.onclick = () => show(tab.getAttribute('aria-controls'))
+el('reset').onclick = () => location.reload()
+el('next').onclick = () => { show('later'); el('context').focus() }
+el('challenge').onclick = () => {
+  el('counterexample').hidden = !el('counterexample').hidden
+  el('challenge').setAttribute('aria-expanded', String(!el('counterexample').hidden))
+  el('challenge').textContent = el('counterexample').hidden ? '帮我挑个毛病' : '收起建议'
+}
+el('save').onclick = () => {
+  note = {extended: false, addition: ''}
+  render()
+  el('allow').focus()
+}
+el('allow').onchange = () => {
+  if (!note || invite === 'used') return
+  invite = el('allow').checked ? 'ready' : 'off'
+  render()
+}
+el('cancel').onclick = () => {
+  invite = 'off'
+  render()
+  el('remove').focus()
+}
+el('remove').onclick = () => {
+  note = null
+  el('draft').value = ''
+  invite = 'off'
+  prepare()
+  show(origin)
+  document.querySelector('nav [aria-pressed=true]').focus()
+}
+
+el('context').onchange = prepare
+el('send').onclick = () => {
+  const example = examples[el('context').value]
+  const skip = example.skip || (!note && '没有保存这个想法。') ||
+    (invite === 'off' && '只存了随记，没有允许主动提起。') ||
+    (invite === 'used' && '上次已经提过了。')
+  el('answer').textContent = example.answer
+  el('reason').textContent = skip || '同一工作区有了新例子。这一次邀请已用完。'
+  el('offer').hidden = !!skip
+  el('reply').hidden = false
+  el('send').hidden = true
+  if (!skip) invite = 'used'
+  render()
+  el(skip ? 'again' : 'open').focus()
+}
+el('again').onclick = () => { prepare(); el('context').focus() }
+el('decline').onclick = () => {
+  el('offer').hidden = true
+  el('reason').textContent = '已收起，不再提。随记仍然保留。'
+  el('again').focus()
+}
+el('open').onclick = el('resume').onclick = () => {
+  show('compare')
+  el('compare').querySelector('h2').focus()
+}
+el('back').onclick = () => { show(origin); el('resume').focus() }
+el('append').onclick = () => {
+  if (!note) return
+  note.extended = true
+  render()
+  el('measurement').focus()
+}
+el('draft').oninput = () => { el('add').disabled = !el('draft').value.trim() }
+el('add').onclick = () => {
+  const addition = el('draft').value.trim()
+  if (!note || note.addition || !addition) return
+  note.addition = addition
+  el('draft').value = ''
+  render()
+  el('back').focus()
+}
+
+for (const choice of ['both', 'one']) el(choice).onclick = () => {
+  if (attempt) return
+  attempt = {choice, permission: 'local'}
+  render()
+  el('feedback').focus()
+}
+el('record').onclick = () => {
+  if (attempt?.permission !== 'local') return
+  attempt.permission = 'recorded'
+  render()
+  el('finish').focus()
+}
+el('withdraw').onclick = () => {
+  if (attempt?.permission !== 'recorded') return
+  attempt.permission = 'withdrawn'
+  render()
+  document.querySelector('nav [aria-pressed=true]').focus()
+}
+el('finish').onclick = () => show('chat')
+show('chat')
+</script>
+</body>
+</html>

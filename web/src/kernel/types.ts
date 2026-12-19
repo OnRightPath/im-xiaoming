@@ -1,3 +1,6 @@
+import type { AgendaState, AgendaFact, Event, FileMutation, JournalKind, QueueItem, SnapshotView, TextDelta, UserMessage } from './journal.generated'
+export type { JournalKind, QueueItem, SnapshotView } from './journal.generated'
+
 export interface User {
   id: number
   username: string
@@ -105,6 +108,7 @@ export interface MCPServer {
 }
 
 export interface IsolatedProfile {
+  kvm?: { memoryMiB: number, projects: { id: string, root: string, trees?: string }[] }
   id: string
   name: string
   image: string
@@ -124,11 +128,6 @@ export interface WorkspaceView {
   createdAt: string
 }
 
-export interface QueueItem {
-  isolatedTargets?: string[]
-  id: string
-  content: string
-}
 
 export interface OptionChoice {
   value: string
@@ -159,6 +158,11 @@ export interface AgentMeta {
 }
 
 export interface ThreadView {
+  pendingWrite?: string
+  guestPhase?: string
+  writeNotice?: string
+  directory?: { id: string, agent: string, share: string, tree?: string, history?: boolean } | null
+  scheduledJobId?: string
   id: string
   workspaceId: string
   title: string
@@ -170,6 +174,7 @@ export interface ThreadView {
   model: string
   fastMode?: "on" | "off" | ""
   thinkingEffort: string
+  permissionProfile?: 'strict' | 'daily' | 'trusted' | 'auto'
   autoApprove: boolean
   pinned: boolean
   archived: boolean
@@ -240,19 +245,6 @@ export interface AskCardItem {
   options: AskOption[]
 }
 
-export interface SnapshotView {
-  id: string
-  workspaceId: string
-  threadId?: string
-  turnId?: string
-  beforeOid: string
-  afterOid: string
-  branch?: string
-  changedFiles: string[]
-  changedFileCount?: number
-  label: string
-  createdAt: string
-}
 
 export interface TurnBlock {
   kind: 'thought' | 'text' | 'tool_group' | 'permission' | string
@@ -274,6 +266,8 @@ export interface PatchReview {
 }
 
 export interface TurnView {
+  accessId?: string
+  isolatedUserTurn?: string
   isolatedTargets?: string[]
   patch?: PatchReview
   id: string
@@ -368,6 +362,7 @@ export interface MentalModel {
 }
 
 export interface RetellAttempt {
+  unrated?: boolean
   input: string
   feedback: string
   score: number
@@ -414,17 +409,68 @@ export interface UsageSummary {
   turnsTotal: number
 }
 
-export interface JournalEvent {
-  seq: number
-  id: string
-  kind: string
-  workspaceId?: string
-  threadId?: string
-  turnId?: string
-  actorId?: string
-  payload: any
-  ts: string
+type TurnEnd = Partial<TurnView> & { error?: string, startFailed?: boolean }
+type ThreadChange = Partial<ThreadView> & { finishedWrite?: string, recoveringWrite?: string, reason?: string, acpSessionAgentId?: string, autoArchived?: boolean, preserveUpdatedAt?: boolean }
+
+interface EventPayload {
+  'workspace.registered': Omit<WorkspaceView, 'createdAt'>
+  'workspace.updated': Partial<WorkspaceView>
+  'workspace.deleted': { id?: string }
+  'workspace.file.mutated': FileMutation
+  'thread.created': ThreadChange
+  'thread.forked': ThreadChange & { copiedTurns?: number }
+  'thread.updated': ThreadChange
+  'thread.deleted': { id?: string }
+  'turn.user_message': UserMessage
+  'turn.started': Pick<TurnView, 'actorName' | 'model' | 'isolatedUserTurn'>
+  'turn.background': Record<string, unknown>
+  'turn.text_delta': TextDelta
+  'turn.thought_delta': TextDelta
+  'turn.tool': Partial<ToolView> & Pick<ToolView, 'toolCallId'>
+  'turn.patch': PatchReview
+  'turn.plan': PlanStep[]
+  'turn.context': { contextSize: number, contextUsed: number }
+  'turn.permission.requested': Omit<PermissionView, 'status' | 'title'> & { title?: string }
+  'turn.permission.resolved': Partial<PermissionView> & { auto?: boolean, optionId?: string }
+  'turn.completed': TurnEnd
+  'turn.interrupted': TurnEnd
+  'turn.deleted': { turnIds?: string[] }
+  'turn.queued': QueueItem
+  'turn.queue_popped': { id?: string }
+  'turn.queue_revised': { items: QueueItem[] }
+  'turn.queue_prioritized': { id: string }
+  'turn.queue_cleared': Record<string, unknown>
+  'snapshot.created': Omit<SnapshotView, 'createdAt'> & { createdAt?: string }
+  'snapshot.restored': { snapshotId?: string, targetOid: string, workspaceId: string, wholeWorkspace?: boolean }
+  'artifact.upserted': Omit<ArtifactView, 'updatedAt'>
+  'anchor.created': Omit<AnchorView, 'updatedAt' | 'messages'> & { messages?: SideMessage[] }
+  'anchor.updated': Partial<AnchorView>
+  'anchor.replied': Omit<SideMessage, 'createdAt'> & { anchorId: string }
+  'anchor.deleted': { id: string }
+  'scratch.created': Omit<ScratchView, 'createdAt' | 'updatedAt' | 'status'> & Partial<ScratchView>
+  'scratch.updated': Partial<ScratchView>
+  'scratch.deleted': { id: string }
+  'learn.topic.upserted': Omit<LearnTopicView, 'updatedAt'>
+  'learn.graph.revised': Record<string, never>
+  'learn.practice.changed': Record<string, never>
+  'learn.episode.changed': Record<string, never>
+  'learn.retell.logged': { topicId: string, attempt: Omit<RetellAttempt, 'createdAt'>, masteryScore: number }
+  'usage.recorded': Partial<UsageEntry>
+  'agenda.item.saved': AgendaFact
+  'agenda.occurrence.changed': AgendaFact
+  'agenda.item.deleted': AgendaFact
+  'agenda.run.claimed': AgendaFact
+  'agenda.run.bound': AgendaFact
+  'agenda.run.finished': AgendaFact
+  'agenda.item.imported': AgendaFact
+  'agenda.item.returned': AgendaFact
+  'schedule.updated': { jobId: string, runId: string, status: string }
+  '__resync__': Record<string, unknown>
 }
+
+export type JournalEvent<Kind extends JournalKind = JournalKind> = Omit<Event, 'kind' | 'payload'> & {
+  [Name in Kind]: { kind: Name, payload: EventPayload[Name] }
+}[Kind]
 
 export type CanvasLens = 'files' | 'monitor' | 'diff' | 'terminal'
 
@@ -522,6 +568,8 @@ export interface FileNode {
 }
 
 export interface BootstrapPayload {
+  scheduledThreads?: string[]
+  agenda?: AgendaState
   seq?: number
   workspaces?: WorkspaceView[]
   threads?: ThreadView[]
@@ -544,6 +592,8 @@ export interface KernelInfo {
   threadAutoArchiveDays?: number
   sandbox?: {
     mode?: string
+    posture?: string
+    nativeBroker?: boolean
     bwrapPath?: string
     bwrapAvailable?: boolean
     allowUnsandboxedNonAdmin?: boolean

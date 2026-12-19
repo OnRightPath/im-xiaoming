@@ -467,14 +467,25 @@ func TestThreadFork_ValidatesBoundaryPreservesStatusAndRefreshesUpdatedAt(t *tes
 	require.Len(t, st.Bootstrap().Threads, 1)
 
 	// Fork entire conversation (including done, error, cancelled, and streaming turns).
+	sub, beforeSeq, err := j.Subscribe(tc.UserID, 1)
+	require.NoError(t, err)
+	defer j.Unsubscribe(sub)
 	beforeFork := time.Now().UTC().Add(-time.Second)
 	res, err := svc.Dispatch(context.Background(), tc, "thread.fork", json.RawMessage(`{"threadId":"src-old"}`))
 	require.NoError(t, err)
 	forked := res["thread"].(projection.ThreadView)
 	require.Equal(t, 5, res["copiedTurns"])
+	require.Equal(t, beforeSeq+1, res["seq"], "history must not replay as new activity")
+	require.False(t, sub.Overflowed())
+	require.Len(t, sub.Ch, 1)
+	created := <-sub.Ch
+	require.Equal(t, forked.ID, created.ThreadID)
+	require.NotContains(t, string(created.Payload), "partial...")
 
 	forkTh, ok := st.GetThread(forked.ID)
 	require.True(t, ok)
+	require.Zero(t, forkTh.LastCompletedSeq)
+	require.Nil(t, forkTh.LastCompletedAt)
 	require.False(t, forkTh.Running, "forked thread must never inherit running=true from a streaming source turn")
 	require.True(t, forkTh.UpdatedAt.After(beforeFork), "forked thread UpdatedAt must reflect fork creation time")
 
@@ -503,11 +514,20 @@ func TestThreadFork_ValidatesBoundaryPreservesStatusAndRefreshesUpdatedAt(t *tes
 	replayForkTh, ok := stReplay.GetThread(forked.ID)
 	require.True(t, ok)
 	require.True(t, replayForkTh.UpdatedAt.After(beforeFork))
+	require.Zero(t, replayForkTh.LastCompletedSeq)
 	replayTurns, _ := stReplay.ThreadTimeline(forked.ID)
 	require.Len(t, replayTurns, 5)
+	require.Equal(t, forkTurns, replayTurns)
 	require.Equal(t, "error", replayTurns[2].Status)
 	require.Equal(t, "cancelled", replayTurns[3].Status)
 	require.Equal(t, "cancelled", replayTurns[4].Status)
+}
+
+type busyQueueTransport struct{ spyTransport }
+
+func (*busyQueueTransport) RunTurn(ctx context.Context, _ actor.RunRequest) (*actor.RunResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // [K-03] & [K-04]: Workbench queue commands delegate to Runtime's serialized queue methods.
@@ -526,7 +546,7 @@ func TestThreadQueueCommands_ViaWorkbenchDispatch(t *testing.T) {
 	defer p.Close()
 	gate := policy.NewGate(p)
 	ws := workspace.NewManager(gate, sandbox.NewEngine(sandbox.ModeDisabled, true))
-	rt := actor.NewRuntime(j, p, ws, gate, ctrl, &spyTransport{})
+	rt := actor.NewRuntime(j, p, ws, gate, ctrl, &busyQueueTransport{})
 	defer rt.Close()
 
 	svc := workbench.NewService(config.Default(), ctrl, j, p, ws, gate, rt, nil)
@@ -537,6 +557,8 @@ func TestThreadQueueCommands_ViaWorkbenchDispatch(t *testing.T) {
 		ID: "th-q", WorkspaceID: "ws1", Title: "Queue", Kind: "direct", AgentID: "codex",
 	})
 	require.NoError(t, err)
+	require.NoError(t, rt.SendMessage(tc, "th-q", "in progress", false))
+	require.True(t, rt.IsThreadActive(tc.UserID, "th-q"))
 	_, err = j.Append(tc, journal.EventTurnQueued, "ws1", "th-q", "", "admin", map[string]string{"id": "q1", "content": "one"})
 	require.NoError(t, err)
 	_, err = j.Append(tc, journal.EventTurnQueued, "ws1", "th-q", "", "admin", map[string]string{"id": "q2", "content": "two"})

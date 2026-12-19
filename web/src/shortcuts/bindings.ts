@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 export type Platform = 'mac-app' | 'mac' | 'other'
 export const scopes = {
   global: '工作台', composer: '对话输入框', dialogue: '对话阅读区', selection: '划选工具栏',
-  file: '文件编辑器', canvas: '文件画布', note: '批注输入框', scratch: '草稿编辑器', board: '分步白板',
+  file: '文件编辑器', canvas: '文件画布', note: '批注输入框', scratch: '随记编辑器', board: '分步白板',
 }
 
 type Definition = readonly [scope: keyof typeof scopes, title: string, chord: string]
@@ -20,28 +20,28 @@ export const bindings = {
   'rail.toggle': ['global', '切换侧边栏', 'Mod+Backslash'],
   'canvas.files': ['global', '打开文件工作面', 'Mod+Shift+E'],
   'canvas.terminal': ['global', '打开沙箱终端', 'Ctrl+Backquote'],
-  'scratch.toggle': ['global', '切换灵感草稿区', 'Mod+Shift+Semicolon'],
+  'scratch.toggle': ['global', '切换随记', 'Mod+Shift+Semicolon'],
   'composer.agent': ['composer', '切换 Agent', 'Mod+Alt+A'],
   'composer.model': ['composer', '切换模型与思考强度', 'Mod+Alt+M'],
   'composer.queue': ['composer', '查看执行队列', 'Mod+Alt+Q'],
   'canvas.diff': ['global', '查看 Git 变更', ''],
   'canvas.monitor': ['global', '服务器监测', ''],
-  'schedule.toggle': ['global', '定时任务', ''],
+  'schedule.toggle': ['global', '日程', ''],
   'workspace.manage': ['global', '管理工作目录', ''],
   'group.create': ['global', '新建协作组', ''],
   'settings.open': ['global', '打开设置', ''],
   'settings.shortcuts': ['global', '快捷键设置', ''],
   'composer.send': ['composer', '发送或加入队列', 'Enter'],
-  'composer.stash': ['composer', '暂存草稿', 'Mod+S'],
+  'composer.stash': ['composer', '存入随记', 'Mod+S'],
   'dialogue.latest': ['dialogue', '回到最新消息', 'End'],
   'selection.explain': ['selection', '白板讲解', 'W'],
   'selection.quote': ['selection', '引用到对话框追问', 'Q'],
-  'selection.stash': ['selection', '存草稿', 'D'],
+  'selection.stash': ['selection', '存入随记', 'D'],
   'file.save': ['file', '保存文件', 'Mod+S'],
   'canvas.apply': ['canvas', '执行全部待处理批注', 'Mod+Enter'],
   'note.add': ['note', '挂批', 'Enter'],
   'note.apply': ['note', '立即执行当前批注', 'Mod+Enter'],
-  'scratch.save': ['scratch', '保存草稿', 'Mod+Enter'],
+  'scratch.save': ['scratch', '存入随记', 'Mod+Enter'],
   'board.previous': ['board', '上一步', 'ArrowLeft'],
   'board.next': ['board', '下一步', 'ArrowRight'],
 } as const satisfies Record<string, Definition>
