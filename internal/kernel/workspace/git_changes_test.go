@@ -27,6 +27,8 @@ func TestSaveUsesBaseVersionAndPreservesPermissions(t *testing.T) {
 	manager, user, root := changeFixture(t)
 	path := filepath.Join(root, "run")
 	require.NoError(t, os.WriteFile(path, []byte("one"), 0o755))
+	// Set the initial mode explicitly even under the release script’s restrictive umask.
+	require.NoError(t, os.Chmod(path, 0o755))
 	require.NoError(t, manager.WriteFile(user, root, "run", "two", tenant.FileVersion([]byte("one"))))
 	for _, version := range []string{"", tenant.FileVersion([]byte("one"))} {
 		require.ErrorIs(t, manager.WriteFile(user, root, "run", "stale", version), tenant.ErrFileChanged)
