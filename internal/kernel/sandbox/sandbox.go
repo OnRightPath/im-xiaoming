@@ -37,6 +37,8 @@ func NewEngine(mode string, allowUnsandboxedNonAdmin bool) *Engine {
 	m := strings.ToLower(strings.TrimSpace(mode))
 	if m == "" {
 		m = ModeAuto
+	} else if m != ModeAuto && m != ModeStrict && m != ModeDisabled {
+		m = ModeStrict
 	}
 	return &Engine{
 		mode:                     m,
@@ -80,12 +82,37 @@ func (e *Engine) CanIsolate() bool {
 	return ok
 }
 
+// Posture describes tenant isolation, independently of any PrivacyFS overlay.
+func (e *Engine) Posture(tc *tenant.Context) string {
+	if tc == nil {
+		return "blocked"
+	}
+	if tc.IsAdmin() {
+		return "admin-direct"
+	}
+	if e == nil {
+		return "blocked"
+	}
+	if e.mode == ModeDisabled {
+		return "disabled"
+	}
+	if e.CanIsolate() {
+		return "bwrap"
+	}
+	if e.mode == ModeAuto && e.allowUnsandboxedNonAdmin {
+		return "development-fallback"
+	}
+	return "blocked"
+}
+
 // Status reports the active isolation posture for diagnostics/telemetry.
 func (e *Engine) Status() map[string]any {
 	p, ok := e.Probe()
 	return map[string]any{
 		"mode":                     e.mode,
 		"bwrapPath":                p,
+		"nonAdminPosture":          e.Posture(&tenant.Context{Role: tenant.RoleUser}),
+		"networkNamespace":         "inherited",
 		"bwrapAvailable":           ok,
 		"allowUnsandboxedNonAdmin": e.allowUnsandboxedNonAdmin,
 	}
@@ -143,19 +170,21 @@ func (e *Engine) wrapCommandInternal(tc *tenant.Context, cwd, bin string, args [
 		return nil, err
 	}
 
-	// Enforce fail-closed check BEFORE creating directories or mutating filesystem state.
-	needBwrap := false
-	var bwrapBin string
-	if !tc.IsAdmin() && e.mode != ModeDisabled {
-		var ok bool
-		bwrapBin, ok = e.Probe()
-		if ok {
-			needBwrap = true
-		} else if e.mode == ModeStrict || !e.allowUnsandboxedNonAdmin {
-			return nil, fmt.Errorf("%w (install/enable bwrap userns or set IM_XIAOMING_ALLOW_UNSANDBOXED_NON_ADMIN=true for dev)", ErrSandboxUnavailable)
+	// Decide before creating directories. Diagnostics use this same decision.
+	posture := e.Posture(tc)
+	if posture == "blocked" {
+		return nil, fmt.Errorf("%w: bwrap or user namespaces unavailable", ErrSandboxUnavailable)
+	}
+	for _, m := range mounts {
+		if m.Override && posture == "bwrap" {
+			if !filepath.IsAbs(m.Src) || !filepath.IsAbs(m.Dst) || filepath.Clean(m.Dst) == "/" {
+				return nil, fmt.Errorf("invalid overlay mount")
+			}
+			if _, err := os.Stat(m.Src); err != nil {
+				return nil, fmt.Errorf("overlay unavailable: %w", err)
+			}
 		}
 	}
-
 	if err := tc.EnsureDirs(); err != nil {
 		return nil, err
 	}
@@ -164,13 +193,13 @@ func (e *Engine) wrapCommandInternal(tc *tenant.Context, cwd, bin string, args [
 	}
 
 	env := tc.SubprocessEnv(extraEnv)
-	if needBwrap {
+	if posture == "bwrap" {
 		if absBin, err := exec.LookPath(bin); err == nil {
 			if realBin, err := filepath.EvalSymlinks(absBin); err == nil && isEscapingTenantBinary(tc, absBin, realBin) {
 				return nil, tenant.ErrPathEscape
 			}
 		}
-		return buildBwrapSpecInternal(bwrapBin, tc, safeCWD, bin, args, env, newSession, mounts...), nil
+		return buildBwrapSpecInternal(e.bwrapPath, tc, safeCWD, bin, args, env, newSession, mounts...), nil
 	}
 	return &CommandSpec{
 		Binary:    bin,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,10 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 	// Mount a transparent FUSE privacy overlay over cwd so built-in agent file tools and
 	// bash/python commands transparently read masked placeholders and write unmasked real data.
 	var privacyMount *privacyfs.Mount
+	privacyWarning := ""
+	if wantPrivacy && !strings.HasPrefix(req.ThreadID, "probe-") {
+		privacyWarning = "PrivacyFS 未启用，Agent 直接访问文件时无法脱敏"
+	}
 	if wantPrivacy && a.privacy != nil &&
 		!strings.HasPrefix(req.ThreadID, "probe-") &&
 		privacyfs.IsAvailable() && privacyfs.IsSafeSourceDir(cwd) {
@@ -79,29 +84,22 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 			UseRemoteNER: a.PrivacyFUSENER(),
 		}); mountErr == nil {
 			privacyMount = pm
+		} else {
+			slog.Warn("PrivacyFS mount failed", "err", mountErr)
 		}
 	}
-	var privacyExecToken string
-	if req.Profile != actor.ProfileTitle && wantPrivacy && a.privacy != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-") {
-		privacyExecToken = a.privacyExec.RegisterSession(req.Tenant, req.ThreadID, cwd)
-	}
+	execEnabled := req.Profile == actor.ProfileChat && wantPrivacy && a.privacy != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-")
 	cleanupPrivacyMount := func() {
 		if privacyMount != nil {
 			_ = privacyMount.Close()
 			privacyMount = nil
 		}
 	}
-	cleanupAll := func() {
-		cleanupPrivacyMount()
-		if privacyExecToken != "" && a.privacyExec != nil {
-			a.privacyExec.RevokeSession(privacyExecToken)
-			privacyExecToken = ""
-		}
-	}
-
+	nativeEnabled := req.Profile == actor.ProfileChat && a.native != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-")
+	sandboxed := false
 	if a.sandbox != nil {
 		mounts := buildAgentSandboxMounts(req.Tenant, req.Agent, authPolicy)
-		if privacyExecToken != "" && a.privacyExec != nil && !req.Tenant.IsAdmin() {
+		if (nativeEnabled || execEnabled) && !req.Tenant.IsAdmin() {
 			if sock := a.privacyExec.SocketPath(); sock != "" {
 				mounts = append(mounts, sandbox.MountSpec{Src: sock, Dst: sock, ReadOnly: false})
 			}
@@ -130,9 +128,10 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		}
 		spec, err := a.sandbox.WrapCommandWithMounts(req.Tenant, cwd, cmdBin, cmdArgs, extraEnv, mounts)
 		if err != nil {
-			cleanupAll()
+			cleanupPrivacyMount()
 			return nil, err
 		}
+		sandboxed = spec.Sandboxed
 		cmdBin = spec.Binary
 		cmdArgs = spec.Args
 		cmdDir = spec.Dir
@@ -151,6 +150,16 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		cleanupPrivacyMount()
 	}
 
+	if privacyMount != nil {
+		privacyWarning = ""
+	}
+	if privacyWarning != "" {
+		if a.privacy.FailClosed() {
+			cleanupPrivacyMount()
+			return nil, fmt.Errorf("隐私保护已阻止启动：%s", privacyWarning)
+		}
+		slog.Warn(privacyWarning, "agent", req.Agent.ID)
+	}
 	cmd := exec.Command(cmdBin, cmdArgs...)
 	cmd.Dir = cmdDir
 	cmd.Env = cmdEnv
@@ -159,14 +168,14 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
-		cleanupAll()
+		cleanupPrivacyMount()
 		return nil, err
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
-		cleanupAll()
+		cleanupPrivacyMount()
 		return nil, err
 	}
 	stderrBuf := newTailBuffer(maxACPStderrBytes)
@@ -179,29 +188,37 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
-		cleanupAll()
+		cleanupPrivacyMount()
 		return nil, fmt.Errorf("start acp %s: %w", req.Agent.ID, err)
 	}
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
 
 	c := &connClient{
-		adapter:          a,
-		tc:               req.Tenant,
-		agent:            req.Agent,
-		threadID:         req.ThreadID,
-		titleOnly:        req.Profile == actor.ProfileTitle,
-		cwd:              cwd,
-		cmd:              cmd,
-		stdin:            stdinW,
-		stdout:           stdoutR,
-		stderrBuf:        stderrBuf,
-		waitDone:         make(chan struct{}),
-		privacyActive:    wantPrivacy,
-		privacyMount:     privacyMount,
-		privacyExecToken: privacyExecToken,
-		terminals:        make(map[string]*acpTerm),
-		meta:             &actor.AgentMeta{AgentID: req.Agent.ID},
+		adapter:       a,
+		tc:            req.Tenant,
+		agent:         req.Agent,
+		threadID:      req.ThreadID,
+		titleOnly:     req.Profile == actor.ProfileTitle,
+		cwd:           cwd,
+		cmd:           cmd,
+		stdin:         stdinW,
+		stdout:        stdoutR,
+		stderrBuf:     stderrBuf,
+		waitDone:      make(chan struct{}),
+		privacyActive: wantPrivacy,
+		privacyMount:  privacyMount,
+
+		terminals: make(map[string]*acpTerm),
+		meta:      &actor.AgentMeta{AgentID: req.Agent.ID},
+	}
+	c.sandboxed = sandboxed
+	c.privacyWarning = privacyWarning
+	if execEnabled {
+		c.privacyExecToken = a.privacyExec.RegisterGuardedSession(req.Tenant, req.ThreadID, cwd, c.approvePrivacyExec)
+	}
+	if nativeEnabled {
+		c.nativeToken = a.privacyExec.RegisterNative(c.nativeCall)
 	}
 	c.alive.Store(true)
 	c.touch()

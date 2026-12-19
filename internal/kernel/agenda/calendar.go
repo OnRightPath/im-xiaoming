@@ -348,6 +348,10 @@ func (item *Item) CurrentRun(run *Run) bool {
 
 func (item Item) TriggerKey(action Action) string {
 	if action.ScheduleKind == "relative" {
+		// Keep the original keys for journals written before series existed.
+		if item.Series != 0 {
+			return fmt.Sprintf("%s/%s/%d/%d", item.ID, action.ID, item.Series, action.NextPosition)
+		}
 		return fmt.Sprintf("%s/%s/%d", item.ID, action.ID, action.NextPosition)
 	}
 	return strings.Join([]string{item.ID, action.ID, action.NextAt.UTC().Format(time.RFC3339Nano)}, "/")

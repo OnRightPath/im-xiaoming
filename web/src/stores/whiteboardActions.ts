@@ -2,6 +2,7 @@ import type { ComputedRef, Ref } from 'vue'
 import type { Agent, ThreadView, WorkspaceView } from '@/kernel/types'
 import { buildInitialWhiteboardPrompt } from '@/kernel/whiteboardSpec'
 import { storeWhiteboardSeed, type AgentPref } from '@/utils/userPrefs'
+import type { TaskAnchor } from '@/learning/episode'
 import { useStageStore } from './stageStore'
 import { useUiStore } from './uiStore'
 
@@ -25,11 +26,15 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
     }
   }
 
-  function openWhiteboardExplain(quote: string, surroundingContext?: string) {
+  function openWhiteboardExplain(quote: string, surroundingContext?: string, file?: TaskAnchor) {
+    const turnId = ui.selectionDraft?.turnId
+    const workspaceId = activeWorkspace.value?.id
+    const threadId = activeThread.value?.id
+    const origin = file ? { ...file, threadId } : turnId && threadId ? { turnId, threadId } : undefined
     ui.selectionDraft = null
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote) return
-    stage.openWhiteboard(seed)
+    stage.openWhiteboard({ ...seed, workspaceId, origin })
     if (ui.isMobile) {
       ui.railOpen = false
     }

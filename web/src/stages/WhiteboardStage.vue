@@ -16,6 +16,7 @@ import {
   Square,
   X,
 } from 'lucide-vue-next'
+import { discard, episodeStep, returnToTask, type TaskSession } from '@/learning/episode'
 import { dispatchCommand } from '@/kernel/protocol'
 import { extractTeachingSummary, extractVisualContinuity } from '@/kernel/whiteboard'
 import {
@@ -56,6 +57,54 @@ const inputEl = ref<HTMLTextAreaElement | null>(null)
 const busy = ref(false)
 const sending = ref(false)
 let disposed = false
+const session = ref<TaskSession>()
+const returning = ref(false)
+const taskActions = [
+  ['quick', '直接说结论'], ['derive', '让我推一步'], ['clarify', '核对前提'], ['check', '换条件试试'], ['explore', '比较两种解释'],
+]
+
+
+async function requestHelp(intent: string) {
+  const seen = session.value
+  if (!seen || busy.value || sending.value || returning.value || wbThread.value?.running) return
+  sending.value = true
+  try {
+    const updated = await episodeStep(seen.workspaceId, 'propose', seen.episode, { intent })
+    if (disposed || session.value !== seen) return
+    session.value = updated
+    const question = updated.prompt
+    if (!question) return
+    const continuity = extractVisualContinuity(wbTurns.value.filter(t => t.role === 'assistant').map(t => t.content || ''))
+    await sendBoard(wbThreadId.value, buildFollowUpWhiteboardPrompt({ question, continuity, currentTopic: lesson.current.value }))
+  } catch (e: any) {
+    if (!disposed) studio.setError(e.message)
+  } finally { sending.value = false }
+}
+
+async function resumeTask() {
+  const seed = stage.whiteboardSeed
+  if (!seed?.origin || !seed.workspaceId || returning.value || sending.value) return
+  returning.value = true
+  const seen = session.value
+  try {
+    let resumed: TaskSession | undefined
+    if (seen) {
+      try {
+        const last = wbTurns.value.at(-1)
+        const reply = last?.role === 'assistant' && last.status === 'done' ? last.id : undefined
+        resumed = await episodeStep(seed.workspaceId, 'resume', seen.episode, { topic: lesson.current.value?.slice(0, 60), reply })
+      } catch (e: any) {
+        studio.setError(e.message)
+      }
+    }
+    if (disposed || seed.nonce !== stage.whiteboardSeed?.nonce) return
+    if (resumed) {
+      session.value = undefined
+      stage.taskSession = resumed
+    }
+    await returnToTask(studio, stage, seed.workspaceId, seed.origin)
+  } finally { returning.value = false }
+}
 
 const wbThread = computed(() =>
   studio.projected.threads.find((t) => t.id === wbThreadId.value) || null,
@@ -109,6 +158,9 @@ async function launchSeed() {
   const seed = stage.whiteboardSeed
   if (!seed?.quote) return
   const launchNonce = seed.nonce
+  if (session.value) discard(session.value)
+  session.value = undefined
+  returning.value = false
   wbThreadId.value = ''
   sending.value = false
   busy.value = true
@@ -122,6 +174,7 @@ async function launchSeed() {
       return
     }
     const wsId = studio.activeWorkspace?.id || 'ws-default'
+    if (seed.workspaceId && seed.workspaceId !== wsId) return
     const agentId = studio.activeThread?.agentId || studio.draftAgentId
     if (!agentId) throw new Error(tr('请先选择讲解的 Agent'))
     const ag = studio.agents.find((a) => a.id === agentId)
@@ -140,6 +193,19 @@ async function launchSeed() {
     })
     if (disposed || !createdId || stage.whiteboardSeed?.nonce !== launchNonce) return
     wbThreadId.value = createdId
+    if (seed.origin && seed.workspaceId && !stage.taskSession && !seed.origin.path?.startsWith('/')) {
+      try {
+        const opened = await episodeStep(wsId, 'start', undefined, { board: createdId, origin: seed.origin })
+        if (disposed || stage.whiteboardSeed?.nonce !== launchNonce || studio.activeWorkspaceId !== wsId) {
+          discard(opened)
+          return
+        }
+        session.value = opened
+      } catch (e: any) {
+        if (disposed || stage.whiteboardSeed?.nonce !== launchNonce || studio.activeWorkspaceId !== wsId) return
+        studio.setError(e.message)
+      }
+    }
     const prompt = buildInitialWhiteboardPrompt({
       quote: seed.quote,
       surroundingContext: seed.surroundingContext,
@@ -167,6 +233,7 @@ async function sendFollowUp(question: string, mode: 'normal' | 'quiz' | 'analogy
     ? buildRetellWhiteboardPrompt({
         originalSummary: extractTeachingSummary(assistantContents),
         learnerRetell: question.trim(),
+        observe: !!session.value,
         continuity,
       })
     : buildFollowUpWhiteboardPrompt({
@@ -252,6 +319,7 @@ watch(modesOpen, (open) => {
 
 onBeforeUnmount(() => {
   disposed = true
+  if (session.value) discard(session.value)
   setDismissListener(false)
 })
 
@@ -346,6 +414,13 @@ watch(
       </div>
     </div>
 
+    <div v-if="stage.whiteboardSeed?.origin" class="wb-task">
+      <button class="glass-pill-btn" type="button" :disabled="busy || sending || returning" @click="resumeTask">{{ tr('回到原任务') }}</button>
+      <template v-if="session && !retellMode && visibleTurns.length">
+        <button v-for="[intent, label] in taskActions" :key="intent" type="button" class="wb-quiet-pill"
+          :disabled="busy || sending || returning || wbThread?.running" @click="requestHelp(intent)">{{ tr(label) }}</button>
+      </template>
+    </div>
     <WhiteboardPath v-if="!retellMode" />
     <div class="wb-body-wrap">
       <div class="wb-glass-top" aria-hidden="true">
@@ -555,6 +630,17 @@ watch(
   flex-shrink: 0;
 }
 
+.wb-task {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  flex: none;
+  padding: 2px 12px;
+}
+.wb-task button { white-space: nowrap; min-height: 36px; flex: none; }
+@media (pointer: coarse) { .wb-task button { min-height: 44px; } }
 .wb-body-wrap {
   position: relative;
   flex: 1;

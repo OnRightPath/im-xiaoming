@@ -40,6 +40,7 @@ export type JournalKind =
   | "learn.retell.logged"
   | "learn.graph.revised"
   | "learn.practice.changed"
+  | "learn.episode.changed"
   | "usage.recorded"
   | "agenda.item.saved"
   | "agenda.occurrence.changed"
@@ -148,6 +149,7 @@ export interface AgendaItem {
   parentId?: string
   source?: AgendaSource
   schedule: AgendaSchedule
+  series?: number
   position: number
   exceptions?: Record<string, AgendaException>
   changes?: Record<string, AgendaSlot>

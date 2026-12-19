@@ -93,7 +93,7 @@ export function newItem(seed: ScheduleSeed = {}, now = new Date()): AgendaItem {
     parentId: seed.parentId, source: seed.source, position: 0, done: false, updatedAt: now.toISOString(),
     schedule: { timezone: localZone, repeat: parsed?.repeat || '', every: 1, slot }, actions: [],
   }
-  if (seed.source?.kind === 'learn' && seed.source.ref.startsWith('goal/v1/')) {
+  if (seed.source?.kind === 'learn' && (seed.source.ref.startsWith('goal/v1/') || seed.source.ref.startsWith('episode/v1/'))) {
     const reviewAt = seed.reviewAt ? new Date(seed.reviewAt) : now
     const tomorrow = shiftDay(now, 1)
     const start = reviewAt > tomorrow ? shiftDay(reviewAt, 0) : tomorrow

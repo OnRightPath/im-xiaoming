@@ -7,7 +7,10 @@ export interface AgentPref {
   autoApprove?: boolean
 }
 
+export type PermissionProfile = 'strict' | 'daily' | 'trusted'
+
 export interface UserPrefs {
+  workspaceApprovals?: Record<string, PermissionProfile>
   activeWorkspaceId?: string
   railFilterWorkspaceId?: string
   activeThreadByWorkspace?: Record<string, string>

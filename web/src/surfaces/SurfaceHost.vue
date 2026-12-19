@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { lastFileChange } from '@/kernel/workspaceEvents'
 import { t as tr } from '@/i18n'
 import { usePreviewRecovery } from '@/surfaces/usePreviewRecovery'
 import { computed, defineAsyncComponent, onBeforeUnmount, onErrorCaptured, onMounted, ref, watch } from 'vue'
@@ -28,23 +27,26 @@ import {
   X,
 } from 'lucide-vue-next'
 import UploadProgressBar from '@/components/UploadProgressBar.vue'
-import { apiGet, apiPostForm, dispatchCommand, isAbortError, type UploadProgress } from '@/kernel/protocol'
-import { PartialUploadError } from '@/kernel/upload'
+import { dispatchCommand } from '@/kernel/protocol'
 import type { FileNode } from '@/kernel/types'
 import ExecutionDock from '@/pointing/ExecutionDock.vue'
 import SymbolActionBar from '@/pointing/SymbolActionBar.vue'
 import { describeAnchorTarget, type PointIntent, type PointPick } from '@/pointing/types'
 import { usePointing } from '@/pointing/usePointing'
+import TaskReview from '@/learning/TaskReview.vue'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { handleEnterKey } from '@/utils/imeGuard'
-import { registerCommand } from '@/shortcuts/registry'
-import { runLocalShortcut } from '@/shortcuts/registry'
+import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 import { fileDownloadUrl } from '@/utils/fileRenderers'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import CanvasMore from './CanvasMore.vue'
 import { deleteDirectTextTarget } from './directDelete'
+import { useCanvasDirectory } from './useCanvasDirectory'
+import { useCanvasFile } from './useCanvasFile'
+import { queryFile } from './useFilePreview'
+
 const ArchiveSurface = defineAsyncComponent(() => import('./ArchiveSurface.vue'))
 const PatchSurface = defineAsyncComponent(() => import('./PatchSurface.vue'))
 const DiffSurface = defineAsyncComponent(() => import('./DiffSurface.vue'))
@@ -63,49 +65,25 @@ const patchTurn = computed(() => studio.activePatchId
 const stage = useStageStore()
 const scratch = useScratchStore()
 
-const currentDir = ref('')
-const entries = ref<FileNode[]>([])
-const dirOpen = ref(!studio.activeFilePath)
+const directory = useCanvasDirectory()
+const {
+  currentDir, entries, dirOpen, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
+  uploadProgress, uploadingMeta, uploadFiles, cancelUpload,
+} = directory
+const {
+  content: fileContent, kind: fileKind, rawUrl: fileRawUrl, previewUrl: filePreviewUrl,
+  fileSize, fileFormat, docxDoc, archiveListing, fileWorkspaceId, targetLine, positionWarning,
+  fileError, loadingFile, saving, baseVersion, hasInlineContent, preferSource, aiUpdatedBadge,
+  isWebArtifact, isTextSpreadsheet, isReadOnlyExternal, openFileInternal, handleDirectEdit,
+  clearFile, fileGeneration, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
+} = useCanvasFile(directory)
 const drawerMenuOpen = ref(false)
 const drawerMenuAnchorEl = ref<HTMLElement | null>(null)
-const fileContent = ref('')
-const hasInlineContent = ref(false)
-const fileKind = ref<'text' | 'docx' | 'office' | 'spreadsheet' | 'archive' | 'image' | 'pdf' | 'audio' | 'video' | 'binary'>('text')
-const fileRawUrl = ref('')
-const filePreviewUrl = ref('')
-const fileFormat = ref('')
-const fileSize = ref(0)
-const docxDoc = ref<any>(null)
-const archiveListing = ref<any>(null)
-const fileWorkspaceId = ref('')
-const targetLine = ref<number | null>(null)
-const fileError = ref('')
 const { canReload, reloadPage } = usePreviewRecovery(fileError)
-const loadingFile = ref(false)
-const saving = ref(false)
 const creating = ref(false)
 let workspaceVersion = 0
-let fileVersion = 0
-let baseVersion: string | undefined
-const draftDirty = ref(false)
-let saveVersion = 0
-const preferSource = ref(false)
-const aiUpdatedBadge = ref(false)
 const createMode = ref<null | 'file' | 'dir'>(null)
 const newPath = ref('')
-const dragOver = ref(false)
-const uploadInputEl = ref<HTMLInputElement | null>(null)
-const uploading = ref(false)
-const uploadWarning = ref('')
-const uploadProgress = ref<UploadProgress | null>(null)
-const uploadingMeta = ref({ count: 0, firstName: '' })
-let uploadAbortCtrl: AbortController | null = null
-let loadDirAbortCtrl: AbortController | null = null
-let loadDirSeq = 0
-let openFileAbortCtrl: AbortController | null = null
-let openFileSeq = 0
-let aiUpdatedTimer: ReturnType<typeof setTimeout> | null = null
-let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null
 const reopenNote = ref('')
 
 onErrorCaptured((err) => {
@@ -114,11 +92,6 @@ onErrorCaptured((err) => {
   return false
 })
 
-const isWebArtifact = computed(() => /\.(html|htm|svg)$/i.test(studio.activeFilePath))
-const isTextSpreadsheet = computed(
-  () => fileKind.value === 'spreadsheet' && hasInlineContent.value && /\.(csv|tsv)$/i.test(studio.activeFilePath),
-)
-const isReadOnlyExternal = computed(() => studio.activeFilePath.startsWith('/'))
 const activeFileName = computed(() => {
   if (!studio.activeFilePath) return ''
   const parts = studio.activeFilePath.split('/').filter(Boolean)
@@ -132,6 +105,9 @@ const pointing = usePointing(
   () => fileContent.value,
 )
 
+watch(loadingFile, loading => {
+  if (loading) pointing.activePick.value = null
+})
 const webPreview = ref<{ reloadPreview(): void } | null>(null)
 const inspect = ref(false)
 const before = ref(false)
@@ -151,160 +127,6 @@ function compareWeb() {
 const focusedAnchor = computed(
   () => pointing.fileAnchors.value.find((a) => a.id === pointing.focusedAnchorId.value) || null,
 )
-
-async function loadDir(dir = currentDir.value) {
-  const wsId = studio.activeWorkspace?.id
-  loadDirAbortCtrl?.abort()
-  const reqSeq = ++loadDirSeq
-  if (!wsId) {
-    loadDirAbortCtrl = null
-    currentDir.value = ''
-    entries.value = []
-    return
-  }
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
-  loadDirAbortCtrl = ctrl
-  try {
-    const res = await apiGet<{ entries: FileNode[] }>(
-      `/api/query/files?workspaceId=${encodeURIComponent(wsId)}&path=${encodeURIComponent(dir)}`,
-      ctrl ? { signal: ctrl.signal } : undefined,
-    )
-    if (reqSeq !== loadDirSeq || studio.activeWorkspace?.id !== wsId) return
-    currentDir.value = dir
-    entries.value = res.entries || []
-  } catch (e: unknown) {
-    if (isAbortError(e) || reqSeq !== loadDirSeq) return
-    throw e
-  } finally {
-    if (loadDirAbortCtrl === ctrl) loadDirAbortCtrl = null
-  }
-}
-
-async function openFileInternal(path: string, isAutoRefresh = false, line?: number, explicitWsId?: string) {
-  const wsId = explicitWsId || studio.activeWorkspace?.id
-  if (!wsId || !path) return
-  openFileAbortCtrl?.abort()
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
-  openFileAbortCtrl = ctrl
-  const reqSeq = ++openFileSeq
-  if (!isAutoRefresh) {
-    fileVersion++
-    draftDirty.value = false
-    saving.value = false
-    pointing.activePick.value = null
-    studio.activeFilePath = ''
-    fileWorkspaceId.value = ''
-    aiUpdatedBadge.value = false
-    loadingFile.value = true
-    fileError.value = ''
-  }
-  try {
-    const res = await apiGet<any>(
-      `/api/query/file?workspaceId=${encodeURIComponent(wsId)}&path=${encodeURIComponent(path)}`,
-      ctrl ? { signal: ctrl.signal } : undefined,
-    )
-    if (reqSeq !== openFileSeq || wsId !== studio.activeWorkspace?.id) return
-    if (isAutoRefresh && draftDirty.value) return
-    if (res.kind === 'dir') {
-      const dirPath = res.path === '.' ? '' : res.path || ''
-      if (!dirPath.startsWith('/')) {
-        await loadDir(dirPath)
-        if (reqSeq !== openFileSeq) return
-        dirOpen.value = true
-      } else {
-        fileError.value = tr("目标为目录：{0}", [dirPath])
-      }
-      return
-    }
-    const resolvedPath = res.path || path
-    const changed = isAutoRefresh && (res.kind === 'text' || res.kind === 'spreadsheet') && typeof res.content === 'string' && res.content !== fileContent.value
-    studio.activeFilePath = resolvedPath
-    fileWorkspaceId.value = wsId
-    baseVersion = res.version
-    fileKind.value = res.kind || 'text'
-    fileRawUrl.value = res.rawUrl || ''
-    filePreviewUrl.value = res.previewUrl || ''
-    fileFormat.value = res.format || ''
-    fileSize.value = Number(res.size || 0)
-    archiveListing.value = res.archive || null
-    const inlineContent = typeof res.content === 'string'
-    if (res.kind === 'docx') {
-      docxDoc.value = res.document || null
-      fileContent.value = ''
-      hasInlineContent.value = false
-    } else if (res.kind === 'text') {
-      docxDoc.value = null
-      fileContent.value = inlineContent ? res.content : ''
-      hasInlineContent.value = inlineContent
-    } else if (res.kind === 'spreadsheet') {
-      docxDoc.value = null
-      fileContent.value = inlineContent ? res.content : ''
-      hasInlineContent.value = inlineContent
-      if (!inlineContent) preferSource.value = false
-    } else {
-      docxDoc.value = null
-      fileContent.value = ''
-      hasInlineContent.value = false
-    }
-    if (!isAutoRefresh) {
-      dirOpen.value = false
-      preferSource.value = false
-      targetLine.value = line && line > 0 ? line : null
-      if (!resolvedPath.startsWith('/') && wsId === studio.activeWorkspace?.id) {
-        const slashIdx = resolvedPath.lastIndexOf('/')
-        const parentDir = slashIdx > 0 ? resolvedPath.slice(0, slashIdx) : ''
-        if (parentDir !== currentDir.value) void loadDir(parentDir).catch(() => {})
-      }
-    }
-    if (changed) {
-      aiUpdatedBadge.value = true
-      if (aiUpdatedTimer) clearTimeout(aiUpdatedTimer)
-      aiUpdatedTimer = setTimeout(() => {
-        aiUpdatedBadge.value = false
-        aiUpdatedTimer = null
-      }, 2800)
-    }
-  } catch (e: any) {
-    if (isAbortError(e) || reqSeq !== openFileSeq) return
-    if (isAutoRefresh) {
-      studio.setError(e?.message || tr("无法加载文件"))
-      return
-    }
-    fileError.value = tr("无法打开 {0}：{1}", [path, e?.message || tr("文件不存在或无权限")])
-  } finally {
-    if (reqSeq === openFileSeq) {
-      loadingFile.value = false
-    }
-  }
-}
-
-async function handleDirectEdit(nextContent: string) {
-  const wsId = fileWorkspaceId.value || studio.activeWorkspace?.id
-  if (!wsId || !studio.activeFilePath || isReadOnlyExternal.value) return
-  if (saving.value || loadingFile.value || !hasInlineContent.value) return
-  const version = fileVersion
-  const save = ++saveVersion
-  // A refresh started before this write has an obsolete copy of the file.
-  openFileAbortCtrl?.abort()
-  openFileSeq++
-  saving.value = true
-  try {
-    const saved = await dispatchCommand<{ version: string }>('workspace.file.write', {
-      workspaceId: wsId,
-      path: studio.activeFilePath,
-      content: nextContent,
-      version: baseVersion,
-    })
-    if (fileVersion === version) {
-      baseVersion = saved.version
-      fileContent.value = nextContent
-    }
-  } catch (e: any) {
-    if (fileVersion === version) studio.setError(e?.message || tr("保存失败"))
-  } finally {
-    if (saveVersion === save) saving.value = false
-  }
-}
 
 async function handleDirectDelete() {
   const pick = pointing.activePick.value
@@ -330,7 +152,11 @@ function handleSendWhiteboard() {
   const quote = pick.target.quote
   const ctx = pick.surroundingContext
   pointing.activePick.value = null
-  studio.openWhiteboardExplain(quote, ctx)
+  const { file, line } = pick.target
+  const index = fileContent.value.indexOf(quote)
+  const unique = index >= 0 && index === fileContent.value.lastIndexOf(quote)
+  const sourceLine = line || (unique ? fileContent.value.slice(0, index).split('\n').length : undefined)
+  studio.openWhiteboardExplain(quote, ctx, { path: file, line: sourceLine, version: baseVersion.value })
 }
 
 async function handleSaveScratch() {
@@ -358,22 +184,16 @@ async function handleReopenFocused() {
   reopenNote.value = ''
 }
 
-function goUp() {
-  const parts = currentDir.value.split('/').filter(Boolean)
-  parts.pop()
-  void loadDir(parts.join('/')).catch(() => {})
-}
-
 async function submitCreate() {
   const wsId = studio.activeWorkspace?.id
   const mode = createMode.value
   const raw = newPath.value.trim().replace(/^\/+/, '').replace(/^\.\//, '').replace(/\/{2,}/g, '/').replace(/\/+$/, '')
   if (!wsId || !mode || !raw || creating.value) return
   const version = workspaceVersion
-  const file = fileVersion
+  const file = fileGeneration()
   const dir = currentDir.value
   const current = () => version === workspaceVersion && dir === currentDir.value &&
-    file === fileVersion && mode === createMode.value
+    file === fileGeneration() && mode === createMode.value
   creating.value = true
   try {
     const target = dir ? `${dir}/${raw}` : raw
@@ -390,7 +210,7 @@ async function submitCreate() {
       }
       let existsRemotely = false
       try {
-        await apiGet(`/api/query/file?workspaceId=${encodeURIComponent(wsId)}&path=${encodeURIComponent(target)}`)
+        await queryFile(wsId, target)
         existsRemotely = true
       } catch (e) {
         // The API returns the OS stat error in its JSON response.
@@ -417,53 +237,6 @@ async function submitCreate() {
   }
 }
 
-async function uploadFiles(fileList: FileList | File[] | null) {
-  const wsId = studio.activeWorkspace?.id
-  const files = fileList ? Array.from(fileList) : []
-  if (!wsId || !files.length || uploading.value) return
-  uploadWarning.value = ''
-  uploading.value = true
-  const totalBytesHint = files.reduce((s, f) => s + (f.size || 0), 0)
-  uploadingMeta.value = { count: files.length, firstName: files[0]?.name || '' }
-  uploadProgress.value = { loaded: 0, total: totalBytesHint, percent: 0, speedBps: 0, phase: 'uploading' }
-  const ctrl = new AbortController()
-  uploadAbortCtrl = ctrl
-  try {
-    const form = new FormData()
-    form.append('workspaceId', wsId)
-    if (currentDir.value) form.append('dir', currentDir.value)
-    for (const f of files) form.append('files', f, f.name)
-    const q = new URLSearchParams({ workspaceId: wsId })
-    if (currentDir.value) q.set('dir', currentDir.value)
-    await apiPostForm(`/api/workspace/upload?${q.toString()}`, form, {
-      totalBytesHint,
-      signal: ctrl.signal,
-      onProgress: (p) => { if (uploadAbortCtrl === ctrl) uploadProgress.value = p },
-    })
-  } catch (e: any) {
-    if (uploadAbortCtrl !== ctrl || ctrl.signal.aborted || isAbortError(e)) return
-    if (!(e instanceof PartialUploadError)) {
-      uploadWarning.value = tr("上传失败：{0}", [e?.message || tr("请重试")])
-      return
-    }
-    uploadWarning.value = e.describe(files.length)
-  } finally {
-    if (uploadAbortCtrl === ctrl) {
-      uploading.value = false
-      uploadProgress.value = null
-      uploadAbortCtrl = null
-      if (uploadInputEl.value) uploadInputEl.value.value = ''
-    }
-  }
-  if (ctrl.signal.aborted || studio.activeWorkspace?.id !== wsId) return
-  // Committed files need a refresh even when the journal could not notify us.
-  try {
-    await loadDir(currentDir.value)
-  } catch {
-    if (!uploadWarning.value) uploadWarning.value = tr("文件已保存，目录刷新失败")
-  }
-}
-
 async function removeFile(item: FileNode) {
   const wsId = studio.activeWorkspace?.id
   if (!wsId) return
@@ -485,10 +258,7 @@ async function removeFile(item: FileNode) {
   }
   if (workspaceVersion !== version) return
   if (studio.activeFilePath === item.path || (item.isDir && studio.activeFilePath.startsWith(item.path + '/'))) {
-    openFileAbortCtrl?.abort()
-    openFileSeq++
-    fileVersion++
-    studio.activeFilePath = ''
+    clearFile()
   }
   await loadDir(currentDir.value)
 }
@@ -497,88 +267,12 @@ watch(
   [() => studio.activeWorkspace?.id, () => studio.sessionEpoch],
   () => {
     workspaceVersion++
-    fileVersion++
-    openFileSeq++
-    openFileAbortCtrl?.abort()
-    uploadAbortCtrl?.abort()
-    uploadAbortCtrl = null
-    uploadWarning.value = ''
-    if (uploadInputEl.value) uploadInputEl.value.value = ''
-    uploading.value = false
-    uploadProgress.value = null
-    loadingFile.value = false
-    saving.value = false
     creating.value = false
     createMode.value = null
     newPath.value = ''
-    fileContent.value = ''
-    fileError.value = ''
-    if (eventRefreshTimer) clearTimeout(eventRefreshTimer)
-    fileWorkspaceId.value = ''
-    studio.activeFilePath = ''
-    hasInlineContent.value = false
-    preferSource.value = false
-    currentDir.value = ''
-    entries.value = []
-    dirOpen.value = true
-    if (stage.activeSpoke === 'canvas') {
-      void loadDir('').catch(() => {})
-    }
   },
   { flush: 'sync' },
 )
-
-watch(
-  () => studio.fileOpenRequest,
-  (req) => {
-    if (!req?.path) return
-    // Consume once. Re-entering the canvas must not replay an older link.
-    studio.fileOpenRequest = null
-    if (req.workspaceId && req.workspaceId !== studio.activeWorkspace?.id) {
-      if (!studio.workspaceById[req.workspaceId]) {
-        studio.activeFilePath = ''
-        fileError.value = tr("工作区不存在")
-        return
-      }
-      // Keep the directory, annotation queue and editing thread in the same workspace.
-      void studio.selectWorkspace(req.workspaceId, { preserveSpoke: 'canvas' })
-    }
-    void openFileInternal(req.path, false, req.line, req.workspaceId)
-  },
-  { immediate: true },
-)
-
-function scheduleSurfaceEventRefresh() {
-  if (eventRefreshTimer) clearTimeout(eventRefreshTimer)
-  eventRefreshTimer = setTimeout(() => {
-    eventRefreshTimer = null
-    if (stage.canvasLens !== 'files') return
-    void loadDir(currentDir.value).catch(() => {})
-    if (studio.activeFilePath && !loadingFile.value && !saving.value && !draftDirty.value) void openFileInternal(studio.activeFilePath, true).catch(() => {})
-  }, 180)
-}
-
-watch(
-  () => studio.lastTurnCompleted?.seq,
-  (seq) => {
-    if (!seq || stage.canvasLens !== 'files') return
-    const done = studio.lastTurnCompleted
-    if (!done) return
-    const wsId = fileWorkspaceId.value || studio.activeWorkspace?.id || ''
-    if (done.workspaceId && wsId && done.workspaceId !== wsId) return
-    if (!done.workspaceId && done.threadId && studio.activeThreadId && done.threadId !== studio.activeThreadId) return
-    scheduleSurfaceEventRefresh()
-  },
-)
-
-watch(
-  () => lastFileChange(studio.projected.recentEvents, fileWorkspaceId.value || studio.activeWorkspace?.id),
-  event => {
-    if (event && stage.canvasLens === 'files') scheduleSurfaceEventRefresh()
-  },
-)
-
-let drawerDismissBound = false
 
 function onDocPointerDown(ev: Event) {
   if (drawerMenuOpen.value && drawerMenuAnchorEl.value && !drawerMenuAnchorEl.value.contains(ev.target as Node)) {
@@ -586,15 +280,10 @@ function onDocPointerDown(ev: Event) {
   }
 }
 
-function setDrawerDismissListener(active: boolean) {
-  if (active === drawerDismissBound || typeof document === 'undefined') return
-  drawerDismissBound = active
-  if (active) document.addEventListener('pointerdown', onDocPointerDown)
-  else document.removeEventListener('pointerdown', onDocPointerDown)
-}
-
-watch(drawerMenuOpen, (open) => {
-  setDrawerDismissListener(open)
+watch(drawerMenuOpen, (open, _, onCleanup) => {
+  if (!open) return
+  document.addEventListener('pointerdown', onDocPointerDown)
+  onCleanup(() => document.removeEventListener('pointerdown', onDocPointerDown))
 })
 
 function startCreateFromMenu(mode: 'file' | 'dir') {
@@ -637,28 +326,16 @@ onMounted(() => {
     }
     return false
   })
-  if (!loadDirSeq) void loadDir('').catch(() => {})
-  if (!loadingFile.value && studio.activeFilePath) void openFileInternal(studio.activeFilePath)
 })
 
 onBeforeUnmount(() => {
   workspaceVersion++
-  fileVersion++
-  uploadAbortCtrl?.abort()
-  uploadAbortCtrl = null
   unregisterApplyShortcut?.()
   unregisterApplyShortcut = null
-  setDrawerDismissListener(false)
   if (unregisterSurfaceCloser) {
     unregisterSurfaceCloser()
     unregisterSurfaceCloser = null
   }
-  loadDirAbortCtrl?.abort()
-  loadDirSeq++
-  openFileAbortCtrl?.abort()
-  openFileSeq++
-  if (aiUpdatedTimer) clearTimeout(aiUpdatedTimer)
-  if (eventRefreshTimer) clearTimeout(eventRefreshTimer)
 })
 </script>
 
@@ -717,6 +394,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <TaskReview v-if="stage.canvasLens === 'files' && stage.taskSession && stage.taskSession.workspaceId === studio.activeWorkspaceId"
+      :key="stage.taskSession.episode.id" :session="stage.taskSession" :saving="saving" :line="targetLine || undefined"
+      :path="studio.activeFilePath"
+      :version="!isReadOnlyExternal && !draftDirty && !loadingFile && hasInlineContent && !showingWeb ? baseVersion : undefined" />
+    <div v-if="draftConflict && stage.canvasLens === 'files'" class="upload-warning" role="alert">
+      <span>{{ tr('已恢复草稿。磁盘内容已变化，请对照阅读后再保存。') }}</span>
+      <button type="button" class="btn btn-sm" :disabled="saving" @click="acceptBaseVersion">{{ tr('已核对，继续编辑') }}</button>
+    </div>
+    <div v-if="positionWarning && stage.canvasLens === 'files' && studio.activeFilePath" class="upload-warning" role="status">
+      <span>{{ positionWarning }}</span>
+      <button type="button" class="icon-btn" :aria-label="tr('关闭')" @click="positionWarning = ''"><X :size="13" /></button>
+    </div>
     <div v-if="uploadWarning && stage.canvasLens === 'files'" class="upload-warning" role="alert">
       <span>{{ uploadWarning }}</span>
       <button type="button" class="icon-btn" :aria-label="tr('关闭')" @click="uploadWarning = ''"><X :size="13" /></button>
@@ -795,7 +484,7 @@ onBeforeUnmount(() => {
             :file-count="uploadingMeta.count"
             :file-name="uploadingMeta.firstName"
             compact
-            @cancel="uploadAbortCtrl?.abort()"
+            @cancel="cancelUpload"
           />
 
           <div class="drawer-entries">
@@ -898,7 +587,10 @@ onBeforeUnmount(() => {
             :target-line="targetLine"
             :read-only="isReadOnlyExternal"
             :saving="saving"
+            :save-blocked="draftConflict"
             @pick="(p) => { pointing.focusedAnchorId.value = ''; pointing.activePick.value = p }"
+            :draft-text="currentDraft?.text"
+            @draft="updateDraft"
             @direct-edit="handleDirectEdit"
             @dirty="draftDirty = $event"
             @focus-anchor="(id) => (pointing.focusedAnchorId.value = id)"
@@ -929,6 +621,7 @@ onBeforeUnmount(() => {
 
           <MediaSurface
             v-else
+            :target-page="targetLine"
             :file-path="studio.activeFilePath"
             :kind="fileKind === 'pdf' || fileKind === 'office' || fileKind === 'image' || fileKind === 'audio' || fileKind === 'video' ? fileKind : 'binary'"
             :raw-url="fileRawUrl"

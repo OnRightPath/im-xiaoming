@@ -1206,10 +1206,12 @@ func TestACPSlashCommandMasksArgumentsWithoutNoticePrefix(t *testing.T) {
 	defer adapter.CloseAll()
 	adapter.SetPrivacyGuard(guard, t.TempDir())
 	adapter.SetPrivacyExecBroker(broker)
-	_, err = adapter.RunTurn(context.Background(), actor.RunRequest{
-		Tenant: testAdminTenant(t), Agent: helperAgentRecord("agent", "private-slash"),
-		ThreadID: "private", Prompt: "/review user@example.com",
-	})
+	req := actor.RunRequest{Tenant: testAdminTenant(t), Agent: helperAgentRecord("agent", "private-slash"), Profile: actor.ProfileChat, ThreadID: "private", Prompt: "/review user@example.com"}
+	// Disabled bwrap cannot supply a PrivacyFS overlay. Verify both policies.
+	_, err = adapter.RunTurn(t.Context(), req)
+	require.ErrorContains(t, err, "PrivacyFS")
+	guard.SetFailClosed(false)
+	_, err = adapter.RunTurn(t.Context(), req)
 	require.NoError(t, err)
 }
 

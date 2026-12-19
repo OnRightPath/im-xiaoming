@@ -82,6 +82,11 @@ func (s *Service) tickAgenda(now time.Time, boot bool) int {
 	}
 	s.agendaMu.Lock()
 	defer s.agendaMu.Unlock()
+	// DueAgenda is paged. Later ticks and index rebuilds can still surface
+	// actions missed while the service was offline.
+	if boot {
+		s.agendaBootTime = now
+	}
 	if boot || !s.lastAgendaCheck.IsZero() && now.Sub(s.lastAgendaCheck) >= 5*time.Minute {
 		s.reconcileAgenda(now, boot)
 	}
@@ -97,9 +102,6 @@ func (s *Service) tickAgenda(now time.Time, boot bool) int {
 			continue
 		}
 		cmd := agenda.Command{ItemID: entry.ItemID, ActionID: entry.ActionID}
-		if boot {
-			cmd.Operation = "boot"
-		}
 		receipt, err := s.claimAgenda(tc, cmd, &entry, now)
 		if err != nil {
 			if errors.Is(err, agenda.ErrConflict) {
@@ -117,6 +119,68 @@ func (s *Service) tickAgenda(now time.Time, boot bool) int {
 		}
 	}
 	return count
+}
+
+// advanceDue validates the indexed entry against the current projection before
+// consuming the occurrence and choosing the next one in the same journal fact.
+func advanceDue(item agenda.Item, action *agenda.Action, due store.AgendaDue, run *agenda.Run, consumed map[string]bool, bootTime time.Time) error {
+	now := run.StartedAt
+	if !action.Enabled || action.NextAt == nil || action.NextAt.After(now) || action.NextAt.UnixMilli() != due.At ||
+		due.Revision != action.Revision || due.Key != item.TriggerKey(*action) || consumed[due.Key] {
+		return agenda.ErrConflict
+	}
+	run.Key, run.Trigger, run.ScheduledAt, run.Position = due.Key, "scheduled", action.NextAt, action.NextPosition
+	late := now.Sub(*run.ScheduledAt)
+	after := now
+	if action.ScheduleKind == "relative" {
+		if consumed == nil {
+			consumed = map[string]bool{}
+		}
+		consumed[due.Key] = true
+		if late < time.Minute {
+			after = *run.ScheduledAt
+		}
+	}
+	if err := planAction(item, action, after, consumed); err != nil {
+		return err
+	}
+	missed := action.MisfirePolicy == store.MisfireSkip && !run.ScheduledAt.After(bootTime)
+	expired := action.GraceMinutes > 0 && late > time.Duration(action.GraceMinutes)*time.Minute
+	if missed || expired {
+		run.Status = "skipped"
+		run.Summary = "已错过执行时间"
+	}
+	return nil
+}
+
+func prepareManualRun(state agenda.State, item agenda.Item, cmd agenda.Command, run *agenda.Run) error {
+	if cmd.Version != item.Version {
+		return agenda.ErrConflict
+	}
+	if cmd.RunID == "" {
+		return nil
+	}
+	previous := state.FindRun(item.ID, cmd.RunID)
+	if previous == nil || previous.ActionID != run.ActionID || !item.CurrentRun(previous) {
+		return agenda.ErrConflict
+	}
+	switch previous.Status {
+	case "uncertain":
+		if cmd.Operation != "confirmed" {
+			return fmt.Errorf("%w: 请先核实未执行", policy.ErrInvalidInput)
+		}
+	case "failed", "cancelled":
+	default:
+		return agenda.ErrConflict
+	}
+	for _, prior := range state.Runs[item.ID] {
+		if prior.Key == previous.Key && prior.Attempt > previous.Attempt {
+			return agenda.ErrConflict
+		}
+	}
+	run.Key, run.Position, run.ScheduledAt, run.Trigger = previous.Key, previous.Position, previous.ScheduledAt, "retry"
+	run.Attempt = previous.Attempt + 1
+	return nil
 }
 
 func (s *Service) claimAgenda(tc *tenant.Context, cmd agenda.Command, due *store.AgendaDue, now time.Time) (agenda.Receipt, error) {
@@ -141,48 +205,11 @@ func (s *Service) claimAgenda(tc *tenant.Context, cmd agenda.Command, due *store
 		run := agenda.Run{ID: "run-" + uuid.NewString(), ItemID: item.ID, ActionID: action.ID, Name: action.Name, Version: item.Version, Revision: action.Revision,
 			Trigger: "manual", Key: "manual/" + cmd.RequestID, Attempt: 1, Position: -1, StartedAt: now, ExpiresAt: now.Add(time.Duration(action.TimeoutSec) * time.Second), Status: "running"}
 		if due != nil {
-			if !action.Enabled || action.NextAt == nil || action.NextAt.After(now) || action.NextAt.UnixMilli() != due.At ||
-				due.Revision != action.Revision || due.Key != item.TriggerKey(*action) || state.Consumed[due.Key] {
-				return "", agenda.Fact{}, agenda.ErrConflict
-			}
-			run.Key, run.Trigger, run.ScheduledAt, run.Position = due.Key, "scheduled", action.NextAt, action.NextPosition
-			if action.ScheduleKind == "relative" {
-				if state.Consumed == nil {
-					state.Consumed = map[string]bool{}
-				}
-				state.Consumed[due.Key] = true
-			}
-			after := now
-			if action.ScheduleKind == "relative" && now.Sub(*run.ScheduledAt) < time.Minute {
-				after = *run.ScheduledAt
-			}
-			if err := planAction(item, action, after, state.Consumed); err != nil {
+			if err := advanceDue(item, action, *due, &run, state.Consumed, s.agendaBootTime); err != nil {
 				return "", agenda.Fact{}, err
 			}
-			if (cmd.Operation == "boot" && action.MisfirePolicy == "skip") || (action.GraceMinutes > 0 && now.Sub(*run.ScheduledAt) > time.Duration(action.GraceMinutes)*time.Minute) {
-				run.Status = "skipped"
-				run.Summary = "已错过执行时间"
-			}
-		} else {
-			if cmd.Version != item.Version {
-				return "", agenda.Fact{}, agenda.ErrConflict
-			}
-			if cmd.RunID != "" {
-				previous := state.FindRun(item.ID, cmd.RunID)
-				if previous == nil || previous.ActionID != action.ID || !item.CurrentRun(previous) || previous.Status != "failed" && previous.Status != "cancelled" && previous.Status != "uncertain" {
-					return "", agenda.Fact{}, agenda.ErrConflict
-				}
-				if previous.Status == "uncertain" && cmd.Operation != "confirmed" {
-					return "", agenda.Fact{}, fmt.Errorf("%w: 请先核实未执行", policy.ErrInvalidInput)
-				}
-				run.Key, run.Position, run.ScheduledAt, run.Trigger = previous.Key, previous.Position, previous.ScheduledAt, "retry"
-				run.Attempt = previous.Attempt + 1
-				for _, prior := range state.Runs[item.ID] {
-					if prior.Key == previous.Key && prior.Attempt >= run.Attempt {
-						return "", agenda.Fact{}, agenda.ErrConflict
-					}
-				}
-			}
+		} else if err := prepareManualRun(state, item, cmd, &run); err != nil {
+			return "", agenda.Fact{}, err
 		}
 		for _, prior := range state.Runs[item.ID] {
 			if prior.ActionID == action.ID && prior.Status == "running" && action.ConcurrencyPolicy != store.ConcurrencyAllow {

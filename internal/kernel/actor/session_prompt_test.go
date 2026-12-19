@@ -57,18 +57,18 @@ func TestPromptHistoryDeferredUntilSessionFallback(t *testing.T) {
 	resumed := request
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = resumed.SelectSessionPrompt(cancelled, false)
+	err = resumed.SelectSessionPrompt(cancelled, false)
 	require.NoError(t, err)
 	require.Nil(t, resumed.buildFresh)
 	require.Equal(t, warm.current, resumed.Prompt)
 	failed := request
-	_, err = failed.SelectSessionPrompt(cancelled, true)
+	err = failed.SelectSessionPrompt(cancelled, true)
 	require.ErrorIs(t, err, context.Canceled)
 	cold, err := prepare(t.Context(), false)
 	require.NoError(t, err)
-	guide, err := request.SelectSessionPrompt(t.Context(), true)
+	err = request.SelectSessionPrompt(t.Context(), true)
 	require.NoError(t, err)
-	require.Equal(t, cold.sentGuide, guide)
+
 	require.Contains(t, cold.current, "question 0")
 	require.Contains(t, cold.current, "示例内容")
 	require.Equal(t, cold.current, request.Prompt)
@@ -90,7 +90,7 @@ func BenchmarkSessionPrompt(bench *testing.B) {
 					bench.Fatal(err)
 				}
 				request := RunRequest{Prompt: prompts.current, buildFresh: prompts.buildFresh}
-				if _, err := request.SelectSessionPrompt(ctx, fresh); err != nil {
+				if err := request.SelectSessionPrompt(ctx, fresh); err != nil {
 					bench.Fatal(err)
 				}
 			}

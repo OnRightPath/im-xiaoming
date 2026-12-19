@@ -115,6 +115,7 @@ export function upsertThreadLocally(
     model: raw.model ?? existing?.model ?? '',
     fastMode: raw.fastMode ?? existing?.fastMode,
     thinkingEffort: raw.thinkingEffort ?? existing?.thinkingEffort ?? 'medium',
+    permissionProfile: raw.permissionProfile ?? existing?.permissionProfile,
     autoApprove: raw.autoApprove ?? existing?.autoApprove ?? false,
     pinned: raw.pinned ?? existing?.pinned ?? false,
     archived: raw.archived ?? existing?.archived ?? false,
@@ -433,7 +434,13 @@ export function reduceEvent(
         if (typeof p.mode === 'string') th.mode = p.mode
         if (typeof p.fastMode === "string") th.fastMode = p.fastMode
         if (typeof p.thinkingEffort === 'string') th.thinkingEffort = p.thinkingEffort
-        if (typeof p.autoApprove === 'boolean') th.autoApprove = p.autoApprove
+        if (typeof p.autoApprove === 'boolean') {
+          th.autoApprove = p.autoApprove
+          th.permissionProfile = undefined
+        }
+        if (p.permissionProfile === 'strict' || p.permissionProfile === 'daily' || p.permissionProfile === 'trusted') {
+          th.permissionProfile = p.permissionProfile
+        }
         if (typeof p.pinned === 'boolean') th.pinned = p.pinned
         if (typeof p.archived === 'boolean') th.archived = p.archived
         if (typeof p.reviewedSeq === 'number' && p.reviewedSeq > (th.reviewedSeq || 0)) {

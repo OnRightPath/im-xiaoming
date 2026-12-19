@@ -28,6 +28,7 @@ type poolKey struct {
 // Adapter implements actor.Transport using pure ACP 1.0 JSON-RPC over stdio,
 // honoring PolicyGate and OS-level bubblewrap sandboxing for non-admin tenants.
 type Adapter struct {
+	native             NativeService
 	profiles           map[string]isolated.Profile
 	profilesFile       string
 	profileEpoch       map[string]uint64
@@ -399,7 +400,7 @@ func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connC
 	if err != nil {
 		return nil, err
 	}
-	wantCfgHash := a.computeConnConfigHash(req.Agent) + policy + revision
+	wantCfgHash := a.computeConnConfigHash(req.Agent) + policy + revision + string(req.Profile)
 	binding := ""
 	if a.agentAuth != nil {
 		binding = a.agentAuth.binding(req.Tenant, req.Agent)

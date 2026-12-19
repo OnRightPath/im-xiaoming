@@ -226,9 +226,9 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	if c.titleOnly || (c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat)) {
 		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
-	if t != nil && t.req.AutoApprove {
+	if t != nil && c.allowOnce(t, req) {
 		for _, opt := range req.Options {
-			if opt.Kind == sdk.PermissionOptionKindAllowOnce || opt.Kind == sdk.PermissionOptionKindAllowAlways {
+			if opt.Kind == sdk.PermissionOptionKindAllowOnce {
 				return sdk.RequestPermissionResponse{
 					Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId}},
 				}, nil

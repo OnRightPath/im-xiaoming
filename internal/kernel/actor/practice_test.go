@@ -31,7 +31,7 @@ func TestPracticeTextAvoidsDrawingGuideAndPinsRecipient(t *testing.T) {
 	require.Contains(t, prompt, req.Content)
 	require.NotContains(t, prompt, inlineWhiteboardGuide)
 	require.Contains(t, prompt, "请用文字回应")
-	require.Contains(t, buildFreshSessionPrompt("", "", req.Content), inlineWhiteboardGuide)
+	require.NotContains(t, buildFreshSessionPrompt("", "", req.Content), inlineWhiteboardGuide)
 	require.Eventually(t, func() bool { return !runtime.IsThreadActive(user.UserID, "th") }, time.Second, time.Millisecond)
 	_, err = j.Append(user, journal.EventTurnUserMessage, "ws", "th", "resume", "user", projection.UserMessage{Content: req.Content, PracticeAgent: "a1", PracticeWorkspace: "ws"})
 	require.NoError(t, err)
@@ -43,9 +43,9 @@ func TestPracticeTextAvoidsDrawingGuideAndPinsRecipient(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, prepared.current, inlineWhiteboardGuide)
 	require.Contains(t, prepared.current, req.Content)
-	recovered, guide, err := prepared.buildFresh(t.Context())
+	recovered, err := prepared.buildFresh(t.Context())
 	require.NoError(t, err)
-	require.False(t, guide)
+
 	require.NotContains(t, recovered, inlineWhiteboardGuide)
 	require.Contains(t, recovered, req.Content)
 	req.PracticeAgent, req.PracticeWorkspace = "", ""

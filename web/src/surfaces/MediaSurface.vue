@@ -12,6 +12,7 @@ const props = withDefaults(
     filePath: string
     kind: 'image' | 'pdf' | 'office' | 'audio' | 'video' | 'binary'
     rawUrl: string
+    targetPage?: number | null
     previewUrl?: string
     format?: string
     fileSize?: number
@@ -165,6 +166,7 @@ watch(
       v-if="kind === 'pdf' && rawUrl"
       :file-path="filePath"
       :src-url="rawUrl"
+      :target-page="targetPage"
       :download-url="rawUrl"
       badge="PDF"
       :enable-pointing="enablePointing"
@@ -175,6 +177,7 @@ watch(
       v-else-if="kind === 'office' && previewUrl"
       :file-path="filePath"
       :src-url="previewUrl"
+      :target-page="targetPage"
       :download-url="rawUrl"
       :badge="`${(format || 'OFFICE').toUpperCase()} → PDF`"
       :loading-text="tr('正在通过 LibreOffice 渲染高保真排版页面…')"

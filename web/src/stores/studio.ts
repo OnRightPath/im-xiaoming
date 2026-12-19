@@ -6,7 +6,7 @@ import { createEmptyState, reduceEvent } from '@/kernel/projector'
 import { apiGet, dispatchCommand, SeqEventStream } from '@/kernel/protocol'
 import type { Agent, AgentMeta, BootstrapPayload, KernelInfo } from '@/kernel/types'
 import { buildThreadPulse, isSameThreadPulse, type ThreadPulseSummary } from '@/utils/threadPulse'
-import { loadUserPrefs, saveAgentPref, saveUserPrefs, type AgentPref } from '@/utils/userPrefs'
+import { loadUserPrefs, saveAgentPref, saveUserPrefs, type AgentPref, type PermissionProfile } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
 import { useStageStore } from './stageStore'
 import { createFileAnnotations } from './fileAnnotations'
@@ -62,6 +62,12 @@ export const useStudioStore = defineStore('studio', () => {
   const draftFastMode = ref<'on' | 'off'>()
   const draftThinkingEffort = ref('')
   const draftAutoApprove = ref(false)
+  const workspaceApprovals = ref<Record<string, PermissionProfile>>({})
+  function rememberWorkspaceApproval(workspaceId: string, profile: PermissionProfile) {
+    if (!workspaceId) return
+    workspaceApprovals.value = { ...workspaceApprovals.value, [workspaceId]: profile }
+    saveUserPrefs(prefUsername(), { workspaceApprovals: workspaceApprovals.value })
+  }
 
   const stage = useStageStore()
   const ui = useUiStore()
@@ -417,6 +423,7 @@ export const useStudioStore = defineStore('studio', () => {
       if (seq !== bootSeq) return
     }
 
+    workspaceApprovals.value = prefs.workspaceApprovals || {}
     const firstAgent = thMod.activeThread.value?.agentId || prefs.lastAgentId || agents.value[0]?.id || ''
     if (firstAgent) {
       draftAgentId.value = firstAgent
@@ -578,6 +585,7 @@ export const useStudioStore = defineStore('studio', () => {
     draftMode.value = ''
     draftFastMode.value = undefined
     draftThinkingEffort.value = ''
+    workspaceApprovals.value = {}
     draftAutoApprove.value = false
     Object.assign(projected, createEmptyState())
     agents.value = []
@@ -660,7 +668,7 @@ export const useStudioStore = defineStore('studio', () => {
     draftMode,
     draftFastMode,
     draftThinkingEffort,
-    draftAutoApprove,
+    draftAutoApprove, workspaceApprovals, rememberWorkspaceApproval,
     threadAutoArchiveDays,
     getAgentPref,
     rememberAgentConfig,

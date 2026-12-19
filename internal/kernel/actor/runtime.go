@@ -77,8 +77,12 @@ type ExecutionScope struct {
 }
 
 type scopeContextKey struct{}
+type backgroundRunKey struct{}
 
 type RunRequest struct {
+	WorkspaceID        string
+	PeerGuide          string
+	Background         bool
 	Scope              ExecutionScope
 	Guest              *GuestRequest
 	IsolationRevision  string
@@ -91,7 +95,8 @@ type RunRequest struct {
 	Profile            Profile
 	Prompt             string
 	FreshSessionPrompt string
-	buildFresh         func(context.Context) (string, bool, error)
+	buildFresh         func(context.Context) (string, error)
+	PermissionProfile  string
 	AutoApprove        bool
 	Mode               string
 	Model              string
@@ -101,7 +106,6 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	FreshSessionGuide  bool
 	Changes            map[string]*runner.File
 	ACPSessionID       string
 	StopReason         string
@@ -168,7 +172,6 @@ type Runtime struct {
 	queueLocks           map[string]*threadQueueLock
 	sessionGen           map[string]uint64
 	pendingAutoTitle     map[string]string
-	wbFullGuideSent      map[string]bool
 	collabGuideSent      map[string]string
 	maxRelayHops         int
 	dequeueMaxRetries    int
@@ -201,7 +204,6 @@ func NewRuntime(
 		queueLocks:       make(map[string]*threadQueueLock),
 		sessionGen:       make(map[string]uint64),
 		pendingAutoTitle: make(map[string]string),
-		wbFullGuideSent:  make(map[string]bool),
 		collabGuideSent:  make(map[string]string),
 		maxRelayHops:     defaultMaxAgentRelayHops,
 	}
@@ -540,6 +542,9 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 		})
 	}
 
+	if run.autoApprove != nil {
+		ctx = context.WithValue(ctx, backgroundRunKey{}, true)
+	}
 	if run.scope.OwnerKind != "" {
 		ctx = context.WithValue(ctx, scopeContextKey{}, run.scope)
 	}
@@ -621,7 +626,7 @@ func (r *Runtime) ResetThreadAndRun(tc *tenant.Context, threadID string, fn func
 	r.mu.Unlock()
 
 	r.cancelCurrent(tc.UserID, threadID)
-	r.clearWhiteboardGuideState(tc.UserID, threadID)
+	r.clearCollabGuideState(tc.UserID, threadID)
 	if r.transport != nil {
 		r.transport.ResetThread(tc.UserID, threadID)
 	}
@@ -635,7 +640,7 @@ func (r *Runtime) persistSessionIfCurrent(
 	tc *tenant.Context,
 	workspaceID, threadID, agentID, acpSessionID string,
 	expectedGen uint64,
-	newSession, markFullWBGuide bool,
+	newSession bool,
 	collabSig string,
 ) bool {
 	key := runKey(tc.UserID, threadID)
@@ -658,38 +663,20 @@ func (r *Runtime) persistSessionIfCurrent(
 			return false
 		}
 	}
-	if markFullWBGuide {
-		r.markFullWhiteboardGuideSent(tc.UserID, threadID, agentID)
-	}
 	if collabSig != "" {
 		r.markCollabGuideSent(tc.UserID, threadID, agentID, collabSig)
 	}
 	return true
 }
 
-func wbGuideKey(userID int64, threadID, agentID string) string {
+func collabGuideKey(userID int64, threadID, agentID string) string {
 	return fmt.Sprintf("%d:%s:%s", userID, threadID, agentID)
-}
-
-func (r *Runtime) hasSentFullWhiteboardGuide(userID int64, threadID, agentID string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.wbFullGuideSent[wbGuideKey(userID, threadID, agentID)]
-}
-
-func (r *Runtime) markFullWhiteboardGuideSent(userID int64, threadID, agentID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.wbFullGuideSent) > 4096 {
-		clear(r.wbFullGuideSent)
-	}
-	r.wbFullGuideSent[wbGuideKey(userID, threadID, agentID)] = true
 }
 
 func (r *Runtime) sentCollabGuideSignature(userID int64, threadID, agentID string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.collabGuideSent[wbGuideKey(userID, threadID, agentID)]
+	return r.collabGuideSent[collabGuideKey(userID, threadID, agentID)]
 }
 
 func (r *Runtime) markCollabGuideSent(userID int64, threadID, agentID, sig string) {
@@ -701,18 +688,13 @@ func (r *Runtime) markCollabGuideSent(userID int64, threadID, agentID, sig strin
 	if len(r.collabGuideSent) > 4096 {
 		clear(r.collabGuideSent)
 	}
-	r.collabGuideSent[wbGuideKey(userID, threadID, agentID)] = sig
+	r.collabGuideSent[collabGuideKey(userID, threadID, agentID)] = sig
 }
 
-func (r *Runtime) clearWhiteboardGuideState(userID int64, threadID string) {
+func (r *Runtime) clearCollabGuideState(userID int64, threadID string) {
 	prefix := fmt.Sprintf("%d:%s:", userID, threadID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for k := range r.wbFullGuideSent {
-		if strings.HasPrefix(k, prefix) {
-			delete(r.wbFullGuideSent, k)
-		}
-	}
 	for k := range r.collabGuideSent {
 		if strings.HasPrefix(k, prefix) {
 			delete(r.collabGuideSent, k)
@@ -1194,6 +1176,7 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		}
 	}
 	res, err := r.transport.RunTurn(streamCtx, RunRequest{
+		WorkspaceID: th.WorkspaceID, PeerGuide: formatAgentCollaborationGuide(ag.ID, callablePeers), Background: ctx.Value(backgroundRunKey{}) == true || scope.RunID != "",
 		Scope:              scope,
 		IsolationRevision:  isolationRevision,
 		Guest:              guest,
@@ -1207,12 +1190,12 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		Prompt:             prompts.current,
 		FreshSessionPrompt: prompts.fresh,
 		buildFresh:         prompts.buildFresh,
-		AutoApprove:        th.AutoApprove,
-		Mode:               th.Mode,
-		Model:              modelName,
-		ThinkingEffort:     effort,
-		FastMode:           fastMode,
-		OnEvent:            stream.onEvent,
+		PermissionProfile:  th.PermissionProfile, AutoApprove: th.AutoApprove,
+		Mode:           th.Mode,
+		Model:          modelName,
+		ThinkingEffort: effort,
+		FastMode:       fastMode,
+		OnEvent:        stream.onEvent,
 	})
 	if guest != nil {
 		guest.Progress("")
@@ -1267,7 +1250,6 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		}
 	}
 	newSession := res.ACPSessionID != "" && res.ACPSessionID != prompts.sessionID
-	markFullGuide := prompts.sentGuide || (newSession && res.FreshSessionGuide)
 	collabSigToMark := prompts.sentCollabSig
 	if collabSigToMark == "" && newSession && prompts.freshCollabSig != "" {
 		collabSigToMark = prompts.freshCollabSig
@@ -1278,8 +1260,8 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	// Keep the completed turn and its usage even if session persistence
 	// fails, but do not dispatch another relay against stale session state.
 	sessionCurrent := true
-	if newSession || markFullGuide || collabSigToMark != "" {
-		sessionCurrent = r.persistSessionIfCurrent(tc, th.WorkspaceID, th.ID, ag.ID, res.ACPSessionID, sessionGen, newSession, markFullGuide, collabSigToMark)
+	if newSession || collabSigToMark != "" {
+		sessionCurrent = r.persistSessionIfCurrent(tc, th.WorkspaceID, th.ID, ag.ID, res.ACPSessionID, sessionGen, newSession, collabSigToMark)
 	}
 
 	usage := r.turnUsage(th.ID, ag.ID, modelName, res)

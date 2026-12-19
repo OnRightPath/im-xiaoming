@@ -217,9 +217,12 @@ func (c *connClient) CreateTerminal(_ context.Context, req sdk.CreateTerminalReq
 				return sdk.CreateTerminalResponse{}, err
 			}
 			cmdBin, cmdArgs, cmdDir, cmdEnv = spec.Binary, spec.Args, spec.Dir, spec.Env
-		} else if c.privacyMount != nil {
+		}
+		if c.privacyMount != nil && (c.tc.IsAdmin() || !c.adapter.sandbox.CanIsolate()) {
 			if overlaySpec, ok := c.adapter.sandbox.WrapOverlay(dir, c.privacyMount.MountPoint(), c.privacyMount.SourceDir(), cmdBin, cmdArgs, cmdEnv); ok {
 				cmdBin, cmdArgs, cmdDir, cmdEnv = overlaySpec.Binary, overlaySpec.Args, overlaySpec.Dir, overlaySpec.Env
+			} else {
+				return sdk.CreateTerminalResponse{}, errors.New("terminal PrivacyFS overlay unavailable")
 			}
 		}
 	}

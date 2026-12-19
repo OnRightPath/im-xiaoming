@@ -1,6 +1,6 @@
 # 小明的学习内核
 
-[详细设计](learning-architecture.md) · [什么时候需要当前 Agent](learning-agent-budget.md) · [试一节课](learning-budget.html)
+[详细设计](learning-architecture.md) · [量化验收](learning-metrics.md) · [什么时候需要当前 Agent](learning-agent-budget.md) · [试一节课](learning-budget.html)
 
 **让人把有限的注意力用在最值得自己想清楚的事情上。** 小明帮助用户解决眼前的问题，获得以后能独立使用的能力，也陪他探索还没有答案的问题。
 

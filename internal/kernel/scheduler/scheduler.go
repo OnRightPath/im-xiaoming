@@ -73,6 +73,7 @@ type Service struct {
 	sandbox   *sandbox.Engine
 
 	agendaMu        sync.Mutex
+	agendaBootTime  time.Time
 	lastAgendaCheck time.Time
 	mu              sync.Mutex
 	started         bool

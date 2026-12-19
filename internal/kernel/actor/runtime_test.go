@@ -51,7 +51,7 @@ func newFakeTransport() *fakeTransport {
 
 func (f *fakeTransport) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
 	preview := req
-	if _, err := preview.SelectSessionPrompt(ctx, true); err != nil {
+	if err := preview.SelectSessionPrompt(ctx, true); err != nil {
 		return nil, err
 	}
 	f.calls.Add(1)
@@ -849,7 +849,7 @@ type scriptedRelayTransport struct {
 
 func (s *scriptedRelayTransport) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
 	preview := req
-	if _, err := preview.SelectSessionPrompt(ctx, true); err != nil {
+	if err := preview.SelectSessionPrompt(ctx, true); err != nil {
 		return nil, err
 	}
 	idx := int(s.calls.Add(1))

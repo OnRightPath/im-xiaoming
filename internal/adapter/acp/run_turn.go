@@ -395,11 +395,19 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	if req.ThinkingEffort != "" && finalEffort != "" && finalEffort != req.ThinkingEffort {
 		return nil, fmt.Errorf("acp requested thinking effort %q but session switched to %q", req.ThinkingEffort, finalEffort)
 	}
-	freshGuide, err := req.SelectSessionPrompt(ctx, freshSession)
+	err = req.SelectSessionPrompt(ctx, freshSession)
 	if err != nil {
 		return nil, fmt.Errorf("prepare session prompt: %w", err)
 	}
+	if c.privacyWarning != "" && a.privacy.FailClosed() {
+		a.evictIfSame(key, c)
+		c.close()
+		return nil, errors.New(c.privacyWarning)
+	}
 	turn := c.beginTurn(req)
+	if c.privacyWarning != "" && req.Profile == actor.ProfileChat && req.OnEvent != nil {
+		c.emit(actor.StreamEvent{Type: "tool_call", Data: map[string]any{"toolCallId": "privacyfs-warning", "title": c.privacyWarning, "status": "failed", "kind": "other"}})
+	}
 	defer c.endTurn()
 
 	promptText := req.Prompt
@@ -446,7 +454,7 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		return nil, fmt.Errorf("acp prompt: %w", err)
 	}
 	result := turn.snapshot()
-	result.FreshSessionGuide = freshGuide
+
 	c.applyPromptUsageForTurn(turn, result, resp.Usage)
 	result.ACPSessionID = acpSID
 	result.StopReason = stopReason

@@ -44,6 +44,7 @@ type Item struct {
 	ParentID    string            `json:"parentId,omitempty"`
 	Source      *Source           `json:"source,omitempty"`
 	Schedule    Schedule          `json:"schedule"`
+	Series      int               `json:"series,omitempty"`
 	Position    int               `json:"position"`
 	Exceptions  map[int]Exception `json:"exceptions,omitempty"`
 	Changes     map[int]Slot      `json:"changes,omitempty"`

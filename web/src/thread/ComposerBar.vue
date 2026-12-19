@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { useUiStore } from '@/stores/uiStore'
 import type { UploadedFile } from '@/kernel/upload'
-import type { QueueItem } from '@/kernel/types'
 import QuickTools from './QuickTools.vue'
 import DraftComposer from './DraftComposer.vue'
 import ComposerMentionPalette from './ComposerMentionPalette.vue'
 import { useI18n } from '@/i18n'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUp, BookmarkPlus, Check, ChevronDown, Ellipsis, FileText, Loader2, Paperclip, Plus, Square, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import UploadProgressBar from '@/components/UploadProgressBar.vue'
@@ -19,9 +18,12 @@ import { isImeComposingEvent } from '@/utils/imeGuard'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { vibrateTap } from '@/utils/touchHaptics'
 import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
-import { buildEffortChoices, effortColorFor, formatEffortLabel } from './composerEffort'
+import { effortColorFor } from './composerEffort'
 import AccountQuotaStatus from '@/components/AccountQuotaStatus.vue'
-import type { ComposerOpenMenu } from './ComposerPopovers.vue'
+import { useComposerAgent } from './useComposerAgent'
+import { useComposerMenu } from './useComposerMenu'
+import { useComposerQueue } from './useComposerQueue'
+import { useComposerPulse } from './useComposerPulse'
 import { formatFileSize, useComposerUpload } from './useComposerUpload'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 import { shortcutTitle } from '@/shortcuts/preferences'
@@ -42,28 +44,28 @@ const cardEl = ref<HTMLElement | null>(null)
 const inserted = new Map<string, ScratchView>()
 const sending = ref(false)
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
-const shellEl = ref<HTMLElement | null>(null)
-const composerWrapEl = ref<HTMLElement | null>(null)
-const modelTriggerEl = ref<HTMLElement | null>(null)
-const modelMenuStyle = ref<Record<string, string>>({})
-const usageTrigger = ref<HTMLButtonElement | null>(null)
-const mobilePlusTrigger = ref<HTMLButtonElement | null>(null)
 
 const { scheduleResize, resetHeight } = useAutoResizeTextarea(textareaEl, 210)
 
-const openMenu = ref<ComposerOpenMenu>(null)
-const queueExpanded = ref(false)
-const composerImpulse = ref<'idle' | 'sent' | 'queued'>('idle')
-const queueCatchPulse = ref(false)
-const modelUpdatedPulse = ref(false)
-const zapPulseId = ref('')
-const refreshPulse = ref(false)
-let composerImpulseTimer: ReturnType<typeof setTimeout> | null = null
-let queueCatchTimer: ReturnType<typeof setTimeout> | null = null
-let modelPulseTimer: ReturnType<typeof setTimeout> | null = null
-let effortCloseTimer: ReturnType<typeof setTimeout> | null = null
-let zapPulseTimer: ReturnType<typeof setTimeout> | null = null
-let refreshPulseTimer: ReturnType<typeof setTimeout> | null = null
+const activeThread = computed(() => studio.activeThread)
+const {
+  shellEl, composerWrapEl, modelTriggerEl, modelMenuStyle, usageTrigger, mobilePlusTrigger,
+  openMenu, toggleMenu, closeAgentMenu, scheduleMenuClose,
+} = useComposerMenu(restoreChatFocus)
+const {
+  currentAgent, isGroupThread, switchingAgent, modelOption, fastMode, effortChoices,
+  defaultModelValue, defaultEffortValue, savingDefault, currentModelValue, currentModelLabel,
+  currentEffortValue, currentEffortLabel, modeChoices, currentModeValue, currentApproval,
+  modelUpdatedPulse, refreshPulse, toggleFastMode, selectAgent, selectModel, selectThinkingEffort,
+  toggleDefaultModel, toggleDefaultEffort, selectMode, selectApproval, refreshModelOptions,
+} = useComposerAgent(closeAgentMenu, scheduleMenuClose)
+const {
+  queueItems, queueExpanded, queueCatchPulse, zapPulseId, triggerQueueCatch, pendingDirectory,
+  confirmDirectory, reviseQueue, clearQueue, prioritizeQueueItem, removeQueueItem,
+} = useComposerQueue(restoreQueuedDraft)
+const { value: composerImpulse, trigger: pulseComposer } =
+  useComposerPulse<'idle' | 'sent' | 'queued'>('idle', 540)
+
 let unregisterOverlayCloser: (() => void) | null = null
 let unregisterShortcuts: (() => void)[] = []
 
@@ -110,163 +112,11 @@ function onFileDragLeave(e: DragEvent) {
   draggingFiles.value = false
 }
 
-function triggerComposerImpulse(mode: 'sent' | 'queued') {
-  vibrateTap(mode === 'sent' ? 12 : 8)
-  if (composerImpulseTimer) clearTimeout(composerImpulseTimer)
-  const reset = composerImpulse.value !== 'idle'
-  if (reset) {
-    composerImpulse.value = 'idle'
-    void nextTick(() => {
-      composerImpulse.value = mode
-    })
-  } else {
-    composerImpulse.value = mode
-  }
-  composerImpulseTimer = setTimeout(() => {
-    composerImpulse.value = 'idle'
-    composerImpulseTimer = null
-  }, 540)
-}
-
-function triggerQueueCatch() {
-  queueCatchPulse.value = false
-  if (queueCatchTimer) clearTimeout(queueCatchTimer)
-  void nextTick(() => {
-    queueCatchPulse.value = true
-    queueCatchTimer = setTimeout(() => {
-      queueCatchPulse.value = false
-      queueCatchTimer = null
-    }, 420)
-  })
-}
-
-function triggerModelPulse() {
-  modelUpdatedPulse.value = false
-  if (modelPulseTimer) clearTimeout(modelPulseTimer)
-  void nextTick(() => {
-    modelUpdatedPulse.value = true
-    modelPulseTimer = setTimeout(() => {
-      modelUpdatedPulse.value = false
-      modelPulseTimer = null
-    }, 520)
-  })
-}
-
-const activeThread = computed(() => studio.activeThread)
-const switchingAgentThreads = reactive(new Set<string>())
-const switchingAgent = computed(() => switchingAgentThreads.has(activeThread.value?.id || ''))
-const queueItems = computed(() => activeThread.value?.queue || [])
-const meta = computed(() => studio.activeAgentMeta)
-const isGroupThread = computed(() => activeThread.value?.kind === 'group')
-
-const currentAgent = computed(() => {
-  const id = activeThread.value?.agentId || studio.draftAgentId || studio.agents[0]?.id
-  return (id ? studio.agentById.get(id) : null) || studio.agents[0] || null
-})
-
-const modelOption = computed(() =>
-  meta.value?.configOptions?.find((o) => o.id === 'model' || o.category === 'model') || null,
-)
-
-const fastMode = computed(() => {
-  if (isGroupThread.value) return
-  const liveModel = modelOption.value?.currentValue
-  if (liveModel && studio.selectedModel && liveModel !== studio.selectedModel) return
-  const option = meta.value?.configOptions?.find(o => o.id === 'fast-mode')
-  if (!option) return
-  const thread = activeThread.value
-  return ((thread ? thread.fastMode : studio.draftFastMode) || option.currentValue) === 'on'
-})
-
-async function toggleFastMode() {
-  const next = fastMode.value ? 'off' : 'on'
-  const thread = activeThread.value
-  if (!thread) {
-    studio.draftFastMode = next
-    return
-  }
-  try {
-    const { seq } = await dispatchCommand<{ seq: number }>('thread.update', {
-      threadId: thread.id, fastMode: next,
-    })
-    await studio.syncThrough(seq)
-  } catch (error) {
-    studio.setError(error instanceof Error ? error.message : tr('切换高速模式失败'))
-  }
-}
-
-const effortOption = computed(() => {
-  const liveModel = modelOption.value?.currentValue
-  if (liveModel && studio.selectedModel && liveModel !== studio.selectedModel) return null
-  return meta.value?.configOptions?.find(
-    (o) =>
-      o.category === 'thought_level' ||
-      o.id === 'thought_level' ||
-      o.id === 'reasoning_effort' ||
-      o.id === 'thinking_effort' ||
-      o.id === 'effort',
-  ) || null
-})
-
-const effortChoices = computed(() => buildEffortChoices(effortOption.value?.options))
-
-const defaultModelValue = computed(() => currentAgent.value?.defaultModel || '')
-const defaultEffortValue = computed(() => currentAgent.value?.defaultEffort || '')
-const savingDefault = ref(false)
-
-const currentModelValue = computed(() =>
-  studio.selectedModel ||
-  modelOption.value?.currentValue ||
-  '',
-)
-
-const currentModelLabel = computed(() => {
-  const val = currentModelValue.value
-  const match = modelOption.value?.options?.find((m) => m.value === val)
-  return match?.name || val || tr("默认模型")
-})
-
-const currentEffortValue = computed(() =>
-  (activeThread.value ? activeThread.value.thinkingEffort : studio.draftThinkingEffort) ||
-  currentAgent.value?.defaultEffort ||
-  effortOption.value?.currentValue ||
-  '',
-)
-
-const currentEffortLabel = computed(() => {
-  const val = currentEffortValue.value
-  if (!val) return ''
-  const match = effortChoices.value.find((o) => o.value === val)
-  return match?.label || formatEffortLabel(val)
-})
-
-const modeChoices = computed(() => {
-  if (meta.value?.modes?.length) return meta.value.modes
-  const opt = meta.value?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')
-  return opt?.options || []
-})
-
-const currentModeValue = computed(() =>
-  activeThread.value?.mode || studio.draftMode || meta.value?.currentMode || modeChoices.value[0]?.value || '',
-)
-
-const currentAutoApprove = computed(() =>
-  activeThread.value ? Boolean(activeThread.value.autoApprove) : Boolean(studio.draftAutoApprove),
-)
-
 // The right-hand controls (including Stop) stay available even during a run.
 const canCompact = computed(() =>
   !drawerOpen.value && !studio.isMobile && !quotes.value.length && !draft.value && !uploadedFiles.value.length && !uploading.value &&
   !sending.value && !switchingAgent.value && !openMenu.value && !queueItems.value.length &&
   composerImpulse.value === 'idle',
-)
-
-watch(
-  [() => currentAgent.value?.id, () => studio.activeWorkspace?.id, () => studio.selectedModel, () => studio.activeThreadId],
-  ([aid]) => {
-    if (aid) void studio.loadAgentMeta(aid)
-  },
-  { immediate: true },
 )
 
 const slashAgentId = computed(() => {
@@ -570,35 +420,6 @@ watch(() => scratch.dialogueInsert, (item) => {
   insertDraft(item, false)
 })
 
-// Track the anchor only while open. The dialogue can resize independently of the window.
-watch(openMenu, (menu, _, onCleanup) => {
-  const wrap = composerWrapEl.value
-  const trigger = modelTriggerEl.value
-  if (menu !== 'model' || !wrap || !trigger) return
-
-  const sync = () => {
-    const rect = wrap.getBoundingClientRect()
-    modelMenuStyle.value = {
-      '--model-anchor': `${trigger.getBoundingClientRect().left - rect.left}px`,
-      // Leave the menu gap (8px) and a 16px viewport inset above the composer.
-      '--model-space': `${Math.max(0, rect.top - 24)}px`,
-    }
-  }
-  sync()
-  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync)
-  observer?.observe(wrap)
-  observer?.observe(trigger)
-  window.addEventListener('resize', sync)
-  onCleanup(() => {
-    observer?.disconnect()
-    window.removeEventListener('resize', sync)
-  })
-})
-
-function toggleMenu(menu: Exclude<ComposerOpenMenu, null>) {
-  openMenu.value = openMenu.value === menu ? null : menu
-}
-
 function restoreChatFocus() {
   if (!studio.isMobile && !drawerOpen.value) {
     textareaEl.value?.focus({ preventScroll: true })
@@ -626,48 +447,6 @@ function keepComposerFocus(e: MouseEvent) {
     editor.focus({ preventScroll: true })
   }
 }
-
-let dismissListenersBound = false
-
-function onDocPointerDown(e: Event) {
-  if (!openMenu.value) return
-  const target = e.target as Element
-  if ((openMenu.value === 'usage' || openMenu.value === 'quota') && !target.closest('.usage-menu,.usage-trigger,.account-quota-trigger')) {
-    openMenu.value = null
-  } else if (openMenu.value === 'mobile-tools' && !target.closest('.mobile-tools-menu,.mobile-plus-btn')) {
-    openMenu.value = null
-  } else if (target.closest('.nearby')) {
-    return
-  } else if (shellEl.value && !shellEl.value.contains(e.target as Node)) {
-    openMenu.value = null
-  }
-}
-
-function onDocKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && openMenu.value) {
-    const menu = openMenu.value
-    openMenu.value = null
-    if (menu === 'usage') usageTrigger.value?.focus({ preventScroll: true })
-    else if (menu === 'mobile-tools') mobilePlusTrigger.value?.focus({ preventScroll: true })
-    else restoreChatFocus()
-  }
-}
-
-function setDismissListeners(active: boolean) {
-  if (active === dismissListenersBound || typeof document === 'undefined') return
-  dismissListenersBound = active
-  if (active) {
-    document.addEventListener('pointerdown', onDocPointerDown)
-    document.addEventListener('keydown', onDocKeydown)
-  } else {
-    document.removeEventListener('pointerdown', onDocPointerDown)
-    document.removeEventListener('keydown', onDocKeydown)
-  }
-}
-
-watch(openMenu, (menu) => {
-  setDismissListeners(menu !== null)
-})
 
 onMounted(() => {
   const input = textareaEl.value
@@ -702,16 +481,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unregisterShortcuts.forEach(unregister => unregister())
   unregisterShortcuts = []
-  setDismissListeners(false)
   unregisterOverlayCloser?.()
   unregisterOverlayCloser = null
   cancelUpload()
-  if (composerImpulseTimer) clearTimeout(composerImpulseTimer)
-  if (queueCatchTimer) clearTimeout(queueCatchTimer)
-  if (modelPulseTimer) clearTimeout(modelPulseTimer)
-  if (effortCloseTimer) clearTimeout(effortCloseTimer)
-  if (zapPulseTimer) clearTimeout(zapPulseTimer)
-  if (refreshPulseTimer) clearTimeout(refreshPulseTimer)
 })
 
 const hasDraftText = computed(() => (liveInputText.value || draft.value).trim().length > 0)
@@ -752,7 +524,8 @@ async function submit(interrupt = false) {
   uploadedFiles.value = []
   quotes.value = []
   resetHeight()
-  triggerComposerImpulse(wasRunning ? 'queued' : 'sent')
+  vibrateTap(wasRunning ? 8 : 12)
+  pulseComposer(wasRunning ? 'queued' : 'sent')
   if (wasRunning) {
     triggerQueueCatch()
   }
@@ -979,257 +752,13 @@ async function cancelTurn() {
   await dispatchCommand('thread.cancel', { threadId: activeThread.value.id })
 }
 
-watch(
-  () => [activeThread.value?.id, queueItems.value.length] as const,
-  ([id, len], [prevId, prevLen]) => {
-    if (len === 0 || id !== prevId) {
-      queueExpanded.value = false
-    }
-    if (id === prevId && len > (prevLen || 0)) {
-      triggerQueueCatch()
-    }
-  },
-)
-
-const pendingDirectory = computed(() => {
-  const thread = activeThread.value
-  const item = queueItems.value[0]
-  if (!thread?.directory || !item || item.accessId || item.isolatedTargets?.length !== 1 ||
-      item.isolatedTargets[0] !== thread.directory.agent) return
-  return { threadId: thread.id, accessId: thread.directory.id, itemId: item.id, content: item.content }
-})
-
-async function confirmDirectory() {
-  const request = pendingDirectory.value
-  if (!request) return
-  try {
-    await dispatchCommand('thread.directory.confirm', request)
-  } catch {
-    studio.setError(tr('队列已变化，请重新操作'))
+function restoreQueuedDraft(threadId: string, restored: string) {
+  if (studio.activeThreadId === threadId) draft.value = [draft.value, restored].filter(Boolean).join('\n\n')
+  else {
+    const prior = pending.get(threadId) || { text: '', files: [], quotes: [], caret: 0, sources: [] }
+    remember(threadId, { ...prior, text: [prior.text, restored].filter(Boolean).join('\n\n') })
   }
 }
-
-async function reviseQueue(itemId: string, value: string | number, expected: QueueItem[]) {
-  const threadId = activeThread.value?.id
-  if (!threadId) return
-  try {
-    await dispatchCommand('thread.queue.revise', {
-      threadId, itemId, expected,
-      ...(typeof value === 'string' ? { content: value } : { position: value }),
-    })
-  } catch (error) {
-    studio.setError(error instanceof Error && error.message ? error.message : tr('队列已变化，请重新操作'))
-  }
-}
-
-async function clearQueue() {
-  if (!activeThread.value) return
-  const threadId = activeThread.value.id
-  const epoch = studio.sessionEpoch
-  const { seq } = await dispatchCommand<{ seq?: number }>('thread.queue.clear', { threadId })
-  if (!seq || epoch !== studio.sessionEpoch) return
-  scratch.flash(tr('队列已清空'), async () => {
-    const { review } = await dispatchCommand<{ review?: QueueItem[] }>('thread.queue.undo', { threadId, seq })
-    if (!review?.length || epoch !== studio.sessionEpoch) return
-    const restored = review.map(item => item.content).join('\n\n')
-    if (studio.activeThreadId === threadId) draft.value = [draft.value, restored].filter(Boolean).join('\n\n')
-    else {
-      const prior = pending.get(threadId) || { text: '', files: [], quotes: [], caret: 0, sources: [] }
-      remember(threadId, { ...prior, text: [prior.text, restored].filter(Boolean).join('\n\n') })
-    }
-    scratch.flash(tr('队列已变化，内容已放回原会话输入框'))
-  })
-}
-
-async function prioritizeQueueItem(itemId: string, interrupt = false) {
-  if (!activeThread.value || !itemId) return
-  if (interrupt) {
-    zapPulseId.value = itemId
-    if (zapPulseTimer) clearTimeout(zapPulseTimer)
-    zapPulseTimer = setTimeout(() => {
-      zapPulseId.value = ''
-      zapPulseTimer = null
-    }, 340)
-  }
-  triggerQueueCatch()
-  await dispatchCommand('thread.queue.prioritize', {
-    threadId: activeThread.value.id,
-    itemId,
-    interrupt,
-  })
-}
-
-async function removeQueueItem(itemId: string) {
-  if (!activeThread.value || !itemId) return
-  await dispatchCommand('thread.queue.remove', {
-    threadId: activeThread.value.id,
-    itemId,
-  })
-}
-
-async function selectAgent(agentId: string) {
-  if (switchingAgent.value) return
-  openMenu.value = null
-  restoreChatFocus()
-  const pref = studio.getAgentPref(agentId)
-  const nextAgent = studio.agentById.get(agentId)
-  const config = {
-    model: nextAgent?.defaultModel || '',
-    mode: pref.mode || '',
-    thinkingEffort: nextAgent?.defaultEffort || '',
-  }
-  const thread = activeThread.value
-  if (!thread) {
-    studio.draftAgentId = agentId
-    studio.draftModel = ''
-    studio.draftMode = config.mode
-    studio.draftFastMode = undefined
-    studio.draftThinkingEffort = ''
-    studio.rememberAgentConfig(agentId, { mode: config.mode })
-    return
-  }
-  if (thread.agentId === agentId) return
-
-  switchingAgentThreads.add(thread.id)
-  try {
-    const { seq } = await dispatchCommand<{ seq: number }>('thread.update', {
-      threadId: thread.id,
-      agentId,
-      model: config.model,
-      mode: config.mode,
-      thinkingEffort: config.thinkingEffort,
-    })
-    await studio.syncThrough(seq)
-    if (activeThread.value?.id === thread.id && activeThread.value.agentId === agentId) {
-      studio.rememberAgentConfig(agentId, { mode: config.mode })
-    }
-  } catch (error) {
-    studio.setError(error instanceof Error && error.message ? error.message : tr("切换 Agent 失败"))
-  } finally {
-    switchingAgentThreads.delete(thread.id)
-  }
-}
-
-async function selectModel(model: string) {
-  triggerModelPulse()
-  if (!activeThread.value) {
-    studio.draftModel = model
-    return
-  }
-  activeThread.value.model = model
-  await dispatchCommand('thread.update', {
-    threadId: activeThread.value.id,
-    model,
-  })
-}
-
-async function toggleDefaultModel(model: string) {
-  const ag = currentAgent.value
-  if (!ag || savingDefault.value) return
-  const next = ag.defaultModel === model ? '' : model
-  vibrateTap(8)
-  savingDefault.value = true
-  try {
-    await studio.setAgentDefaults(ag.id, { defaultModel: next })
-    if (!activeThread.value) {
-      studio.draftModel = ''
-    }
-    triggerModelPulse()
-  } catch (error) {
-    studio.setError(error instanceof Error && error.message ? error.message : tr("保存默认设定失败"))
-  } finally {
-    savingDefault.value = false
-  }
-}
-
-async function selectThinkingEffort(thinkingEffort: string, opts: { autoClose?: boolean } = {}) {
-  const { autoClose = true } = opts
-  vibrateTap(8)
-  triggerModelPulse()
-  if (activeThread.value) {
-    activeThread.value.thinkingEffort = thinkingEffort
-    void dispatchCommand('thread.update', {
-      threadId: activeThread.value.id,
-      thinkingEffort,
-    })
-  } else {
-    studio.draftThinkingEffort = thinkingEffort
-  }
-  if (effortCloseTimer) {
-    clearTimeout(effortCloseTimer)
-    effortCloseTimer = null
-  }
-  if (autoClose) {
-    effortCloseTimer = setTimeout(() => {
-      if (openMenu.value === 'model') {
-        const active = document.activeElement
-        const shouldRestore = !active || active === document.body || Boolean(composerWrapEl.value?.contains(active))
-        openMenu.value = null
-        if (shouldRestore) restoreChatFocus()
-      }
-      effortCloseTimer = null
-    }, 460)
-  }
-}
-
-async function toggleDefaultEffort(effort: string) {
-  const ag = currentAgent.value
-  if (!ag || savingDefault.value) return
-  const next = ag.defaultEffort === effort ? '' : effort
-  vibrateTap(8)
-  savingDefault.value = true
-  try {
-    await studio.setAgentDefaults(ag.id, { defaultEffort: next })
-    if (!activeThread.value) {
-      studio.draftThinkingEffort = ''
-    }
-    triggerModelPulse()
-  } catch (error) {
-    studio.setError(error instanceof Error && error.message ? error.message : tr("保存默认设定失败"))
-  } finally {
-    savingDefault.value = false
-  }
-}
-
-async function selectMode(mode: string) {
-  if (currentAgent.value) {
-    studio.rememberAgentConfig(currentAgent.value.id, { mode })
-  }
-  if (!activeThread.value) return
-  await dispatchCommand('thread.update', {
-    threadId: activeThread.value.id,
-    mode,
-  })
-}
-
-async function toggleAutoApprove() {
-  const next = !currentAutoApprove.value
-  if (currentAgent.value) {
-    studio.rememberAgentConfig(currentAgent.value.id, { autoApprove: next })
-  }
-  if (!activeThread.value) return
-  await dispatchCommand('thread.update', {
-    threadId: activeThread.value.id,
-    autoApprove: next,
-  })
-}
-
-function refreshModelOptions() {
-  refreshPulse.value = false
-  if (refreshPulseTimer) clearTimeout(refreshPulseTimer)
-  void nextTick(() => {
-    refreshPulse.value = true
-    refreshPulseTimer = setTimeout(() => {
-      refreshPulse.value = false
-      refreshPulseTimer = null
-    }, 520)
-  })
-  if (currentAgent.value) {
-    void studio.loadAgentMeta(currentAgent.value.id, true)
-  }
-}
-
-
 </script>
 
 <template>
@@ -1317,7 +846,7 @@ function refreshModelOptions() {
           :saving-default="savingDefault"
           :mode-choices="modeChoices"
           :current-mode-value="currentModeValue"
-          :current-auto-approve="currentAutoApprove"
+          :current-approval="currentApproval" :draft-approval="!activeThread"
           :probing-agent="studio.probingAgent"
           :refresh-pulse="refreshPulse"
           :model-menu-style="modelMenuStyle"
@@ -1328,7 +857,7 @@ function refreshModelOptions() {
           @select-effort="selectThinkingEffort"
           @toggle-default-effort="toggleDefaultEffort"
           @select-mode="selectMode"
-          @toggle-auto-approve="toggleAutoApprove"
+          @select-approval="selectApproval"
           @refresh-models="refreshModelOptions"
           @trigger-upload="triggerUploadPicker"
           @open-draft="toggleDrawer()"

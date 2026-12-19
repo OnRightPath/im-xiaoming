@@ -248,6 +248,9 @@ async function createItem() {
                     <button type="button" @click="stage.openSchedule({
                       text: scratchText(sc), source: { kind: 'scratch', ref: sc.id, workspaceId: sc.workspaceId }
                     }, studio.isMobile)">{{ tr('加入日程') }}</button>
+                    <button v-if="sc.workspaceId && sc.workspaceId === studio.activeWorkspaceId" type="button"
+                      @click="menu = ''; stage.practiceSeed = { workspaceId: sc.workspaceId, threadId: studio.activeThreadId,
+                        topic: sc.title, graphDraft: { statement: sc.content, source: tr('随记') + ' · ' + sc.id } }">{{ tr('加入知识图谱') }}</button>
                     <button v-if="sc.status === 'open'" type="button" :disabled="scratch.sending"
                       @click="scratch.promoteToDialogue(sc, true)">{{ tr('立即发送') }}</button>
                     <button v-if="sc.status !== 'archived'" type="button" @click="changeStatus(sc)">

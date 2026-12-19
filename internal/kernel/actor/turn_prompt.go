@@ -17,34 +17,34 @@ const workspaceGitStatusTimeout = 250 * time.Millisecond
 func IsSlashCommand(prompt string) bool { return grouprouting.IsSlashCommand(prompt) }
 
 type turnPrompts struct {
-	sessionID      string
-	current        string
-	fresh          string
-	sentGuide      bool
-	buildFresh     func(context.Context) (string, bool, error)
+	sessionID string
+	current   string
+	fresh     string
+
+	buildFresh     func(context.Context) (string, error)
 	sentCollabSig  string
 	freshCollabSig string
 }
 
-func (req *RunRequest) SelectSessionPrompt(ctx context.Context, fresh bool) (bool, error) {
+func (req *RunRequest) SelectSessionPrompt(ctx context.Context, fresh bool) error {
 	build := req.buildFresh
 	req.buildFresh = nil
 	if !fresh {
-		return false, nil
+		return nil
 	}
 	text := req.FreshSessionPrompt
-	var guide bool
+
 	if build != nil {
 		var err error
-		text, guide, err = build(ctx)
+		text, err = build(ctx)
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
 	if strings.TrimSpace(text) != "" {
 		req.Prompt = text
 	}
-	return guide, nil
+	return nil
 }
 
 type promptTimeline struct {
@@ -103,7 +103,8 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	workspaceAnchor := ""
 	collabGuide := ""
 	collabSig := ""
-	if !dedicatedWB {
+	provider, _ := r.transport.(interface{ NativeAvailable() bool })
+	if !dedicatedWB && (provider == nil || !provider.NativeAvailable()) {
 		wsInfo := r.buildWorkspaceContextInfo(ctx, tc, th, cwd)
 		facts := extractThreadFactsInContext(tl.allPrior, wsIndex, allowOutsideRoot, true)
 		workspaceAnchor = formatWorkspaceAnchor(wsInfo, facts)
@@ -127,10 +128,10 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	handoffBlock := formatRelayHandoffBlock(relay)
 
 	systemPrompt := ag.SystemPrompt
-	buildFresh := func(ctx context.Context) (string, bool, error) {
+	buildFresh := func(ctx context.Context) (string, error) {
 		hist, err := history.format(ctx, tl.beforeUser, freshHistoryMaxRunes)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
 		text := assembleSessionPrompt(systemPrompt, collabGuide, workspaceAnchor, hist, prompt, practiceText)
 		if peerSection != "" {
@@ -139,17 +140,16 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		if handoffBlock != "" {
 			text += "\n\n" + handoffBlock
 		}
-		return text, !practiceText && !dedicatedWB && shouldInjectFullInlineWhiteboardGuide(prompt, hist), nil
+		return text, nil
 	}
 	if acpSID == "" {
-		text, guide, err := buildFresh(ctx)
+		text, err := buildFresh(ctx)
 		if err != nil {
 			return turnPrompts{}, err
 		}
-		return turnPrompts{current: text, fresh: text, sentGuide: guide, sentCollabSig: collabSig}, nil
+		return turnPrompts{current: text, fresh: text, sentCollabSig: collabSig}, nil
 	}
 
-	sentFullInlineGuide := false
 	sentCollabSig := ""
 	finalPrompt := prompt
 	var resumePrefix []string
@@ -158,9 +158,6 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	}
 	if practiceText {
 		resumePrefix = append(resumePrefix, practiceTextGuide)
-	} else if shouldUpgradeResumeWithFullWhiteboardGuide(prompt) && !r.hasSentFullWhiteboardGuide(tc.UserID, th.ID, ag.ID) {
-		resumePrefix = append(resumePrefix, inlineWhiteboardGuide)
-		sentFullInlineGuide = true
 	}
 	if collabGuide != "" && r.sentCollabGuideSignature(tc.UserID, th.ID, ag.ID) != collabSig {
 		resumePrefix = append(resumePrefix, collabGuide)
@@ -212,10 +209,10 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	}
 
 	return turnPrompts{
-		sessionID:      acpSID,
-		current:        finalPrompt,
-		buildFresh:     buildFresh,
-		sentGuide:      sentFullInlineGuide,
+		sessionID:  acpSID,
+		current:    finalPrompt,
+		buildFresh: buildFresh,
+
 		sentCollabSig:  sentCollabSig,
 		freshCollabSig: collabSig,
 	}, nil

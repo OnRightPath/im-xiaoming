@@ -146,6 +146,10 @@ func actionConfig(action agenda.Action) agenda.Action {
 
 func (s *Service) prepareActions(tc *tenant.Context, item, previous *agenda.Item, state agenda.State, now time.Time) error {
 	seen := map[string]bool{}
+	seriesChanged := previous == nil || item.Series != previous.Series
+	calendarChanged := seriesChanged || item.Schedule != previous.Schedule || item.Position != previous.Position ||
+		!reflect.DeepEqual(item.Exceptions, previous.Exceptions) || !reflect.DeepEqual(item.Changes, previous.Changes)
+	availabilityChanged := previous == nil || item.Done != previous.Done || item.Deleted
 	for index := range item.Actions {
 		action := &item.Actions[index]
 		var old *agenda.Action
@@ -172,11 +176,11 @@ func (s *Service) prepareActions(tc *tenant.Context, item, previous *agenda.Item
 				action.ContextID = old.ContextID
 			}
 		}
-		relativeChanged := action.ScheduleKind == "relative" && (previous == nil || item.Schedule != previous.Schedule || item.Position != previous.Position || !reflect.DeepEqual(item.Exceptions, previous.Exceptions) || !reflect.DeepEqual(item.Changes, previous.Changes))
-		if unchanged && !relativeChanged && item.Done == previous.Done && !item.Deleted {
+		relative := action.ScheduleKind == "relative"
+		if unchanged && !availabilityChanged && !(relative && calendarChanged) {
 			continue
 		}
-		if !unchanged || item.Done != previous.Done || item.Deleted {
+		if !unchanged || availabilityChanged || (relative && seriesChanged) {
 			action.Revision = item.Version
 		}
 		action.NextAt = nil

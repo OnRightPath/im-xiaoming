@@ -37,6 +37,20 @@ function compare(id: string) {
   target.value = id
   kind.value = '可能相关'
 }
+const freshMention = ref('')
+const suggested = computed(() => {
+  const current = selected.value
+  if (!current || !personal(current.id)) return []
+  const known = new Set([...(route.value?.members ?? []), ...(route.value?.links ?? []).flatMap(r => [r.from, r.to])])
+  const normalize = (text: string) => text.normalize('NFKC').replace(/\s/g, '').toLowerCase()
+  const hint = normalize(freshMention.value === current.id ? props.seed.graphDraft?.related || '' : '')
+  const text = normalize(current.statement)
+  return targets.value.filter(node => {
+    const label = normalize(node.name)
+    return !known.has(node.id) && label.length >= 2 && label !== normalize(current.name)
+      && (label === hint || text.includes(label) || normalize(node.statement).includes(normalize(current.name)) && normalize(current.name).length >= 2)
+  }).slice(0, 3)
+})
 const personal = (id: string) => !id.startsWith('base:')
 const mode = ref((props.seed.reflection || props.seed.graphDraft) && !props.initial ? 'add' : '')
 const name = ref(props.seed.topic ?? '')
@@ -82,7 +96,7 @@ async function add() {
   const id = makeClientId()
   await load(id, { id, action: 'mention', mention: { id, name: name.value.trim(), statement: statement.value.trim(),
     source: source.value.trim(), condition: condition.value.trim() } })
-  if (!error.value) { name.value = statement.value = condition.value = ''; source.value = '我的猜想' }
+  if (!error.value) { freshMention.value = id; name.value = statement.value = condition.value = ''; source.value = '我的猜想' }
 }
 function connect() {
   if (!selected.value || !target.value) return
@@ -151,6 +165,11 @@ onMounted(() => load(props.initial))
           <input v-model="basis" required :placeholder="t('依据或出处')" />
           <button class="primary" :disabled="!target || !basis.trim()">{{ t('保存联系') }}</button>
         </form>
+        <article v-if="!mode" v-for="node in suggested" :key="'candidate-' + node.id">
+          <p>{{ t('可能相关') }} · {{ node.name }} · {{ node.statement }}</p>
+          <small>{{ node.source }}</small>
+          <button @click="compare(node.id)">{{ t('核对联系') }}</button>
+        </article>
         <details v-if="related.length && !mode">
           <summary>{{ t('有同名或原话相同的记录，待核对') }}</summary>
           <article v-for="node in related" :key="node.id">

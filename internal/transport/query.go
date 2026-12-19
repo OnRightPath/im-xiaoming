@@ -57,6 +57,9 @@ func (s *Server) HandleQueryBootstrap(w http.ResponseWriter, r *http.Request, tc
 			}
 		}
 	}
+	sandboxStatus := s.sandbox.Status()
+	sandboxStatus["posture"] = s.sandbox.Posture(tc)
+	sandboxStatus["nativeBroker"] = s.workbench.NativeAvailable()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bootstrap": boot,
 		"agents":    filtered,
@@ -67,7 +70,7 @@ func (s *Server) HandleQueryBootstrap(w http.ResponseWriter, r *http.Request, tc
 			"workspaceRoot":         tc.WorkspaceRoot,
 			"defaultProjectRoot":    defaultProjectRoot,
 			"latestSeq":             boot.Seq,
-			"sandbox":               s.sandbox.Status(),
+			"sandbox":               sandboxStatus,
 			"privacy":               s.privacy.StatusForUser(r.Context(), tc.UserID),
 			"threadAutoArchiveDays": s.workbench.ThreadAutoArchiveDays(),
 		},

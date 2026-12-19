@@ -10,33 +10,18 @@ const (
 	dedicatedWhiteboardFollowUpMarker = "# 白板教学续讲"
 )
 
-// inlineWhiteboardLiteGuide keeps routine coding/Q&A fresh turns compact (~110 tokens)
-// while keeping the agent aware of native whiteboards; full specs are injected automatically
-// on explanation/architecture/simulation turns.
-const inlineWhiteboardLiteGuide = `[im 小明 Native Whiteboard · 轻量提示]
-普通问答、简单代码修改与日常命令直接用简洁 Markdown 回复，不要画图。仅当讲解复杂机制、架构流程、方案对比或动态仿真且图示能显著提升直觉时，可在正文直接内嵌 ` + "`<im-xiaoming-whiteboard title=\"...\">`" + `（无需外包 ` + "```" + `，支持 ` + "`steps`/`draw`/`interactive`/`compare`/`formula`/`cause`/`analogy`/`instance`/`quiz`" + `，SVG 用语义变量 ` + "`--ink`/`--sheet`/`--accent`/`--marker`" + `）。`
-
 // dedicatedWhiteboardRecoveryGuide restores the NDJSON whiteboard schema only if a
 // dedicated whiteboard session has to be rebuilt (e.g. after server restart).
 const dedicatedWhiteboardRecoveryGuide = `[im 小明 Dedicated Whiteboard · NDJSON 恢复规范]
 只输出纯 NDJSON 行（禁止 ` + "```" + ` 代码块）：` + "`{\"t\":\"text\",\"md\":\"...\"}`" + `（≤4 句）与 ` + "`{\"t\":\"view\",\"kind\":\"steps|draw|interactive|compare|formula|instance|cause|analogy|quiz\",...}`" + `。` + "`steps`" + ` 将 ` + "`steps`" + ` 写在 ` + "`svg`" + ` 前，单 SVG 用 ` + "`data-step`" + `/` + "`data-step=\"n-n\"`" + `/` + "`data-say`" + ` 控步；颜色用 ` + "`style`" + ` 语义变量（` + "`--ink`/`--sheet`/`--paper`/`--accent`/`--accent-soft`/`--marker`/`--ok`/`--r-causes`/`--r-contrast`" + `），禁止外链与 ` + "`<script>`" + `（` + "`interactive`" + ` 除外，需自包含零外链并监听 ` + "`wb-theme-change`" + `）。`
 
-var inlineWhiteboardCues = []string{
-	"白板", "画图", "画个", "画一", "图解", "图示", "流程图", "架构图", "示意图", "可视化",
-	"原理", "机制", "架构", "流程", "对比", "区别", "差异", "论文", "推导", "公式",
-	"仿真", "调参", "算法", "教我", "讲透", "讲解", "搞懂", "解释", "怎么工作", "为什么",
-	"交互", "实验", "滑块", "旋钮", "入门", "梳理", "拆解", "类比", "因果", "心智模型",
-	"模型图", "研究路径", "是什么", "概念", "pid",
-	"whiteboard", "diagram", "visualiz", "architecture", "explain", "how does", "how do",
-	"compare", "comparison", "algorithm", "paper", "formula", "simulate", "simulation",
-	"interactive", "slider", "intuition", "mental model", "walkthrough", "teach me",
-	"flowchart", "flow chart",
-}
-
 // Shared with the dedicated studio's whiteboardSpec.ts. Each surface keeps its own wire format.
 //
 //go:embed whiteboard/teaching.md
 var whiteboardTeaching string
+
+//go:embed whiteboard/studio.md
+var studioGuide string
 
 var inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板规范]
 普通问答和代码修改直接用简洁 Markdown。讲解概念、机制、系统架构、算法流程、论文、因果或方案对比时，只有图能显著帮助理解才内嵌白板。默认一张，必要时再加一张辅助图或预测题。
@@ -99,26 +84,6 @@ func isDedicatedWhiteboardPrompt(prompt string) bool {
 		isDedicatedWhiteboardFollowUp(trimmed)
 }
 
-func shouldInjectFullInlineWhiteboardGuide(userPrompt, priorContext string) bool {
-	if strings.Contains(priorContext, "<im-xiaoming-whiteboard") {
-		return true
-	}
-	lower := strings.ToLower(userPrompt)
-	for _, cue := range inlineWhiteboardCues {
-		if strings.Contains(lower, cue) {
-			return true
-		}
-	}
-	return false
-}
-
-func shouldUpgradeResumeWithFullWhiteboardGuide(userPrompt string) bool {
-	if isDedicatedWhiteboardPrompt(userPrompt) {
-		return false
-	}
-	return shouldInjectFullInlineWhiteboardGuide(userPrompt, "")
-}
-
 func buildFreshSessionPrompt(systemPrompt, priorContext, userPrompt string) string {
 	return buildFreshSessionPromptWithWorkspace(systemPrompt, "", priorContext, userPrompt)
 }
@@ -146,10 +111,6 @@ func assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, p
 		}
 	} else if practiceText {
 		prefixParts = append(prefixParts, practiceTextGuide)
-	} else if shouldInjectFullInlineWhiteboardGuide(userPrompt, priorContext) {
-		prefixParts = append(prefixParts, inlineWhiteboardGuide)
-	} else {
-		prefixParts = append(prefixParts, inlineWhiteboardLiteGuide)
 	}
 	if !isDedicatedWhiteboardPrompt(userPrompt) && strings.TrimSpace(collaborationGuide) != "" {
 		prefixParts = append(prefixParts, collaborationGuide)

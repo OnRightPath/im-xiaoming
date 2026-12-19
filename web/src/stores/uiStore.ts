@@ -22,6 +22,7 @@ export interface SelectionDraft {
 
 export interface FileOpenRequest {
   path: string
+  expectedVersion?: string
   line?: number
   workspaceId?: string
   nonce: number

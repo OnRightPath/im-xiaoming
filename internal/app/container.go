@@ -145,17 +145,15 @@ func Build(cfg config.Config) (*Container, error) {
 	})
 	acpAdapter.SetPrivacyGuard(privacyGuard, privacyMountRoot)
 	acpAdapter.SetPrivacyFUSENER(cfg.PrivacyFUSENER)
-	var execBroker *privacyexec.Broker
-	if privacyEnabled || cfg.StudioAgentBin == "" {
-		if brk, brkErr := privacyexec.NewBroker(filepath.Join(cfg.DataDir, "runtime", "privacy-exec.sock"), privacyGuard, sb); brkErr == nil {
-			execBroker = brk
-			addCleanup(func() { execBroker.Close() })
-			acpAdapter.SetPrivacyExecBroker(execBroker)
-		} else {
-			slog.Warn("failed to initialize privacy-exec broker", "err", brkErr, "failClosed", cfg.PrivacyFailClosed)
-			if privacyEnabled && cfg.PrivacyFailClosed {
-				return nil, fmt.Errorf("init privacy-exec broker (fail-closed): %w", brkErr)
-			}
+	// Native MCP also serves sessions without privacy masking.
+	execBroker, brkErr := privacyexec.NewBroker(filepath.Join(cfg.DataDir, "runtime", "privacy-exec.sock"), privacyGuard, sb)
+	if brkErr == nil {
+		addCleanup(func() { execBroker.Close() })
+		acpAdapter.SetPrivacyExecBroker(execBroker)
+	} else {
+		slog.Warn("failed to initialize privacy-exec broker", "err", brkErr, "failClosed", cfg.PrivacyFailClosed)
+		if privacyEnabled && cfg.PrivacyFailClosed {
+			return nil, fmt.Errorf("init privacy-exec broker (fail-closed): %w", brkErr)
 		}
 	}
 	var containerCtrl *privacy.ContainerController
@@ -176,6 +174,7 @@ func Build(cfg config.Config) (*Container, error) {
 	wb.SetPrivacyGuard(privacyGuard)
 	wb.SetSystemController(acpAdapter, containerCtrl, sb)
 	wb.SetScheduler(schedSvc)
+	acpAdapter.SetNativeService(wb)
 	auth := transport.NewAuthService(cfg, ctrl)
 
 	adminUser, err := auth.EnsureBootstrapAdmin()

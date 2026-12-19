@@ -59,6 +59,7 @@ type ThreadView struct {
 	Model               string            `json:"model"`
 	FastMode            string            `json:"fastMode,omitempty"`
 	ThinkingEffort      string            `json:"thinkingEffort"`
+	PermissionProfile   string            `json:"permissionProfile,omitempty"`
 	AutoApprove         bool              `json:"autoApprove"`
 	Pinned              bool              `json:"pinned"`
 	Archived            bool              `json:"archived"`

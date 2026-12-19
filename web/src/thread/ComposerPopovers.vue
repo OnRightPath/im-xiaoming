@@ -8,6 +8,14 @@ import SolarEffortSlider, { type EffortChoice } from '@/components/SolarEffortSl
 import type { Agent, ConfigOption, OptionChoice } from '@/kernel/types'
 import { effortColorFor } from './composerEffort'
 
+import type { PermissionProfile } from '@/utils/userPrefs'
+
+const profiles = [
+  { id: 'strict', name: '严格', detail: '逐次确认 Agent 的审批请求' },
+  { id: 'daily', name: '日常', detail: '放行工作区内明确路径的读取和搜索' },
+  { id: 'trusted', name: '信任', detail: '额外放行普通文件编辑，命令和删除仍需确认' },
+] as const
+
 export type ComposerOpenMenu = null | 'agent' | 'model' | 'usage' | 'quota' | 'mobile-tools'
 
 const props = defineProps<{
@@ -29,7 +37,8 @@ const props = defineProps<{
   savingDefault: boolean
   modeChoices: OptionChoice[]
   currentModeValue: string
-  currentAutoApprove: boolean
+  currentApproval: PermissionProfile
+  draftApproval: boolean
   probingAgent: boolean
   refreshPulse: boolean
   modelMenuStyle: Record<string, string>
@@ -45,7 +54,7 @@ const emit = defineEmits<{
   selectEffort: [value: string, opts: { autoClose?: boolean }]
   toggleDefaultEffort: [value: string]
   selectMode: [mode: string]
-  toggleAutoApprove: []
+  selectApproval: [profile: PermissionProfile]
   refreshModels: []
   triggerUpload: []
   openDraft: []
@@ -330,17 +339,16 @@ const isEffortVisualDefault = computed(
       <div class="popover-sep" />
     </template>
 
-    <div class="popover-label">{{ tr("工具审批") }}</div>
-    <button type="button" class="popover-item approve-row" role="switch" :aria-checked="currentAutoApprove" @click="emit('toggleAutoApprove')">
-      <Zap v-if="currentAutoApprove" :size="13" class="ic-ok" />
-      <Shield v-else :size="13" class="ic-muted" />
+    <div class="popover-label">{{ draftApproval ? tr("本工作区新对话审批") : tr("本对话审批 · 下轮生效") }}</div>
+    <button v-for="profile in profiles" :key="profile.id" type="button"
+      class="popover-item approve-row" :aria-pressed="profile.id === currentApproval"
+      @click="emit('selectApproval', profile.id)">
+      <Shield :size="13" class="ic-muted" />
       <div class="agent-opt-text">
-        <div class="agent-opt-name">{{ currentAutoApprove ? tr("自动放行已开启") : tr("手动确认工具调用") }}</div>
-        <div class="agent-opt-sub">{{ currentAutoApprove ? tr("文件修改与命令无需弹窗确认") : tr("高风险操作前等待你的审批") }}</div>
+        <div class="agent-opt-name">{{ tr(profile.name) }}</div>
+        <div class="agent-opt-sub">{{ tr(profile.detail) }}</div>
       </div>
-      <span class="switch-pill" :class="{ on: currentAutoApprove }">
-        <span class="switch-knob" />
-      </span>
+      <Check v-if="profile.id === currentApproval" :size="13" class="check-ic" />
     </button>
     </template>
   </UsageMenu>

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"im-xiaoming/internal/kernel/native"
 	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
@@ -49,6 +50,8 @@ type ExecResponse struct {
 }
 
 type sessionBinding struct {
+	approve  func(context.Context, ExecRequest) error
+	native   native.Handler
 	tc       *tenant.Context
 	threadID string
 	cwd      string
@@ -92,6 +95,7 @@ func NewBroker(sockPath string, guard *privacy.Guard, sb *sandbox.Engine) (*Brok
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/exec", b.handleExec)
+	mux.HandleFunc("/native", b.handleNative)
 	b.srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -128,6 +132,10 @@ func (b *Broker) Close() {
 
 // RegisterSession mints a random per-connection bearer token strictly scoped to (tc, threadID, cwd).
 func (b *Broker) RegisterSession(tc *tenant.Context, threadID, cwd string) string {
+	return b.RegisterGuardedSession(tc, threadID, cwd, nil)
+}
+
+func (b *Broker) RegisterGuardedSession(tc *tenant.Context, threadID, cwd string, approve func(context.Context, ExecRequest) error) string {
 	if b == nil || tc == nil || threadID == "" {
 		return ""
 	}
@@ -135,7 +143,7 @@ func (b *Broker) RegisterSession(tc *tenant.Context, threadID, cwd string) strin
 	_, _ = rand.Read(raw[:])
 	tok := hex.EncodeToString(raw[:])
 	b.mu.Lock()
-	b.tokens[tok] = sessionBinding{tc: tc, threadID: threadID, cwd: cwd}
+	b.tokens[tok] = sessionBinding{approve: approve, tc: tc, threadID: threadID, cwd: cwd}
 	b.mu.Unlock()
 	return tok
 }
@@ -170,7 +178,7 @@ func (b *Broker) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	auth := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
 	bind, ok := b.lookupToken(auth)
-	if !ok {
+	if !ok || bind.native != nil {
 		writeExecJSON(w, http.StatusUnauthorized, ExecResponse{ExitCode: -1, Error: "invalid privacy-exec session token"})
 		return
 	}
@@ -178,6 +186,12 @@ func (b *Broker) handleExec(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
 		writeExecJSON(w, http.StatusBadRequest, ExecResponse{ExitCode: -1, Error: "invalid json: " + err.Error()})
 		return
+	}
+	if bind.approve != nil {
+		if err := bind.approve(r.Context(), req); err != nil {
+			writeExecJSON(w, 403, ExecResponse{ExitCode: -1, Error: err.Error()})
+			return
+		}
 	}
 	res := b.Execute(r.Context(), bind.tc, bind.threadID, bind.cwd, req)
 	writeExecJSON(w, http.StatusOK, res)

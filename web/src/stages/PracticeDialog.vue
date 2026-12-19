@@ -6,6 +6,8 @@ import { useScratchStore } from '@/stores/scratchStore'
 import { useModalDialog } from '@/utils/useModalDialog'
 import type { PracticeSeed } from '@/stores/stageStore'
 import { t } from '@/i18n'
+import type { Episode } from '@/learning/episode'
+import TaskHistory from '@/learning/TaskHistory.vue'
 import KnowledgePanel from './KnowledgePanel.vue'
 import { usePractice } from './usePractice'
 
@@ -28,12 +30,25 @@ const scratch = useScratchStore()
 const thought = ref('')
 const network = ref(!!props.seed.graphDraft)
 const focus = ref('')
+const candidate = ref<PracticeSeed>()
+function reviewCandidate(e: Episode) {
+  if (!e.hypothesis) return
+  candidate.value = { ...props.seed, topic: e.topic, graphDraft: {
+    statement: e.hypothesis.statement + '\n' + e.hypothesis.probe, related: e.hypothesis.related,
+    source: t('待核对的推测') + ' · ' + e.hypothesis.reply,
+  } }
+  focus.value = ''
+  network.value = true
+}
 const methods = { feedback: '只看反馈', hint: '看提示', example: '看例子' }
 function back() {
   if (preview.value !== undefined) preview.value = undefined
   else if (current.value) show()
   else if (props.seed.graphDraft) close()
-  else network.value = false
+  else {
+    network.value = false
+    candidate.value = undefined
+  }
 }
 const savedThought = ref('')
 const comparing = ref(false)
@@ -72,7 +87,7 @@ const detached = new URLSearchParams(location.search).get('view') === 'whiteboar
           <label><input type="checkbox" v-model="draw" />{{ t('请画图讲解') }}</label>
           <button class="primary" :disabled="!recipient || !preview.trim()" @click="send">{{ t('发送给 {0}', [recipient?.name || '—']) }}</button>
         </template>
-        <KnowledgePanel v-else-if="network && !current" :seed="seed" :draft="thought" :can-ask="!!recipient" :initial="focus"
+        <KnowledgePanel v-else-if="network && !current" :seed="candidate || seed" :draft="thought" :can-ask="!!recipient" :initial="focus"
           @focus="focus = $event" @practice="start($event)" @ask="preview = $event" />
         <template v-else-if="seed.reflection && !current">
           <p class="meta">{{ seed.topic }}</p>
@@ -166,6 +181,8 @@ const detached = new URLSearchParams(location.search).get('view') === 'whiteboar
               <p class="meta">{{ t('上次练到') }}</p>
               <button class="option" @click="show(history[0])">{{ history[0].task.title }} · {{ t(labels[history[0].judgement]) }}<ArrowRight /></button>
             </template>
+            <TaskHistory v-if="!detached" :workspace-id="seed.workspaceId" :can-ask="!!recipient"
+              @close="close" @graph="reviewCandidate" @discuss="preview = $event" />
             <button @click="network = true">{{ t('我的知识图谱') }}<ArrowRight /></button>
             <p class="meta">{{ t('本地练习 · 不调用 Agent') }}</p>
             <button v-for="[id,title] of topics.slice(0,2)" :key="id" class="option" @click="start(id)">{{ t(title) }}<ArrowRight /></button>

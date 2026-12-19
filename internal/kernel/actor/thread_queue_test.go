@@ -1012,18 +1012,18 @@ func TestFailedSessionWriteLeavesGuidesUnsent(t *testing.T) {
 	_, err = db.Exec(`CREATE TRIGGER reject_session BEFORE INSERT ON events
 		WHEN NEW.kind='thread.updated' BEGIN SELECT RAISE(ABORT,'session unavailable'); END`)
 	require.NoError(t, err)
-	save := func() bool { return r.persistSessionIfCurrent(tc, "ws", "th", "a1", "new", 0, true, true, "sig") }
+	save := func() bool { return r.persistSessionIfCurrent(tc, "ws", "th", "a1", "new", 0, true, "sig") }
 	require.False(t, save())
 	send("first")
 	require.Equal(t, []string{"a1"}, calls)
 	st, err := p.StateFor(tc.UserID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, st.UsageSummary().TurnsTotal)
-	require.False(t, r.hasSentFullWhiteboardGuide(tc.UserID, "th", "a1"))
+	require.Empty(t, r.sentCollabGuideSignature(tc.UserID, "th", "a1"))
 	_, err = db.Exec("DROP TRIGGER reject_session")
 	require.NoError(t, err)
 	require.True(t, save())
-	require.True(t, r.hasSentFullWhiteboardGuide(tc.UserID, "th", "a1"))
+	require.Equal(t, "sig", r.sentCollabGuideSignature(tc.UserID, "th", "a1"))
 	send("second")
 	require.Equal(t, []string{"a1", "a1", "peer"}, calls)
 	th, ok := st.GetThread("th")

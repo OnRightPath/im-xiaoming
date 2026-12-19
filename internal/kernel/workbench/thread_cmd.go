@@ -15,27 +15,35 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
 
 func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		WorkspaceID    string   `json:"workspaceId"`
-		Title          string   `json:"title"`
-		Kind           string   `json:"kind"`
-		AgentID        string   `json:"agentId"`
-		Model          string   `json:"model"`
-		Mode           string   `json:"mode"`
-		FastMode       string   `json:"fastMode"`
-		ThinkingEffort string   `json:"thinkingEffort"`
-		AutoApprove    bool     `json:"autoApprove"`
-		GroupMode      string   `json:"groupMode"`
-		GroupHostID    string   `json:"groupHostId"`
-		GroupMembers   []string `json:"groupMembers"`
+		WorkspaceID       string   `json:"workspaceId"`
+		Title             string   `json:"title"`
+		Kind              string   `json:"kind"`
+		AgentID           string   `json:"agentId"`
+		Model             string   `json:"model"`
+		Mode              string   `json:"mode"`
+		FastMode          string   `json:"fastMode"`
+		ThinkingEffort    string   `json:"thinkingEffort"`
+		PermissionProfile string   `json:"permissionProfile"`
+		AutoApprove       bool     `json:"autoApprove"`
+		GroupMode         string   `json:"groupMode"`
+		GroupHostID       string   `json:"groupHostId"`
+		GroupMembers      []string `json:"groupMembers"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.PermissionProfile != "" {
+		if !sandbox.ValidProfile(p.PermissionProfile) {
+			return nil, policy.ErrInvalidInput
+		}
+		p.AutoApprove = false
 	}
 	if p.Kind == "" {
 		p.Kind = "direct"
@@ -123,7 +131,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	id := uuid.NewString()
 	tv := projection.ThreadView{
 		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
-		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, AutoApprove: p.AutoApprove, ThinkingEffort: effort,
+		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: p.PermissionProfile, AutoApprove: p.AutoApprove, ThinkingEffort: effort,
 		FastMode:  p.FastMode,
 		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
 		ACPSessions: map[string]string{},
@@ -140,20 +148,21 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 
 func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		ThreadID       string    `json:"threadId"`
-		WorkspaceID    *string   `json:"workspaceId"`
-		Title          *string   `json:"title"`
-		AgentID        *string   `json:"agentId"`
-		Mode           *string   `json:"mode"`
-		Model          *string   `json:"model"`
-		FastMode       *string   `json:"fastMode"`
-		ThinkingEffort *string   `json:"thinkingEffort"`
-		AutoApprove    *bool     `json:"autoApprove"`
-		Pinned         *bool     `json:"pinned"`
-		Archived       *bool     `json:"archived"`
-		GroupMode      *string   `json:"groupMode"`
-		GroupHostID    *string   `json:"groupHostId"`
-		GroupMembers   *[]string `json:"groupMembers"`
+		ThreadID          string    `json:"threadId"`
+		WorkspaceID       *string   `json:"workspaceId"`
+		Title             *string   `json:"title"`
+		AgentID           *string   `json:"agentId"`
+		Mode              *string   `json:"mode"`
+		Model             *string   `json:"model"`
+		FastMode          *string   `json:"fastMode"`
+		ThinkingEffort    *string   `json:"thinkingEffort"`
+		PermissionProfile *string   `json:"permissionProfile"`
+		AutoApprove       *bool     `json:"autoApprove"`
+		Pinned            *bool     `json:"pinned"`
+		Archived          *bool     `json:"archived"`
+		GroupMode         *string   `json:"groupMode"`
+		GroupHostID       *string   `json:"groupHostId"`
+		GroupMembers      *[]string `json:"groupMembers"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
@@ -227,6 +236,16 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	}
 	if p.AutoApprove != nil {
 		patch["autoApprove"] = *p.AutoApprove
+	}
+	if p.PermissionProfile != nil {
+		if !sandbox.ValidProfile(*p.PermissionProfile) {
+			return nil, policy.ErrInvalidInput
+		}
+		patch["permissionProfile"] = *p.PermissionProfile
+		patch["autoApprove"] = false
+	} else if workspaceSwitched || agentSwitched {
+		patch["permissionProfile"] = sandbox.Strict
+		patch["autoApprove"] = false
 	}
 	if p.Pinned != nil {
 		patch["pinned"] = *p.Pinned
@@ -658,16 +677,16 @@ func (s *Service) threadFork(ctx context.Context, tc *tenant.Context, raw json.R
 		now := time.Now().UTC()
 		newID := uuid.NewString()
 		tv := projection.ThreadView{
-			ID:               newID,
-			WorkspaceID:      src.WorkspaceID,
-			Title:            title,
-			Kind:             src.Kind,
-			AgentID:          src.AgentID,
-			Mode:             src.Mode,
-			Model:            src.Model,
-			ThinkingEffort:   src.ThinkingEffort,
-			FastMode:         src.FastMode,
-			AutoApprove:      src.AutoApprove,
+			ID:                newID,
+			WorkspaceID:       src.WorkspaceID,
+			Title:             title,
+			Kind:              src.Kind,
+			AgentID:           src.AgentID,
+			Mode:              src.Mode,
+			Model:             src.Model,
+			ThinkingEffort:    src.ThinkingEffort,
+			FastMode:          src.FastMode,
+			PermissionProfile: src.PermissionProfile, AutoApprove: src.AutoApprove,
 			GroupMode:        src.GroupMode,
 			GroupHostID:      src.GroupHostID,
 			GroupMembers:     append([]string(nil), src.GroupMembers...),

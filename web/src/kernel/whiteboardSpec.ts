@@ -8,64 +8,12 @@
 
 import whiteboardTeaching from '../../../internal/kernel/actor/whiteboard/teaching.md?raw'
 
-export const WHITEBOARD_ANSWER_SPEC = `# 白板教学回答格式（严格遵守）
+import studioGuide from '../../../internal/kernel/actor/whiteboard/studio.md?raw'
 
-${whiteboardTeaching.trim()}
+export const WHITEBOARD_ANSWER_SPEC = whiteboardTeaching.trim() + '\n\n' + studioGuide.trim()
 
-## 学习进度
-首张主图在 title 后加 "topics" 和 "topic"。topics 按学习顺序列出本次选段的概念短名，最多 12 项，单一概念只列一项。topic 是本轮正在讲的那一项，须与列表原文一致。后续主图只需沿用 topic，进入新概念才更新。局部补讲、实验、测验不改变主线。不要把目录再画进图里。
-
-## 输出格式（NDJSON 行）
-每行一个完整 JSON 对象，不加代码围栏、数组或额外文字。正文所有 text 块合计不超过 4 句。下列示例只展示格式，按问题选一种主图，必要时再加一张辅助图或预测题。需要先澄清卡点时，只输出一句具体问题。
-{"t":"text","md":"用一句话指出眼前要弄清的小问题，或直接解释被问到的对象。"}
-{"t":"view","kind":"steps","title":"本轮要解决的小问题","topics":["当前概念","后续概念"],"topic":"当前概念","alt":"记下画面、颜色和本轮推到哪一步，供追问时沿用","steps":[{"say":"先看已知条件。"},{"say":"只改变一个条件，观察差别。"},{"say":"根据差别推出规律。"}],"svg":"<svg viewBox=\\"0 0 600 420\\">……</svg>"}
-{"t":"text","md":"按需用一句话把刚看到的规律与**真实术语**对应起来。"}
-
-## 核心视图 1：一步步翻 · 边讲边画（kind: "steps"）—— 有先后流程或零件 ≥ 4 个时首选
-像老师在白板上边讲边画：翻一页只出一个有意义的变化（3 到 6 页），讲解那句话直接画在图里、挨着那个变化！
-- 只画**一张完整的 SVG**，通过属性控制逐页显现：
-  - 不标 \`data-step\` 的元素：第 1 页起就存在（底图/初始状态）。
-  - \`data-step="2"\`：第 2 页起出现并一直保留；把同一变化相关的框、箭头、数据用 \`<g data-step="2">\` 包在一起同时出现。
-  - \`data-step="3-3"\`：只在第 3 页出现，翻到第 4 页自动消失——**必须用于两类元素**：① 本页新重点的黄色聚焦框（\`stroke:var(--marker);stroke-width:3;fill:none\`）；② 任何会在下一页被替换/覆盖的内容（如同位置状态值、同位置底部讲解条或逐页独立画面，必须分别标 \`data-step="1-1"\`、\`data-step="2-2"\`，切勿把不同页的内容叠在相同坐标上却不标结束页！）。
-  - \`data-say="2"\`：包住第 2 页画在图里的讲解文字。若各页讲解文字在**互不重叠的不同位置**（如右侧从上到下依次排开），翻到第 3 页起会自动变淡（\`.st-said\`），翻完最后一页从上往下读即完整讲解；若共用同一块讲解区（如底部固定解说栏），务必同时标 \`data-step="2-2"\`（或改用 \`data-say="2-2"\`）让前一页文字翻页时彻底退场。
-- \`steps\` 数组必须写在 \`svg\` 字段前面（方便前端流式渲染），每项只需 \`{"say":"该页图里那句话的纯文本"}\`。
-- 画布尺寸：\`viewBox="0 0 600 高"\`（高度按内容 320~560），不写 \`width\`/\`height\`。字号：图内讲解话 \`15.5\`、代码 \`14.5\`、框内标签 \`14\`、箭头小字 \`13\`。**画放左边，话放右边或下方，提前按「1 个中文字符宽 ≈ 字号」预留空间，绝不压字、压线、出边界！**
-- SVG 不会自动换行，多行文字请用多个 \`<tspan x="..." dy="21">\`。
-
-## 核心视图 2：单张自由模型图（kind: "draw"）—— 讲单个空间关系、结构剖面、前后对比（零件 ≤ 3~4 个）
-{"t":"view","kind":"draw","title":"……","alt":"……","svg":"<svg viewBox=\\"0 0 720 340\\">……</svg>"}
-- \`viewBox="0 0 720 高"\`（高 240~520），标签字号 \`15~16\`，小注 \`14\`，大标题 \`18\`。
-- 最关键一处用黄色 \`var(--marker)\` 或主色 \`var(--accent)\` 点出。
-
-## 核心视图 3：交互实验白板（kind: "interactive"）—— 动态系统、调参直觉、物理/控制/算法仿真首选！
-{"t":"view","kind":"interactive","title":"PID 闭环调参实验台","alt":"可手动拖动 Kp/Ki/Kd 旋钮实时观察阶跃响应与超调变化","height":440,"html":"<style>……</style><div id=\\"app\\">……</div><script>……</script>"}
-- 当讲解 **PID 控制、滤波器、梯度下降、物理仿真、电路、概率分布** 或任何“亲手拧旋钮感受变化”的机制时，直接输出 \`kind: "interactive"\`。
-- \`html\` 必须是**完全自包含**的单段 HTML+CSS+JS（运行在无联网沙箱，严禁外部 CDN/图片/字体），优先用 \`<canvas>\` 或 \`<svg>\` + \`<input type="range">\` 滑块/旋钮 + 2~3 个典型预设按钮 + 实时数值指标（如超调量、稳态误差）。
-- 样式复用语义变量（\`--ink\`/\`--ink-2\`/\`--rule\`/\`--sheet\`/\`--paper\`/\`--accent\`/\`--ok\`/\`--r-causes\`/\`--r-contrast\`）；Canvas 绘图通过 \`getComputedStyle(document.documentElement)\` 读取变量，并监听 \`window.addEventListener('wb-theme-change', draw)\` 自动适配浅/深色主题；切勿给 \`body\` 写 \`100vh\`。
-- 可选调用 \`window.wbAsk('问题文案')\` 让学习者一键把当前参数现象带回对话继续追问。
-
-## SVG 颜色与安全规范（draw 与 steps 通用）
-- 颜色**必须**写在 \`style="..."\` 里并使用语义变量（自动适配浅/深色拟态玻璃主题）：
-  - 文字与线：\`--ink\`（主文字）、\`--ink-2\`（次要字）、\`--ink-3\`（淡字/细线）、\`--rule\`（浅分隔线）
-  - 填充底色：\`--sheet\`（卡片底）、\`--paper\`（画布淡底）、\`--code-bg\`（灰块底）
-  - 强调与语义：\`--accent\`（主色蓝）、\`--accent-soft\`（浅蓝填充）、\`--marker\`（重点高亮黄）、\`--ok\`（绿色/正确）、\`--r-causes\`（橙色/驱动）、\`--r-contrast\`（红色/错误或冲突）
-- 箭头用 \`<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs>\`，页面会自动做 ID 作用域隔离。
-- 禁止 \`<script>\`、\`<style>\`、\`<image>\`、\`<foreignObject>\`、\`<a>\`、外部链接和 \`on*\` 事件属性；单个 SVG 控制在 14KB 以内。
-
-## 辅助结构化视图（按需搭配，包含测验在内，每次至多 2 个视图）
-1. **逐项对比**（对比 2~4 个方案/概念）：
-   {"t":"view","kind":"compare","title":"……","items":[{"name":"方案A"},{"name":"方案B"}],"rows":[{"aspect":"对比维度","values":["完整说明A","完整说明B"]}],"bottom":"一句话本质结论"}
-2. **公式拆解**（涉及数学/算法公式）：
-   {"t":"view","kind":"formula","title":"……","tex":"E = mc^2","parts":[{"sym":"E","means":"能量（大白话解释）"}],"read":"用一句大白话把公式从头读一遍"}
-3. **代码/配置实物标注**（10 行以内关键代码或配置）：
-   {"t":"view","kind":"instance","title":"关键代码","lang":"ts","code":"……","marks":[{"line":3,"note":"这一行真正触发的变化"}]}
-4. **因果与反事实推演**：
-   {"t":"view","kind":"cause","title":"因果链","chain":[{"text":"起点条件"},{"text":"中间机制"},{"text":"最终现象"}],"flip":"反过来想：如果没有第 2 步，会发生什么？"}
-5. **类比与边界**（显式标出类比在哪里失效，防止误解）：
-   {"t":"view","kind":"analogy","title":"生活类比","source":"类比对象","pairs":[{"real":"真术语","like":"对应的日常事物"}],"breaks":"类比失效的边界：真实系统里和这个比喻不同的地方"}
-6. **预测小测验（kind: "quiz"，可选附在最后）**：
-   给出 1 道「换个条件预测结果」的小场景题（不背定义，只考能否用刚搭好的模型推演）：
-   {"t":"view","kind":"quiz","title":"用刚搭好的模型预测一下","question":"如果把 XX 改成 YY，会发生什么？","hint":"回想图里那条核心规律……","answer":"直接给出推演结论与原因（2~3 句）"}`
+const STUDIO_REQUEST = `# 白板教学回答格式（NDJSON）
+请调用 whiteboard_guide（kind="studio"）获取规范，直接输出 NDJSON，不调用白板渲染工具。若工具不可用，每行输出一个 {"t":"text","md":"..."} 或 {"t":"view","kind":"draw","title":"...","topics":["..."],"topic":"...","svg":"..."}，不用代码围栏。`
 
 export const WHITEBOARD_FOLLOWUP_HEADER = `# 白板教学续讲（沿用首轮 NDJSON 白板规范）
 严格只输出 NDJSON 行（{"t":"text","md":"..."} / {"t":"view","kind":"..."}），禁止外包 \`\`\` 代码块；正文 ≤ 4 句且不与图重复；除非要求换类比，否则沿用前图的对象、颜色和布局。遵守 \`data-step\`/\`data-say\` 与 CSS 语义色变量。`
@@ -102,7 +50,7 @@ export function buildInitialWhiteboardPrompt(params: {
   sourceTitle?: string
 }): string {
   const sections = [
-    WHITEBOARD_ANSWER_SPEC,
+    STUDIO_REQUEST,
     params.sourceTitle ? `【来源对话主题】\n${params.sourceTitle}` : '',
     params.surroundingContext
       ? `【来源上下文（帮助你精准理解选中片段所指的具体架构/语境，不要偏题）】\n${params.surroundingContext.slice(0, 1800)}`
@@ -150,12 +98,14 @@ export function buildFollowUpWhiteboardPrompt(params: {
 
 export function buildRetellWhiteboardPrompt(params: {
   learnerRetell: string
+  observe?: boolean
   originalSummary: string
   continuity: VisualContinuityItem[]
 }): string {
   return [
     WHITEBOARD_FOLLOWUP_HEADER,
     RETELL_SPEC_APPENDIX,
+    params.observe ? '仅在复述中有具体分歧时，用一行 text 说出待核对的推测，并附 probe（换一个条件就能区分两种理解的问题）和可选 related（一个与分歧相关的概念名）。例如 {"t":"text","md":"你可能在数不同的读数，也可能在数栏位。","probe":"两个读数都相同时要填几栏？","related":"字段数量"}。不要复述隐私信息，不给能力评级。' : '',
     formatContinuityBlock(params.continuity),
     params.originalSummary ? `【原始白板讲解要点（供核对，可能有误）】\n${params.originalSummary.slice(0, 2000)}` : '',
     `【学习者凭记忆的复述】\n${params.learnerRetell}`,

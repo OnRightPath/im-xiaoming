@@ -8,6 +8,7 @@ import { useStudioStore } from '@/stores/studio'
 import { useScheduleStore } from '@/stores/scheduleStore'
 import { useStageStore } from '@/stores/stageStore'
 import PermissionCard from '@/thread/PermissionCard.vue'
+import TaskHistory from '@/learning/TaskHistory.vue'
 import SlotFields from './SlotFields.vue'
 import { newItem } from './planning'
 
@@ -117,9 +118,15 @@ function proposeDeadline(run: AgendaRun) {
   item.description = [run.summary, run.link].filter(Boolean).join('\n')
   emit('edit', item)
 }
+const reviewId = ref('')
 function followSource() {
   const source = props.item.source
   if (!source) return
+  if (source.kind === 'learn' && source.ref.startsWith('episode/v1/')) {
+    if (!source.workspaceId || source.workspaceId !== studio.activeWorkspaceId) error.value = tr('请先切回原工作区')
+    else reviewId.value = reviewId.value === props.item.id ? '' : props.item.id
+    return
+  }
   if (source.kind === 'learn' && source.ref.startsWith('goal/v1/')) {
     if (!source.workspaceId) error.value = tr('来源已不可用')
     else stage.practiceSeed = { workspaceId: source.workspaceId, recordId: source.ref.slice(8), agendaId: props.item.id }
@@ -145,6 +152,9 @@ function followSource() {
 
 <template>
   <div class="content detail">
+    <TaskHistory v-if="reviewId === item.id && item.source?.workspaceId && item.source.workspaceId === studio.activeWorkspaceId && item.source.ref.startsWith('episode/v1/')"
+      :key="item.id + item.source.ref" :workspace-id="item.source.workspaceId" :agenda-id="item.id"
+      :source-id="item.source.ref.slice(11)" @close="reviewId = ''" />
     <p v-if="item.description" class="description">{{ item.description }}</p>
     <div class="row">
       <small v-if="slot.start">{{ tr('开始') }} {{ slot.start.replace('T', ' ') }}</small>

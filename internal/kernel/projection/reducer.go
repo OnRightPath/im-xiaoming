@@ -244,6 +244,10 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 		}
 		if v, ok := patch["autoApprove"].(bool); ok {
 			t.AutoApprove = v
+			t.PermissionProfile = ""
+		}
+		if v, ok := patch["permissionProfile"].(string); ok {
+			t.PermissionProfile = v
 		}
 		if v, ok := patch["pinned"].(bool); ok {
 			t.Pinned = v

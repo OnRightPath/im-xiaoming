@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { AgendaSource } from '@/kernel/journal.generated'
 import type { Reflection } from '@/kernel/whiteboardReflection'
+import type { TaskAnchor, TaskSession } from '@/learning/episode'
 import type { CanvasLens } from '@/kernel/types'
 
 export type ActiveSpoke = 'none' | 'canvas' | 'whiteboard' | 'scratch' | 'schedule'
@@ -11,7 +12,7 @@ export interface PracticeSeed {
   threadId?: string
   topic?: string
   reflection?: Reflection
-  graphDraft?: { statement: string; source: string }
+  graphDraft?: { statement: string; source: string; related?: string }
   agendaId?: string
   recordId?: string
 }
@@ -27,6 +28,8 @@ export interface ScheduleSeed {
 }
 
 export interface InShellWhiteboardSeed {
+  origin?: TaskAnchor
+  workspaceId?: string
   threadId?: string
   quote: string
   surroundingContext?: string
@@ -55,6 +58,7 @@ export const useStageStore = defineStore('stage', () => {
   const practiceSeed = ref<PracticeSeed | null>(null)
   const scheduleSeed = ref<ScheduleSeed | null>(null)
   const whiteboardSeed = ref<InShellWhiteboardSeed | null>(null)
+  const taskSession = ref<TaskSession | null>(null)
   const pendingApprovalCount = ref(0)
 
   const spokeOpen = computed(() => activeSpoke.value !== 'none')
@@ -191,6 +195,7 @@ export const useStageStore = defineStore('stage', () => {
     practiceSeed.value = null
     scheduleSeed.value = null
     whiteboardSeed.value = null
+    taskSession.value = null
     pendingApprovalCount.value = 0
   }
 
@@ -206,6 +211,7 @@ export const useStageStore = defineStore('stage', () => {
     practiceSeed,
     scheduleSeed,
     whiteboardSeed,
+    taskSession,
     pendingApprovalCount,
     openCanvas,
     openWhiteboard,

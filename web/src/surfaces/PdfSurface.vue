@@ -29,6 +29,7 @@ const props = withDefaults(
   defineProps<{
     filePath: string
     srcUrl: string
+    targetPage?: number | null
     downloadUrl?: string
     badge?: string
     loadingText?: string
@@ -490,6 +491,7 @@ async function loadDocument() {
     await nextTick()
     measureContainer()
     setupObserver()
+    if (props.targetPage && ver === loadVersion) goToPage(props.targetPage)
     scheduleVisibleRenders()
 
     // Hydrate exact dimensions for up to the first 12 pages eagerly; remaining pages update lazily when rendered.

@@ -69,6 +69,9 @@ func (state State) Edit(kind string, cmd Command, now time.Time) (*Item, error) 
 		if previous != nil && draft.Schedule != previous.Schedule {
 			item.Changes = nil
 			if draft.Schedule.Repeat != previous.Schedule.Repeat {
+				// A new recurrence starts at position zero. A move within the
+				// same series must still remember already triggered positions.
+				item.Series++
 				item.Position = 0
 				item.Exceptions = nil
 			}

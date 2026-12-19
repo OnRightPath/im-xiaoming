@@ -48,6 +48,10 @@ CREATE INDEX IF NOT EXISTS idx_events_workspace ON events(workspace_id, seq ASC)
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_tool_events_turn ON events(turn_id, seq ASC) WHERE kind = 'turn.tool';
 
+CREATE INDEX IF NOT EXISTS idx_episode_by_id ON events(workspace_id,json_extract(payload_json,'$.id'),seq)
+ WHERE kind = 'learn.episode.changed';
+CREATE INDEX IF NOT EXISTS idx_episode_by_time ON events(workspace_id,seq)
+ WHERE kind = 'learn.episode.changed';
 CREATE INDEX IF NOT EXISTS idx_learn_graph ON events(workspace_id,seq) WHERE kind = 'learn.graph.revised';
 CREATE INDEX IF NOT EXISTS idx_practice_by_task ON events(workspace_id,json_extract(payload_json,'$.id'),seq)
  WHERE kind = 'learn.practice.changed';

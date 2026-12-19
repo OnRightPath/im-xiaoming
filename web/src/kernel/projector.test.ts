@@ -3,6 +3,19 @@ import { createEmptyState, recomputeUsageWindows, reduceEvent } from './projecto
 import { renderMarkdown } from './markdown'
 
 describe('Event-Sourced Client Projector', () => {
+  it('replays approval profiles and clears them on legacy approval updates', () => {
+    const state = createEmptyState()
+    const base = { threadId: 'th', ts: new Date().toISOString() }
+    reduceEvent(state, { ...base, seq: 1, id: '1', kind: 'thread.created',
+      payload: { id: 'th', workspaceId: 'ws', agentId: 'a', kind: 'direct', permissionProfile: 'daily' } })
+    expect(state.threads[0].permissionProfile).toBe('daily')
+    reduceEvent(state, { ...base, seq: 2, id: '2', kind: 'thread.updated',
+      payload: { autoApprove: false, permissionProfile: 'trusted' } })
+    expect(state.threads[0].permissionProfile).toBe('trusted')
+    reduceEvent(state, { ...base, seq: 3, id: '3', kind: 'thread.updated', payload: { autoApprove: false } })
+    expect(state.threads[0].permissionProfile).toBeUndefined()
+  })
+
   it('keeps background output live until completion and ignores stale activity', () => {
     const state = createEmptyState()
     let seq = 0

@@ -85,6 +85,7 @@ type Service struct {
 	sandbox         *sandbox.Engine
 	scheduler       *scheduler.Service
 
+	episodes        [32]episodeBucket
 	practice        practiceCache
 	practiceClock   func() time.Time
 	autoArchiveDays atomic.Int32
@@ -323,6 +324,8 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.scratchDelete(tc, raw)
 	case "learn.graph":
 		return s.graphCommand(tc, raw)
+	case "learn.episode":
+		return s.episodeCommand(ctx, tc, raw)
 	case "learn.practice":
 		return s.practiceCommand(tc, raw)
 	case "learn.generate":

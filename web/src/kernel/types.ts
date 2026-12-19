@@ -174,6 +174,7 @@ export interface ThreadView {
   model: string
   fastMode?: "on" | "off" | ""
   thinkingEffort: string
+  permissionProfile?: 'strict' | 'daily' | 'trusted'
   autoApprove: boolean
   pinned: boolean
   archived: boolean
@@ -452,6 +453,7 @@ interface EventPayload {
   'learn.topic.upserted': Omit<LearnTopicView, 'updatedAt'>
   'learn.graph.revised': Record<string, never>
   'learn.practice.changed': Record<string, never>
+  'learn.episode.changed': Record<string, never>
   'learn.retell.logged': { topicId: string, attempt: Omit<RetellAttempt, 'createdAt'>, masteryScore: number }
   'usage.recorded': Partial<UsageEntry>
   'agenda.item.saved': AgendaFact
@@ -590,6 +592,8 @@ export interface KernelInfo {
   threadAutoArchiveDays?: number
   sandbox?: {
     mode?: string
+    posture?: string
+    nativeBroker?: boolean
     bwrapPath?: string
     bwrapAvailable?: boolean
     allowUnsandboxedNonAdmin?: boolean

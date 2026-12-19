@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"encoding/json"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -84,6 +85,67 @@ func TestAgendaReminderRaceRebuildAndReplay(t *testing.T) {
 	require.NoError(t, err)
 	recovered, _ := loaded.AgendaSnapshot()
 	require.Equal(t, state, recovered)
+}
+
+func TestAgendaSkipMissedActionsAcrossBootBatches(t *testing.T) {
+	service, _, _, user, _ := setupTestScheduler(t, &fakeActorTransport{})
+	due := time.Now().UTC().Add(time.Hour).Truncate(time.Minute)
+	// Five items span the 128-action query limit. Each has a future
+	// occurrence that must run even with the skip policy.
+	for i := range 5 {
+		item := agenda.Item{Title: "提醒", Schedule: agenda.Schedule{
+			Repeat: "daily", Slot: agenda.Slot{Start: due.Format("2006-01-02T15:04")},
+		}}
+		for range 26 {
+			item.Actions = append(item.Actions, agenda.Action{
+				Enabled: true, ExecutorKind: "reminder", ScheduleKind: "relative",
+				Anchor: "start", MisfirePolicy: store.MisfireSkip,
+			})
+		}
+		_, err := service.AgendaCommand(user, "agenda.save", agenda.Command{RequestID: strconv.Itoa(i), Item: item})
+		require.NoError(t, err)
+	}
+	boot := due.Add(time.Hour)
+	count := service.tickAgenda(boot, true) + service.Tick(boot.Add(time.Second))
+	require.Equal(t, 130, count)
+	for _, item := range agendaState(t, service, user.UserID).Items {
+		for _, action := range item.Actions {
+			require.Nil(t, action.LastSuccess)
+			require.Equal(t, due.AddDate(0, 0, 1), *action.NextAt)
+		}
+	}
+	tomorrow := due.AddDate(0, 0, 1)
+	service.Tick(tomorrow)
+	service.Tick(tomorrow)
+	for _, item := range agendaState(t, service, user.UserID).Items {
+		for _, action := range item.Actions {
+			require.Equal(t, &tomorrow, action.LastSuccess)
+		}
+	}
+}
+
+func TestAgendaNewRecurrenceDoesNotInheritConsumedPositions(t *testing.T) {
+	service, _, _, user, _ := setupTestScheduler(t, &fakeActorTransport{})
+	start := time.Now().UTC().Add(time.Hour).Truncate(time.Minute)
+	item := agenda.Item{
+		Title: "例会", Schedule: agenda.Schedule{Repeat: "daily", Slot: agenda.Slot{Start: start.Format("2006-01-02T15:04")}},
+		Actions: []agenda.Action{{Enabled: true, ExecutorKind: "reminder", ScheduleKind: "relative", Anchor: "start"}},
+	}
+	receipt, err := service.AgendaCommand(user, "agenda.save", agenda.Command{RequestID: "daily", Item: item})
+	require.NoError(t, err)
+	for i := range 3 {
+		require.Equal(t, 1, service.Tick(start.AddDate(0, 0, i)))
+	}
+	weekly := agendaState(t, service, user.UserID).Items[receipt.ItemID].Copy()
+	weekly.Schedule.Repeat = "weekly"
+	first := start.AddDate(0, 0, 7)
+	weekly.Schedule.Slot.Start = first.Format("2006-01-02T15:04")
+	_, err = service.AgendaCommand(user, "agenda.save", agenda.Command{
+		RequestID: "weekly", ItemID: weekly.ID, Version: weekly.Version, Item: weekly,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, service.Tick(first))
+	require.Zero(t, service.Tick(first))
 }
 
 func TestAgendaExpiredOneShotRequiresNewTimeBeforeEnabling(t *testing.T) {

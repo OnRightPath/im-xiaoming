@@ -471,6 +471,9 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         fastMode: fromDraft && opts.kind !== 'group' ? deps.draftFastMode.value : undefined,
         thinkingEffort: chosenEffort,
         autoApprove: chosenAutoApprove,
+        permissionProfile: opts.autoApprove === undefined
+          ? prefs.workspaceApprovals?.[wsId] ?? 'daily'
+          : undefined,
         groupMode: opts.groupMode || 'host',
         groupHostId: opts.groupHostId || '',
         groupMembers: opts.groupMembers || [],
