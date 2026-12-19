@@ -34,24 +34,50 @@ type Route struct {
 	Practice string              `json:"practice,omitempty"`
 }
 
-func (g *KnowledgeGraph) Active() *KnowledgeGraph {
+// Personal keeps course nodes only as endpoints of the learner's own
+// active links. Course prerequisites are not part of the personal graph.
+func (g *KnowledgeGraph) Personal() *KnowledgeGraph {
 	out := NewKnowledgeGraph()
 	for k, m := range g.Mentions {
-		if g.available(k) {
+		if !strings.HasPrefix(k, BasePrefix) && g.available(k) {
 			out.Mentions[k] = m
 		}
 	}
 	for k, r := range g.Relations {
-		if !g.Revoked[k] && g.available(r.From) && g.available(r.To) {
+		if !strings.HasPrefix(k, BasePrefix) && !g.Revoked[k] && g.available(r.From) && g.available(r.To) {
 			out.Relations[k] = r
+			out.Mentions[r.From] = g.Mentions[r.From]
+			out.Mentions[r.To] = g.Mentions[r.To]
 		}
 	}
 	for k, m := range g.Mappings {
 		if !g.Revoked[k] && g.available(m.Left) && g.available(m.Right) {
 			out.Mappings[k] = m
+			out.Mentions[m.Left] = g.Mentions[m.Left]
+			out.Mentions[m.Right] = g.Mentions[m.Right]
 		}
 	}
 	return out
+}
+
+func (g *KnowledgeGraph) Focus(requested string) string {
+	if g.available(requested) {
+		return requested
+	}
+	var personal, linked string
+	for id := range g.Mentions {
+		if strings.HasPrefix(id, BasePrefix) {
+			if linked == "" || id < linked {
+				linked = id
+			}
+		} else if personal == "" || id < personal {
+			personal = id
+		}
+	}
+	if personal != "" {
+		return personal
+	}
+	return linked
 }
 
 func (g *KnowledgeGraph) disputed(id string) bool {

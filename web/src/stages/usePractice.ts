@@ -117,7 +117,7 @@ export function usePractice(seed: PracticeSeed, close: () => void) {
     const data = await command(action, { id: current.value?.task.id, ...(action === 'submit' ? { value: answer.value, external: assisted.value } : {}) })
     if (data.practice?.coaching && changedAt > (data.seq ?? 0)) data.practice.coaching = undefined
     current.value = data.practice
-    if (action === 'submit') answer.value = ''
+    if (action === 'submit' && last.value?.result !== 'conflict') answer.value = ''
   }
   function change(action: 'save' | 'correct' | 'withdraw') {
     return run(async () => {
@@ -136,7 +136,7 @@ export function usePractice(seed: PracticeSeed, close: () => void) {
   function ask() {
     const view = current.value
     if (!view) {
-      preview.value = (seed.topic ? '围绕「' + seed.topic + '」，' : '') + '请用一个换了条件的例子，让我自己试关键一步。保留必要定义，先只问一个问题，等我回答后再指出第一处分歧。'
+      preview.value = (seed.topic ? '围绕「' + seed.topic + '」，' : '') + '请只用我在当前对话里提供的材料出一道题。如果材料不足，先问我想练什么。一次只问一个问题，等我回答后再核对思路。'
       return
     }
     const submitted = view.steps.filter(s => s.answer).at(-1)

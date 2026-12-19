@@ -71,15 +71,87 @@ it('offers the first evening after a suggested review time and lets the user edi
   expect(item.description).toBe('')
 })
 
+it('continues from the latest saved exercise and lets the learner correct an answer without overwriting the first attempt', async () => {
+  setActivePinia(createPinia())
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  const next = { topic: 'axes', reason: '换一组条件' }
+  const history = [{ task: { id: 'saved', title: '轴与位置' }, next, saved: true, judgement: 'ambiguous',
+    steps: [{ id: 'original', kind: 'submit', at: '2026-02-01T00:00:00Z' }] }]
+  const task = { id: 'new', topic: 'axes', title: '轴与位置', question: '按通道、设备、次数填写形状。' }
+  const first = { id: 'first', kind: 'submit', answer: '4,4,5', result: 'conflict', text: '先看第 2 位。' }
+  const second = { id: 'second', kind: 'submit', answer: '4,6,5', result: 'correct', text: '设备放在第二位。' }
+  cmd.mockResolvedValueOnce({ history })
+    .mockResolvedValueOnce({ practice: { task, next, steps: [], judgement: 'unknown' } })
+    .mockResolvedValueOnce({ practice: { task, next, steps: [first], judgement: 'conflict' } })
+    .mockResolvedValueOnce({ practice: { task, next, steps: [first, second], judgement: 'conflict' } })
+    .mockResolvedValue({})
+  const wrapper = mount(PracticeDialog, { props: { seed: { workspaceId: 'ws' } } })
+  const submit = async (answer: string) => {
+    await wrapper.get('input[aria-label="我的答案"]').setValue(answer)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+  }
+  try {
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '接着试')!.trigger('click')
+    await flushPromises()
+    expect(cmd).toHaveBeenLastCalledWith('learn.practice', expect.objectContaining({ action: 'start', id: 'saved', topic: '' }))
+    await submit(first.answer)
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="我的答案"]').element.value).toBe(first.answer)
+    await submit(second.answer)
+    expect(cmd).toHaveBeenLastCalledWith('learn.practice', expect.objectContaining({ action: 'submit', id: 'new', value: second.answer }))
+    expect(wrapper.get('[role="status"]').text()).toContain(second.text)
+    expect(wrapper.text()).toContain('首次作答与题目条件不符')
+    expect(wrapper.find('form').exists()).toBe(false)
+    await wrapper.findAll('button').find(b => b.text() === '再答一次')!.trigger('click')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="我的答案"]').element.value).toBe('')
+  } finally { wrapper.unmount() }
+})
+
+it('starts without sample exercises and supports adding and withdrawing the first idea without an agent', async () => {
+  setActivePinia(createPinia())
+  const cmd = vi.mocked(dispatchCommand).mockReset()
+  const empty = { graph: { mentions: {}, mappings: {} }, route: { focus: '', members: null, links: null } }
+  cmd.mockResolvedValueOnce({ history: [] }).mockResolvedValueOnce({ ...empty, seq: 0, revision: 0 })
+  const wrapper = mount(PracticeDialog, { props: { seed: { workspaceId: 'ws' } } })
+  const click = async (label: string) => {
+    await wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('还没有保存的练习')
+    expect(wrapper.findAll('button').map(b => b.text()).filter(Boolean)).toEqual(['我的知识图谱'])
+    await click('我的知识图谱')
+    expect(wrapper.find('select').exists()).toBe(false)
+    await wrapper.get('input[placeholder="名称或问题"]').setValue('我的问题')
+    await wrapper.get('textarea').setValue('我的原话')
+    cmd.mockImplementationOnce(async (_, payload) => {
+      const { mention } = payload?.change as { mention: { id: string } }
+      return { seq: 1, revision: 1, graph: { mentions: { [mention.id]: mention }, mappings: {} },
+        route: { focus: mention.id, members: [mention.id], links: null } }
+    })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('select').text()).toContain('我的问题')
+    expect(wrapper.text()).not.toContain('建立联系')
+    cmd.mockResolvedValueOnce({ ...empty, seq: 2, revision: 2 })
+    await click('撤回想法')
+    expect(wrapper.text()).toContain('添加第一个想法')
+    expect(wrapper.get('textarea').element.value).toBe('')
+    expect(wrapper.find('select').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
 it('releases earlier temporary examples even when closed while changing questions', async () => {
   setActivePinia(createPinia())
   const cmd = vi.mocked(dispatchCommand).mockReset()
-  cmd.mockResolvedValueOnce({ history: [] })
+  cmd.mockResolvedValueOnce({ history: [{ task: { id: 'saved' }, next: { topic: 'axes' }, judgement: 'unaided', steps: [{ at: '2026-02-01T00:00:00Z' }] }] })
   const wrapper = mount(PracticeDialog, { props: { seed: { workspaceId: 'ws' } } })
   await flushPromises()
   const practice = { task: { id: 'first' }, steps: [] }
   cmd.mockResolvedValueOnce({ practice })
-  await wrapper.get('button.option').trigger('click')
+  await wrapper.findAll('button').find(b => b.text() === '接着试')!.trigger('click')
   await flushPromises()
   let finish!: (value: unknown) => void
   cmd.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

@@ -118,14 +118,15 @@ onMounted(() => load(props.initial))
       <p>{{ error || t('学习资料已变化，请重新核对。') }}</p>
       <button @click="load(selected?.id)">{{ t('刷新图谱') }}</button>
     </div>
-    <template v-if="route && selected && !stale">
-      <nav>
+    <template v-if="route && !stale">
+      <nav v-if="selected">
         <select :value="selected.id" :aria-label="t('当前概念')" @change="load(($event.target as HTMLSelectElement).value)">
           <option v-for="node in nodes" :key="node.id" :value="node.id">{{ node.name }} · {{ node.source }}</option>
         </select>
         <button @click="mode = mode === 'add' ? '' : 'add'">{{ mode === 'add' ? t('取消') : t('新增想法') }}</button>
       </nav>
-      <form v-if="mode === 'add'" @submit.prevent="add">
+      <form v-if="!selected || mode === 'add'" @submit.prevent="add">
+        <strong v-if="!selected">{{ t('添加第一个想法') }}</strong>
         <input v-model="name" required :placeholder="t('名称或问题')" />
         <textarea v-model="statement" required rows="3" :placeholder="t('保留你的原话或猜想')" />
         <input v-model="condition" :placeholder="t('适用条件（可选）')" />
@@ -150,8 +151,8 @@ onMounted(() => load(props.initial))
           <p>{{ nodes[id].statement }}</p>
           <small>{{ [nodes[id].condition, nodes[id].source].filter(Boolean).join(' · ') }}</small>
         </div>
-        <button @click="mode = mode === 'link' ? '' : 'link'">{{ mode === 'link' ? t('取消') : t('建立联系') }}</button>
-        <form v-if="mode === 'link'" @submit.prevent="connect">
+        <button v-if="targets.length" @click="mode = mode === 'link' ? '' : 'link'">{{ mode === 'link' ? t('取消') : t('建立联系') }}</button>
+        <form v-if="targets.length && mode === 'link'" @submit.prevent="connect">
           <strong>{{ selected.name }} →</strong>
           <select v-model="kind" :aria-label="t('关系')">
             <option v-for="label in ['需要先理解','可以类比','反例','有分歧','可能相关','支持','修订自','同指']" :key="label">{{ label }}</option>

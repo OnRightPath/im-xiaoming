@@ -83,10 +83,8 @@ func (s *Service) graphCommand(tc *tenant.Context, raw json.RawMessage) (map[str
 			rev = ev.Seq
 			seq = ev.Seq
 		}
-		active := graph.Active()
-		if _, ok := active.Mentions[p.Focus]; !ok {
-			p.Focus = learning.BasePrefix + "compose"
-		}
+		active := graph.Personal()
+		p.Focus = active.Focus(p.Focus)
 		var history []learning.View
 		for _, edge := range active.Related(p.Focus) {
 			id := edge.To
