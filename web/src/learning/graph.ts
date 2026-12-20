@@ -1,8 +1,10 @@
+import type { LessonPlan } from './lesson'
+
 export interface Application { industry: string; task: string; points: string[] }
 export interface StudyNote {
   id: string; point: string; text: string; source: string
   kind?: string; also?: string[]; edge?: string; method?: string
-  experiences?:string[]; ref?: string; result?: string; reuse?: boolean
+  experiences?:string[]; ref?: string; result?: string; reuse?: boolean; explain?: boolean
 }
 export interface GraphEdit {
   id: string; action: string; mention?: Mention; note?: StudyNote
@@ -10,7 +12,7 @@ export interface GraphEdit {
 }
 export interface GraphVersion { seq: number; at: string; count: number; restore?: number }
 export interface GraphSource { ref: string; kind: string; text: string; point?: string; result: string; at: string; method?: string }
-export interface GraphDraft { changes?: GraphEdit[]; focus: string; layer: boolean }
+export interface GraphDraft { source?: GraphSource; changes?: GraphEdit[]; focus: string; layer: boolean }
 
 export interface Mention {
   scale?: string
@@ -44,6 +46,8 @@ export interface Graph {
   relations: Record<string, Relation>
 }
 export interface Network {
+  lesson?: LessonPlan
+  candidate?: GraphSource
   versions?: GraphVersion[] | null
   catalog: string
   applications: Application[]

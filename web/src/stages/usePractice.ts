@@ -4,6 +4,8 @@ import { makeClientId } from '@/stores/threadModule'
 import { useStudioStore } from '@/stores/studio'
 import { type PracticeSeed, useStageStore } from '@/stores/stageStore'
 import { buildFollowUpWhiteboardPrompt } from '@/kernel/whiteboardSpec'
+import type { BoardDraft, LessonPlan } from '@/learning/lesson'
+import { exampleInstruction } from '@/learning/networks'
 import { t } from '@/i18n'
 
 type Method = 'hint' | 'example' | 'feedback'
@@ -20,6 +22,7 @@ export interface Practice {
 }
 
 interface Reply {
+  lesson?: LessonPlan
   seq?: number
   practice?: Practice
   history?: Practice[]
@@ -44,6 +47,15 @@ export function usePractice(seed: PracticeSeed, close: () => void) {
   const stop = ref('')
   const preview = ref<string>()
   const draw = ref(false)
+  const board = ref<BoardDraft>()
+  const revision = computed(() => studio.projected.recentEvents.find(e =>
+    e.workspaceId === workspaceId && (e.kind === 'learn.practice.changed' || e.kind === 'learn.graph.revised'))?.seq)
+  const stale = computed(() => !!board.value?.lesson && (revision.value ?? 0) > (board.value.seq ?? 0))
+  watch(stale, changed => {
+    if (!changed) return
+    endPreview()
+    error.value = t('学习资料已变化，请重新核对。')
+  })
   const last = computed(() => current.value?.steps.at(-1))
   const submitted = computed(() => current.value?.steps.some(s => s.kind === 'submit'))
   let disposed = false
@@ -93,7 +105,7 @@ export function usePractice(seed: PracticeSeed, close: () => void) {
   function show(view?: Practice) {
     current.value = view
     assisted.value = false
-    preview.value = undefined
+    endPreview()
     answer.value = error.value = stop.value = ''
     draw.value = false
     message = undefined
@@ -143,14 +155,55 @@ export function usePractice(seed: PracticeSeed, close: () => void) {
     preview.value = [view.task.context, view.task.question, ...(view.task.options || []),
       submitted ? '我填了 ' + submitted.answer + '。' : '', '请解释这里的关键一步。'].filter(Boolean).join('\n')
   }
-  function send() {
+  function endPreview() {
+    preview.value = undefined
+    if (board.value) draw.value = false
+    board.value = undefined
+  }
+  function openBoard(draft: BoardDraft) {
+    board.value = draft
+    preview.value = draft.question
+    draw.value = true
+  }
+  function explain() {
     return run(async () => {
-      if (!recipient.value || !preview.value?.trim()) return
+      const view = current.value
+      if (!view || !submitted.value) return
+      const reply = await command('lesson', { id: view.task.id, lastStep: last.value?.id })
+      if (disposed || view !== current.value) return
+      const instruction = exampleInstruction()
+      const question = [view.task.context, view.task.question, ...(view.task.options || []), instruction].join('\n')
+      openBoard({ question, instruction, seq: reply.seq, lesson: reply.lesson })
+    })
+  }
+  // A reconnect may have missed a withdrawal. Re-read the basis before
+  // carrying a personalized suggestion into a new or existing thread.
+  async function checkLesson(draft: BoardDraft) {
+    const plan = draft.lesson
+    if (!plan || plan.action === 'example') return
+    const fresh = current.value
+      ? await command('lesson', { id: current.value.task.id, lastStep: last.value?.id })
+      : await dispatchCommand<Reply>('learn.graph', { workspaceId, focus: plan.goal, domain: draft.domain })
+    if (JSON.stringify(fresh.lesson) !== JSON.stringify(plan)) {
+      endPreview()
+      throw new Error(t('学习资料已变化，请重新核对。'))
+    }
+  }
+  function send(separateBoard = false) {
+    return run(async () => {
+      if (!recipient.value || !preview.value?.trim() || stale.value) return
       const question = preview.value.trim()
+      if (board.value) await checkLesson(board.value)
+      if (disposed || !recipient.value || preview.value?.trim() !== question || stale.value) return
+      if (current.value && !current.value.saved && last.value?.kind !== 'ask') await step('ask')
+      if (disposed || !recipient.value || !thread.value || !preview.value || preview.value.trim() !== question || stale.value) return
+      if (separateBoard) {
+        stage.openWhiteboard({ workspaceId, practiceAgent: agentId, quote: question, sourceTitle: current.value?.task.title || t('知识图谱') })
+        close()
+        return
+      }
       const content = draw.value ? buildFollowUpWhiteboardPrompt({ question, continuity: [] }) : question
       if (message?.content !== content) message = { content, clientId: makeClientId() }
-      if (current.value && !current.value.saved && last.value?.kind !== 'ask') await step('ask')
-      if (disposed || !recipient.value || !thread.value || !preview.value || preview.value.trim() !== question) return
       await dispatchCommand('thread.send', {
         ...message, threadId: thread.value.id, practiceWorkspace: workspaceId, practiceAgent: agentId, interrupt: false,
       })
@@ -188,5 +241,6 @@ export function usePractice(seed: PracticeSeed, close: () => void) {
     discardTemporary()
   })
   return { current, history, before, answer, assisted, busy, error, stop, preview, draw, last, submitted, recipient, show, start, change, ask, send, schedule,
+    board, openBoard, explain, endPreview,
     act: (action: string) => run(() => step(action)), more: () => run(() => refreshHistory(true)) }
 }

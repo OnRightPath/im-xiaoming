@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import type { Graph, Relation } from './graph'
+import { graphExplanation } from './networks'
 import ConceptGraph from './ConceptGraph.vue'
 
 const props = defineProps<{ graph: Graph; title: string; source?: string }>()
@@ -23,6 +24,10 @@ const text = computed(() => {
   if (!r) return [node.value.subject, node.value.chapter, node.value.name, node.value.statement, node.value.condition, node.value.source].filter(Boolean).join(' · ')
   return [props.graph.mentions[r.from].name, r.kind, props.graph.mentions[r.to].name, r.condition, r.source].filter(Boolean).join(' · ')
 })
+function ask() {
+  emit('ask', graphExplanation(props.graph.mentions, focus.value, edge.value))
+}
+defineExpose({ ask })
 function collect() {
   const thread = studio.activeThread
   if (!thread) return
@@ -39,7 +44,7 @@ function collect() {
   </div>
   <div class="caption">
     <p>{{ text }}</p>
-    <button class="glass-pill-btn" @click="emit('ask',t('请解释「{0}」成立的条件，让我试着推导下一步。',[text]))">{{ t('继续追问') }}</button>
+    <button class="glass-pill-btn" @click="ask">{{ t('继续追问') }}</button>
     <button v-if="studio.activeThread" class="glass-pill-btn" @click="collect">{{ t('加入知识图谱') }}</button>
   </div>
 </template>

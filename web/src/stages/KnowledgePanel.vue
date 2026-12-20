@@ -8,7 +8,8 @@ import { t } from '@/i18n'
 
 import GraphUpdates from '@/learning/GraphUpdates.vue'
 import LearningNetworks from '@/learning/LearningNetworks.vue'
-import { belongs, scales, noteKinds, methodLabel, resultLabel } from '@/learning/networks'
+import type { BoardDraft } from '@/learning/lesson'
+import { belongs, exampleInstruction, graphExplanation, scales, noteKinds, methodLabel, resultLabel } from '@/learning/networks'
 import ApplicationGraph from '@/learning/ApplicationGraph.vue'
 import PointNavigator from '@/learning/PointNavigator.vue'
 import BackpropLab from '@/learning/BackpropLab.vue'
@@ -16,8 +17,8 @@ import ConceptGraph from '@/learning/ConceptGraph.vue'
 import { diagramChanges, parseDiagram, rehearsal, readStudyNotes, noteChanges, type GraphEdit, type GraphDraft, type Network, type Relation } from '@/learning/graph'
 import { Plus, Presentation, Link2, ArrowRight, Upload } from 'lucide-vue-next'
 
-const props = defineProps<{ seed: PracticeSeed; draft: string; canAsk: boolean; initial: string; view?: PracticeSeed['graphView']; labels: Record<string,string> }>()
-const emit = defineEmits<{ practice: [topic: string]; ask: [prompt: string]; focus: [id: string, domain: boolean]; board: [prompt: string] }>()
+const props = defineProps<{ seed: PracticeSeed; practiceRef?: string; draft: string; canAsk: boolean; initial: string; view?: PracticeSeed['graphView']; labels: Record<string,string> }>()
+const emit = defineEmits<{ practice: [topic: string]; ask: [prompt: string]; focus: [id: string, domain: boolean]; board: [draft: BoardDraft]; reviewed: [] }>()
 const studio = useStudioStore()
 const data = ref<Network>()
 const route = computed(() => data.value?.route)
@@ -173,13 +174,13 @@ function link(personal = false) {
   network.value = ''
 }
 function board() {
-  const r = edge.value
-  const node = selected.value
-  if (!node) return
-  const text = r ? [nodes.value[r.from].name, r.kind, nodes.value[r.to].name, r.condition, r.source,
-    nodes.value[r.from].statement, nodes.value[r.from].condition, nodes.value[r.to].statement, nodes.value[r.to].condition]
-    : [node.subject, node.chapter, node.name, node.statement, node.condition, node.source]
-  emit('board', text.filter(Boolean).join(' · ') + '\n请核对以上材料，用知识图谱白板（kind="graph"）围绕这个关系展开必要的前提和易混点。每个节点只讲一个知识点，注明学科和章节。用具体动词标注方向，保留条件，最后留一步让我推导。')
+  if (!selected.value || stale.value) return
+  const lesson = !edge.value && !importing.value && data.value?.lesson?.goal === focusId.value
+    ? data.value?.lesson : undefined
+  emit('board', {
+    question: graphExplanation(nodes.value, focusId.value, edge.value),
+    instruction: exampleInstruction(), lesson, seq: data.value?.seq, domain: domain.value,
+  })
 }
 
 const stale = ref(false)
@@ -211,7 +212,8 @@ async function request(focus:string,layer:boolean,change?:{change?:GraphEdit;cha
   try {
     const reply = await dispatchCommand<Network>('learn.graph', {
       workspaceId: props.seed.workspaceId, focus, revision: data.value?.revision ?? 0, domain: layer, auto: !data.value && props.view === 'auto',
-      ...change,
+      ...(!data.value && props.practiceRef ? { practiceRef: props.practiceRef } : {}),
+      ...(change && { reviewedAt: data.value?.seq }), ...change,
     })
     if ((data.value && !stale.value) || change) mode.value = ''
     layer = reply.showDomain ?? layer
@@ -234,6 +236,17 @@ async function request(focus:string,layer:boolean,change?:{change?:GraphEdit;cha
     data.value = reply
     stale.value = latest > reply.seq
     if (!importing.value) emit('focus', reply.route.focus, layer)
+    if (props.practiceRef && !stale.value) {
+      emit('reviewed')
+      const src = reply.candidate
+      if (src?.point && src.ref === props.practiceRef && src.kind === 'practice' &&
+          !Object.values(reply.graph.notes ?? {}).some(n => n.kind === src.kind && n.ref === src.ref)) {
+        const id = makeClientId()
+        update.value = { source: src, focus: src.point, layer: false, changes: [
+          { action: 'note', id, note: { id, point: src.point, kind: src.kind, ref: src.ref, text: '', source: '' } },
+        ] }
+      }
+    }
     open.value = false
     recalled.value = ''
     target.value = basis.value = when.value = ''
@@ -456,6 +469,7 @@ onMounted(() => load(props.initial || (domain.value ? 'base:backprop' : '')))
                     <small v-if="n.edge">{{allPoints[n.point]?.name}} → {{graph.relations[n.edge]?.kind}} → {{allPoints[n.also?.[0]||'']?.name}}</small>
                     <button v-if="!n.ref" @click="startReview([{action:'revise',id:n.id,note:n}],selected.id,false)">{{t('修订')}}</button>
                     <button v-if="n.kind==='practice'" @click="startReview([{action:'reuse',id:n.id,allow:!n.reuse}],selected.id,false)">{{t(n.reuse?'停止图谱教学使用':'允许图谱教学使用')}}</button>
+                    <button v-if="n.kind==='practice'" @click="startReview([{action:'explain',id:n.id,allow:!n.explain}],selected.id,false)">{{t(n.explain?'停止用于讲解':'允许用于讲解')}}</button>
                     <button @click="remove(n.id)">{{ t('撤回记录') }}</button>
                   </div>
                 </details>

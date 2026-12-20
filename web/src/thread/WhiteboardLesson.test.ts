@@ -48,6 +48,21 @@ describe('whiteboard learning path', () => {
     expect(path.topics).toEqual([{ name: data.title, key: 'original:0' }])
   })
 
+  it('links the topic to the worked example in either order and keeps a standalone map accessible', () => {
+    const map = JSON.stringify({
+      t: 'view', kind: 'graph', title: '维度的关系图',
+      nodes: [{ id: 'a', name: '字段数', statement: '记录有几栏' }, { id: 'b', name: '输入宽度', statement: '特征个数' }],
+      edges: [{ from: 'a', to: 'b', kind: '决定' }],
+    })
+    const example = reply('lesson').content
+    for (const cards of [[map, example], [example, map]]) {
+      const path = lessonPath([turn('lesson', 'assistant', cards.join('\n'))])
+      expect(path.topics[0]).toEqual({ name: data.topic, key: 'lesson:' + cards.indexOf(example) })
+      expect(path.cardTopics.get('lesson:' + cards.indexOf(map))).toBe(data.topic)
+    }
+    expect(lessonPath([turn('map', 'assistant', map)]).topics).toEqual([{ name: '维度的关系图', key: 'map:0' }])
+  })
+
   it('records tapped label, stops playback and restores two nested pages from history', async () => {
     const send = vi.fn(async (_prompt: string) => {})
     const { wrapper, turns } = studio(send)
@@ -134,4 +149,25 @@ describe('whiteboard learning path', () => {
     expect(askHandler.mock.calls[1][0]).not.toContain('NDJSON')
     wrapper.unmount()
   })
+})
+
+it('keeps feedback on the displayed step and separates material checks from a new example', async () => {
+  const send = vi.fn(async (_prompt: string) => {})
+  const { wrapper } = studio(send)
+  try {
+    const root = wrapper.get('.wb-card')
+    await root.get('.wb-nav-btn.primary').trigger('click')
+    await root.get('.wb-stage text').trigger('click')
+    for (const name of ['换个例子', '核对图文']) {
+      await root.findAll('button').find(b => b.text() === name)!.trigger('click')
+      await flushPromises()
+      const prompt = send.mock.calls.at(-1)![0]
+      expect(prompt).toContain('第 2 步，重点看「血糖」')
+      expect(prompt).toContain('数一数格子')
+      expect(prompt).toContain('【白板定位】{"key":"a:0","step":2')
+      expect(prompt).not.toContain('这里跳步了')
+    }
+    expect(send.mock.calls[0][0]).toContain('换一个更熟悉的例子')
+    expect(send.mock.calls[1][0]).toContain('暂缓判断我的理解')
+  } finally { wrapper.unmount() }
 })

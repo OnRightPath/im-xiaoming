@@ -1,5 +1,23 @@
 import { t } from '@/i18n'
-import type { Graph, GraphEdit, Mention, Network, StudyNote } from './graph'
+import type { Graph, GraphEdit, Mention, Network, Relation, StudyNote } from './graph'
+
+export const exampleInstruction = () => t('请核对材料，用白板演示一个具体例子，从已知条件一步步推出结果。再换一个条件，让我试着推导。')
+
+export function graphExplanation(nodes: Graph['mentions'], focus: string, edge?: Relation) {
+  const point = nodes[focus]
+  const describe = (p: Mention) => [p.name, p.statement, p.condition].filter(Boolean).join(' · ')
+  const question = edge
+    ? t('「{0} {1} {2}」在什么条件下成立？为什么？', [nodes[edge.from].name, edge.kind, nodes[edge.to].name])
+    : t('「{0}」是什么？怎么用？', [point.name])
+  const material = edge
+    ? [[edge.condition, edge.source].filter(Boolean).join(' · '), describe(nodes[edge.from]), describe(nodes[edge.to])]
+    : [[point.subject, point.chapter, point.statement, point.condition, point.source].filter(Boolean).join(' · ')]
+  return [
+    question,
+    exampleInstruction(),
+    ...material,
+  ].filter(Boolean).join('\n')
+}
 
 export const scales: Record<string,string> = {component:'知识成分', schema:'认知图式', model:'心智模型'}
 export const noteKinds: Record<string,string> = {
@@ -120,7 +138,7 @@ export function revisionItems(d:Network) {
     out.set(r.id,line(pts[r.from]?.name,r.kind,pts[r.to]?.name,r.condition,r.source,r.network && t(views[r.network])))
   for(const m of Object.values(d.graph.mappings??{}))out.set(m.id,line(pts[m.left]?.name,t('同指'),pts[m.right]?.name,m.reason))
   for(const n of Object.values(d.graph.notes??{}))out.set(n.id,line(t(noteKinds[n.kind||'understanding']),
-    ...pointsOf(n).map(id=>pts[id]?.name),n.text,methodLabel(n),n.source,...(n.experiences??[]).map(id=>d.graph.notes?.[id]?.text),n.reuse?t('允许图谱教学使用'):''))
+    ...pointsOf(n).map(id=>pts[id]?.name),n.text,methodLabel(n),n.source,...(n.experiences??[]).map(id=>d.graph.notes?.[id]?.text),n.reuse?t('允许图谱教学使用'):'',n.explain?t('允许用于讲解'):''))
   return out
 }
 

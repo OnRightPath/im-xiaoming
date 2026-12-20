@@ -91,6 +91,7 @@ const selectedLabel = ref('')
 const drillDisabled = computed(() => Boolean(props.data.streaming || lesson?.disabled.value))
 
 const cardEl = ref<HTMLElement | null>(null)
+const graphBoard = ref<InstanceType<typeof GraphBoard> | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
 const zoomStageEl = ref<HTMLElement | null>(null)
 const sandboxFrameEl = ref<HTMLIFrameElement | null>(null)
@@ -723,6 +724,7 @@ watch(() => props.cardKey, (key, _, cleanup) => {
 }, { immediate: true })
 
 function askAboutCurrentStep() {
+  if (graphBoard.value) return graphBoard.value.ask()
   if (props.data.kind === 'steps' || props.data.kind === 'draw') {
     stopPlay()
     askFollowUp(drillQuestion(props.data, activeStep.value, selectedLabel.value, 'derive'))
@@ -807,7 +809,7 @@ function askQuizExplain() {
     <WhiteboardPath v-if="!lesson && data.topics && data.topics.length > 1"
       :inline="data" @ask="askFollowUp" />
 
-    <GraphBoard v-if="data.kind === 'graph' && data.graph" :graph="data.graph" :title="data.title" :source="cardKey" @ask="askFollowUp" />
+    <GraphBoard v-if="data.kind === 'graph' && data.graph" ref="graphBoard" :graph="data.graph" :title="data.title" :source="cardKey" @ask="askFollowUp" />
     <template v-else-if="data.kind === 'draw' || data.kind === 'steps'">
       <WhiteboardStepCaption v-if="currentStep" :step="currentStep" :index="activeStep" :total="totalSteps" />
 

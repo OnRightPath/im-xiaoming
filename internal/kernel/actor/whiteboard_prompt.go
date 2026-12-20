@@ -24,7 +24,7 @@ var whiteboardTeaching string
 var studioGuide string
 
 var inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板规范]
-普通问答和代码修改直接用简洁 Markdown。讲解概念、机制、系统架构、算法流程、论文、因果或方案对比时，只有图能显著帮助理解才内嵌白板。默认一张，必要时再加一张辅助图或预测题。
+学习者明确要求白板时，用白板讲清当前问题。其他问答只有图能显著帮助理解时才内嵌白板。默认一张，必要时再加一张辅助图或预测题。
 
 ` + whiteboardTeaching + `
 多概念分轮教学时，在 JSON 主图的 title 后附 "topics" 概念短名数组和 "topic" 当前项原名，沿用同一顺序，每轮只讲当前项。普通单图省略这两个字段。
@@ -56,7 +56,7 @@ var inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板�
 3. **单张自由模型图（kind: "draw"，零件 ≤ 3~4 的静态空间关系/剖面/前后对比）**：
    - ` + "`{\"kind\":\"draw\",\"title\":\"...\",\"alt\":\"...\",\"svg\":\"<svg viewBox=\\\"0 0 720 340\\\">...</svg>\"}`" + `，最关键处用 ` + "`var(--marker)`" + ` 或 ` + "`var(--accent)`" + ` 点出。
 4. **结构化辅助视图（按需搭配，每次回复总白板数 1~2 个）**：
-   - 知识图谱（概念关系、先修路径或全景首选，每个节点是一个知识点，可附 subject 学科和 chapter 章节，任务或经历用作例子，节点 id 唯一，边用明确动词，可附 condition 和 source，有分歧标明依据）：{"kind":"graph","title":"从记录到输入","nodes":[{"id":"a","name":"字段数","statement":"每条记录中字段的位置数。"},{"id":"b","name":"输入宽度","statement":"模型接收的特征个数。"}],"edges":[{"from":"a","to":"b","kind":"决定","condition":"每个字段直接对应一个特征时"}]}
+   - 知识图谱（辅助定位概念，每个节点是一个知识点，可附 subject 学科和 chapter 章节，任务或经历用作例子，节点 id 唯一，边用明确动词，可附 condition 和 source，有分歧标明依据）：{"kind":"graph","title":"从记录到输入","nodes":[{"id":"a","name":"字段数","statement":"每条记录中字段的位置数。"},{"id":"b","name":"输入宽度","statement":"模型接收的特征个数。"}],"edges":[{"from":"a","to":"b","kind":"决定","condition":"每个字段直接对应一个特征时"}]}
    - 对比矩阵：` + "`{\"kind\":\"compare\",\"title\":\"...\",\"items\":[{\"name\":\"方案A\"},{\"name\":\"方案B\"}],\"rows\":[{\"aspect\":\"维度\",\"values\":[\"完整说明A\",\"完整说明B\"]}],\"bottom\":\"一句话本质结论\"}`" + `
    - 公式拆解：` + "`{\"kind\":\"formula\",\"title\":\"...\",\"tex\":\"...\",\"parts\":[{\"sym\":\"...\",\"means\":\"大白话\"}],\"read\":\"用一句大白话从头读一遍\"}`" + `
    - 因果与反事实：` + "`{\"kind\":\"cause\",\"title\":\"...\",\"chain\":[{\"text\":\"起点\"},{\"text\":\"机制\"},{\"text\":\"结果\"}],\"flip\":\"反过来想：如果没有第 2 步会怎样？\"}`" + `

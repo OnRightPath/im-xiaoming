@@ -14,6 +14,8 @@ defineEmits<{ clear: []; collect: []; practice: []; drill: [mode: Drill] }>()
     <button type="button" :disabled="disabled" @click="$emit('drill', 'derive')">
       <ListTree :size="15" />{{ label ? tr('讲讲这里') : isStep ? tr('展开这一步') : tr('展开讲解') }}
     </button>
+    <button type="button" :disabled="disabled" @click="$emit('drill', 'example')">{{ tr('换个例子') }}</button>
+    <button type="button" :disabled="disabled" @click="$emit('drill', 'verify')">{{ tr('核对图文') }}</button>
     <button type="button" :disabled="disabled" @click="$emit('drill', 'experiment')">
       <SlidersHorizontal :size="15" />{{ tr('动手验证') }}
     </button>

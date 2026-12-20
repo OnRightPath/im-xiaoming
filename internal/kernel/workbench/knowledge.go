@@ -15,11 +15,13 @@ import (
 )
 
 type graphRequest struct {
-	Confirmed bool    `json:"confirmed"`
-	Materials bool    `json:"materials"`
-	Before    uint64  `json:"before"`
-	Restore   *uint64 `json:"restore"`
-	Preview   bool    `json:"preview"`
+	PracticeRef string  `json:"practiceRef,omitempty"`
+	ReviewedAt  uint64  `json:"reviewedAt,omitempty"`
+	Confirmed   bool    `json:"confirmed"`
+	Materials   bool    `json:"materials"`
+	Before      uint64  `json:"before"`
+	Restore     *uint64 `json:"restore"`
+	Preview     bool    `json:"preview"`
 
 	Auto      bool                       `json:"auto"`
 	Domain    bool                       `json:"domain"`
@@ -48,7 +50,7 @@ func validChange(c learning.KnowledgeChange) bool {
 	}
 	switch {
 	case c.Allow != nil:
-		return c.Action == "reuse"
+		return c.Action == "reuse" || c.Action == "explain"
 	case c.Mapping != nil:
 		return c.Action == "mapping"
 	case c.Mention != nil:
@@ -70,10 +72,18 @@ func (s *Service) graphCommand(tc *tenant.Context, raw json.RawMessage) (map[str
 		p.Changes = []learning.KnowledgeChange{*p.Change}
 	}
 	changing := len(p.Changes) > 0 || p.Restore != nil
+	if p.PracticeRef != "" && (changing || p.Materials || !safeIdentRe.MatchString(p.PracticeRef)) {
+		return nil, policy.ErrInvalidInput
+	}
 	if (changing && p.Confirmed == p.Preview) || (p.Materials && changing) || (p.Preview && p.Restore == nil) || (p.Restore != nil && len(p.Changes) > 0) {
 		return nil, policy.ErrInvalidInput
 	}
 	for _, c := range p.Changes {
+		// The learner must have reviewed an existing practice link before
+		// granting permission. Revoking permission needs no prior snapshot.
+		if c.Action == "explain" && (len(p.Changes) != 1 || c.Allow != nil && *c.Allow && p.ReviewedAt == 0) {
+			return nil, policy.ErrInvalidInput
+		}
 		if !validChange(c) {
 			return nil, policy.ErrInvalidInput
 		}
@@ -90,8 +100,23 @@ func (s *Service) graphCommand(tc *tenant.Context, raw json.RawMessage) (map[str
 		if _, _, err = s.policy.AuthorizeWorkspacePath(tc, ws.Path, ""); err != nil {
 			return nil, err
 		}
+		if p.ReviewedAt > seq || p.ReviewedAt != 0 && p.ReviewedAt < p.Revision {
+			return nil, policy.ErrInvalidInput
+		}
 		if p.Materials {
 			return s.graphMaterials(tc.UserID, ws.ID, seq, p.Before)
+		}
+		var candidate *graphSource
+		if p.PracticeRef != "" {
+			view, err := s.savedPractice(tc.UserID, ws.ID, seq, p.PracticeRef)
+			if err != nil {
+				return nil, err
+			}
+			if view == nil {
+				return nil, policy.ErrNotFound
+			}
+			src := fromPractice(*view)
+			candidate = &src
 		}
 		var log graphLog
 		rev, err := s.journal.ReplayKnowledge(tc.UserID, ws.ID, seq, log.read)
@@ -110,7 +135,7 @@ func (s *Service) graphCommand(tc *tenant.Context, raw json.RawMessage) (map[str
 				return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
 			}
 		}
-		evidence, history, err := s.graphEvidence(tc.UserID, ws.ID, seq, graph, p.Changes)
+		evidence, history, err := s.graphEvidence(tc.UserID, ws.ID, seq, graph, p.Changes, p.ReviewedAt)
 		if err != nil {
 			return nil, err
 		}
@@ -147,9 +172,11 @@ func (s *Service) graphCommand(tc *tenant.Context, raw json.RawMessage) (map[str
 				p.Focus = learning.FirstPoint
 			}
 		}
+		focus := active.Focus(p.Focus)
 		return map[string]any{"seq": seq, "revision": rev, "graph": personal, "domain": domain,
 			"versions": log.versions, "catalog": learning.CatalogID(), "applications": learning.Applications(),
-			"showDomain": showDomain, "evidence": evidence, "contrasts": contrasts, "route": active.Guide(active.Focus(p.Focus), history)}, nil
+			"showDomain": showDomain, "evidence": evidence, "contrasts": contrasts, "route": active.Guide(focus, history.practice),
+			"lesson": graph.PlanLesson(focus, history.explain, nil), "candidate": candidate}, nil
 	}
 	return nil, journal.ErrSequenceChanged
 }

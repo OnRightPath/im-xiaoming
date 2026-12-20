@@ -22,22 +22,32 @@ const body = ref<HTMLElement | null>(null)
 const feedback = ref<HTMLElement | null>(null)
 useModalDialog({ containerRef: dialog, onDismiss: close })
 const { current, history, before, answer, assisted, busy, error, stop, preview, draw, last, submitted,
-  recipient, show, start, change, ask, send, schedule, act, more } = usePractice(props.seed, close)
+  recipient, show, start, change, ask, send, schedule, act, more, board, openBoard, explain, endPreview } = usePractice(props.seed, close)
 const stage = useStageStore()
 const network = ref(!!(props.seed.graphDraft || props.seed.diagram || props.seed.graphView))
 const view = ref(props.seed.graphView)
 const graphVisible = computed(() => network.value && !current.value && preview.value === undefined)
-const board = ref(false)
-function openBoard(question: string) {
-  preview.value = question
-  board.value = true
-  draw.value = true
+const practiceRef = ref<string>()
+function collectPractice() {
+  const v = current.value
+  if (!v?.saved) return
+  practiceRef.value = v.task.id
+  graphFocus('base:' + v.task.topic, false)
+  show()
+  network.value = true
+}
+const lesson = computed(() => {
+  const plan = board.value?.lesson
+  return plan?.version === 'lesson-v1' && plan.action !== 'example' ? plan : undefined
+})
+function useSuggestion() {
+  if (!lesson.value || !preview.value || !board.value) return
+  preview.value = preview.value.includes(board.value.instruction)
+    ? preview.value.replace(board.value.instruction, lesson.value.instruction)
+    : preview.value + '\n' + lesson.value.instruction
 }
 function launchBoard() {
-  if (!preview.value?.trim() || !recipient.value) return
-  if (detached || stage.activeSpoke === 'whiteboard') return send()
-  stage.openWhiteboard({ workspaceId: props.seed.workspaceId, quote: preview.value.trim(), sourceTitle: t('知识图谱') })
-  close()
+  return send(!detached && stage.activeSpoke !== 'whiteboard')
 }
 function graphFocus(id: string, domain: boolean) {
   focus.value = id
@@ -82,13 +92,13 @@ function reviewCandidate(e: Episode) {
 const methods = { feedback: '只看反馈', hint: '看提示', example: '看例子' }
 function back() {
   if (preview.value !== undefined) {
-    preview.value = undefined
-    if (board.value) draw.value = board.value = false
+    endPreview()
   }
   else if (current.value) show()
   else if (props.seed.graphDraft || props.seed.diagram) close()
   else {
     network.value = false
+    practiceRef.value = undefined
     if (candidate.value) { focus.value = ''; view.value = 'personal' }
     candidate.value = undefined
   }
@@ -132,11 +142,31 @@ const detached = new URLSearchParams(location.search).get('view') === 'whiteboar
         <fieldset :key="current?.task.id" :disabled="busy" :aria-busy="busy">
           <template v-if="preview !== undefined">
             <p>{{ board ? t('核对要交给白板讲解的内容。') : t('下方内容将进入普通对话，可以先修改。') }}</p>
+            <aside v-if="lesson" class="lesson">
+              <strong>{{ t('建议讲法') }}</strong>
+              <p>{{ lesson.instruction }}</p>
+              <details>
+                <summary>{{ t('为什么这样教') }}</summary>
+                <p>{{ lesson.reason }}</p>
+                <div v-for="step in lesson.steps" :key="step.topic">
+                  <strong>{{ step.title }}</strong>
+                  <small v-if="!step.basis?.length"> · {{ step.state === 'disputed' ? t('材料待核对') : t('暂无可用记录') }}</small>
+                  <p v-for="b in step.basis" :key="b.task">
+                    {{ b.current ? t('本题') : new Date(b.at).toLocaleString() }} · {{ b.result === 'mixed' ? t('多次作答有分歧') : t(labels[b.result]) }}
+                    {{ b.assisted && b.result !== 'assisted' ? t('得到帮助后') : '' }}
+                  </p>
+                </div>
+              </details>
+              <button type="button" class="next" :disabled="!preview.trim() || preview.includes(lesson.instruction)" @click="useSuggestion">
+                {{ preview.includes(lesson.instruction) ? t('已加入问题') : t('把建议加入问题') }}
+              </button>
+            </aside>
             <textarea v-model="preview" :aria-label="t('问题')" rows="6" />
             <label v-if="!board"><input type="checkbox" v-model="draw" />{{ t('请画图讲解') }}</label>
             <button class="primary" :disabled="!recipient || !preview.trim()" @click="board ? launchBoard() : send()">{{ t('发送给 {0}', [recipient?.name || '—']) }}</button>
           </template>
           <KnowledgePanel v-else-if="network && !current" :seed="candidate || seed" :draft="thought" :can-ask="!!recipient" :initial="focus" :view="view" :labels="labels"
+            :practice-ref="practiceRef" @reviewed="practiceRef = undefined"
             @focus="graphFocus" @board="openBoard" @practice="start($event)" @ask="preview = $event" />
           <template v-else-if="seed.reflection && !current">
             <p class="meta">{{ seed.topic }}</p>
@@ -196,6 +226,7 @@ const detached = new URLSearchParams(location.search).get('view') === 'whiteboar
               <button v-else-if="submitted" :class="matched && !retrying ? 'primary' : 'next'" @click="close">{{ t('到这里') }}</button>
               <button v-if="matched && !current.saved && !retrying" @click="retrying = true">{{ t('再答一次') }}</button>
               <button @click="start(current.task.topic, current.task.id)">{{ t('换一题') }}</button>
+              <button v-if="recipient && submitted" @click="explain">{{ t('白板讲解') }}</button>
               <button v-if="recipient && !current.saved" @click="ask">{{ t('问当前 Agent') }}</button>
             </div>
             <aside v-if="current.coaching">
@@ -223,6 +254,7 @@ const detached = new URLSearchParams(location.search).get('view') === 'whiteboar
               <button class="primary" @click="change('save')">{{ t('允许使用本次作答') }}</button>
             </details>
             <div v-if="current.saved" class="actions record-actions">
+              <button @click="collectPractice"><Network />{{ t('加入知识图谱') }}</button>
               <button v-if="!detached && !seed.agendaId" @click="schedule"><CalendarPlus />{{ t('安排复习') }}</button>
               <button v-if="current.judgement !== 'assisted'" @click="change('correct')">{{ t('那次有人帮我') }}</button>
               <button class="withdraw" @click="change('withdraw')">{{ t('撤回这次记录') }}</button>
@@ -340,6 +372,8 @@ button svg, .feedback svg { width: 18px; height: 18px; flex-shrink: 0; }
 .primary, .next { font-weight: 600; padding-inline: 16px; background: var(--accent-soft); color: var(--link-color); }
 button.primary { background: var(--link-color); color: var(--ink-inverse); box-shadow: var(--glass-highlight-subtle); }
 button.primary:enabled:hover { background: var(--link-hover); }
+.lesson { padding: 12px 16px; border-radius: 14px; background: var(--bg-subtle); }
+.lesson > strong { color: var(--link-color); }
 .feedback { gap: 5px; background: var(--accent-soft); padding: 14px 16px; border-radius: 14px; }
 .feedback strong { color: var(--link-color); }
 .matched { background: var(--success-soft); }

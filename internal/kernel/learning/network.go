@@ -197,6 +197,21 @@ func condition(s string) string {
 	return "（仅在 " + s + "）"
 }
 
+// prerequisite checks the actual edge, even when Related included an alias.
+// A scoped premise can be discussed, but cannot borrow exercise evidence.
+func (g *KnowledgeGraph) prerequisite(id string, r KnowledgeRelation) (topic, scope string) {
+	scope = condition(r.Condition)
+	for _, node := range []string{id, r.From, r.To} {
+		if c := g.Mentions[node].Condition; c != "" && !strings.Contains(scope, condition(c)) {
+			scope += condition(c)
+		}
+	}
+	if r.Network == "" && r.Kind == "需要先理解" && r.From == id && scope == "" {
+		topic = exerciseFor(r.To)
+	}
+	return topic, scope
+}
+
 // Guide chooses one move. Only direct, unconditional prerequisites can
 // trigger a local exercise. Aliases never transfer a learner's evidence.
 func (g *KnowledgeGraph) Guide(id string, history []View) Route {
@@ -255,14 +270,8 @@ func (g *KnowledgeGraph) Guide(id string, history []View) Route {
 					instruction = "请先问我这个前提在什么条件下成立，暂缓判断对错。"
 					break
 				}
-				topic := exerciseFor(other)
-				scope := condition(r.Condition)
-				for _, node := range []string{id, r.From, other} {
-					if c := g.Mentions[node].Condition; c != "" && !strings.Contains(scope, condition(c)) {
-						scope += condition(c)
-					}
-				}
-				if topic != "" && scope == "" && r.From == id {
+				topic, scope := g.prerequisite(id, r)
+				if topic != "" {
 					observed := false
 					for _, v := range history {
 						if v.Saved && v.Task.Topic == topic {

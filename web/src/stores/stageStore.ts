@@ -31,6 +31,7 @@ export interface ScheduleSeed {
 }
 
 export interface InShellWhiteboardSeed {
+  practiceAgent?: string
   origin?: TaskAnchor
   workspaceId?: string
   threadId?: string

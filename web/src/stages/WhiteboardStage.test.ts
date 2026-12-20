@@ -122,3 +122,24 @@ it('guides a selected passage and restores the original file and thread without 
   expect(stage.taskSession?.episode.id).toBe('ep1')
   expect(send).toHaveBeenLastCalledWith('learn.episode', expect.objectContaining({ action: 'resume', id: 'ep1', revision: 2 }))
 })
+
+it('pins an exercise preview to the reviewed workspace and recipient', async () => {
+  setActivePinia(createPinia())
+  const studio = useStudioStore()
+  studio.draftAgentId = 'tutor'
+  const create = vi.spyOn(studio, 'createThread').mockResolvedValue('board')
+  const send = vi.mocked(dispatchCommand).mockReset().mockResolvedValue({})
+  const stage = useStageStore()
+  stage.openWhiteboard({ quote: '解释轴序', workspaceId: 'ws-default', practiceAgent: 'other' })
+  const wrapper = shallowMount(WhiteboardStage)
+  try {
+    await flushPromises()
+    expect(create).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    stage.openWhiteboard({ quote: '解释轴序', workspaceId: 'ws-default', practiceAgent: 'tutor' })
+    await flushPromises()
+    expect(send).toHaveBeenLastCalledWith('thread.send', expect.objectContaining({
+      threadId: 'board', practiceWorkspace: 'ws-default', practiceAgent: 'tutor', interrupt: false,
+    }))
+  } finally { wrapper.unmount() }
+})

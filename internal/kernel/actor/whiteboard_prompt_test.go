@@ -79,6 +79,23 @@ func TestBuildFreshSessionPrompt_VisualContinuityKeepsHistoryOnly(t *testing.T) 
 	}
 }
 
+func TestWhiteboardTeachingWithGraphContext(t *testing.T) {
+	for _, kind := range []string{"", "studio", "graph"} {
+		guide, err := WhiteboardGuide(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"从一个具体例子讲起", "才用 graph 作主图", `"kind":"graph"`} {
+			if !strings.Contains(guide, want) {
+				t.Errorf("guide %q missing %q", kind, want)
+			}
+		}
+		if kind == "graph" && !strings.Contains(guide, "board 仅供参考") {
+			t.Error("a course lookup should not automatically render a graph")
+		}
+	}
+}
+
 func TestWhiteboardMCPFormats(t *testing.T) {
 	for _, kind := range []string{"steps", "draw", "interactive", "quiz", "formula", "instance", "compare", "cause", "analogy", "graph", "studio"} {
 		guide, err := WhiteboardGuide(kind)

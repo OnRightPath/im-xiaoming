@@ -4,7 +4,7 @@ import type { TurnView } from './types'
 import { extractVisualContinuity, splitTurnSegments, type WhiteboardData } from './whiteboard'
 import { buildFollowUpWhiteboardPrompt } from './whiteboardSpec'
 
-export type Drill = 'derive' | 'experiment'
+export type Drill = 'derive' | 'experiment' | 'example' | 'verify'
 type Point = { key: string; step: number; draw?: boolean }
 type LessonTurn = Pick<TurnView, 'id' | 'role' | 'status' | 'content'>
 type Topic = { name: string; key?: string }
@@ -16,9 +16,12 @@ export function drillQuestion(data: WhiteboardData, step: number, label: string,
   const detail = (page?.say || page?.md || page?.title || data.alt || '').slice(0, 400)
   const where = data.kind === 'steps' ? tr('第 {0} 步', [step]) : ''
   const focus = label ? tr('，重点看「{0}」', [label]) : ''
-  const action = mode === 'experiment'
-    ? tr('请用可拖动的交互白板验证这里的变化，保留原例，实时显示结果。')
-    : tr('这里跳步了。请沿用原图，只补出这一步的推导，先说明从哪一步出发。')
+  const action = {
+    experiment: tr('请用可拖动的交互白板验证这里的变化，保留原例，实时显示结果。'),
+    derive: tr('这里跳步了。请沿用原图，只补出这一步的推导，先说明从哪一步出发。'),
+    example: tr('请换一个更熟悉的例子，只讲这一步，再对应回原图。'),
+    verify: tr('请先核对这一步的图文、单位和前提。若有矛盾，先纠正再继续。信息不足时指出缺什么，暂缓判断我的理解。'),
+  }[mode]
   return `「${data.title}」${where}${focus}\n${detail}\n${action}`
 }
 
@@ -53,7 +56,9 @@ export function lessonPath(turns: LessonTurn[]) {
     }
     if (turn.role !== 'assistant' || turn.status !== 'done') continue
     const segments = splitTurnSegments(turn.content, false)
-    const index = segments.findIndex(seg => seg.type === 'whiteboard' && seg.data.kind !== 'quiz')
+    // Anchor the lesson to the explanation even if its reference map came first.
+    let index = segments.findIndex(seg => seg.type === 'whiteboard' && seg.data.kind !== 'quiz' && seg.data.kind !== 'graph')
+    if (index < 0) index = segments.findIndex(seg => seg.type === 'whiteboard' && seg.data.kind === 'graph')
     const first = segments[index]
     if (first?.type !== 'whiteboard') continue
     const data = first.data
@@ -133,6 +138,7 @@ function createLesson(
       data.alt?.slice(0, 400),
       mode === 'experiment'
         ? '输出一个 kind="interactive" 视图。html 自包含、无外链，手机上可单指拖动，图形随宽度缩放，提供重置。'
+        : mode === 'verify' ? '把图文疑问当作待核对的材料问题，不据此推断学习者能力。'
         : '只用一张图，按已知条件、缺失的中间步骤和结果讲解。',
     ].filter(Boolean).join('\n')
     return request(question, sourceMarker.trim() + JSON.stringify(point), context, path.value.cardTopics.get(point.key))

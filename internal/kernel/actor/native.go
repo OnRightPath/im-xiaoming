@@ -39,7 +39,7 @@ func WhiteboardGuide(kind string) (string, error) {
 		}
 	}
 	if kind == "graph" && spec != "" {
-		spec += "\n可用 knowledge_lookup 按名称或 ID 查询内置知识点。匹配唯一且有连线时，将 board 转成 JSON 文本传给 whiteboard_render。白板只供讨论，是否收录到长期图谱由用户在界面核对确认。"
+		spec += "\n可用 knowledge_lookup 按名称或 ID 查询内置知识点。返回的 board 仅供参考，确需图谱时选取与本题有关的节点和关系。白板只供讨论，是否收录到长期图谱由用户在界面核对确认。"
 	}
 	if spec == "" {
 		return "", fmt.Errorf("unsupported whiteboard kind")

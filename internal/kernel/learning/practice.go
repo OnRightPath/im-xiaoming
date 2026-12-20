@@ -103,7 +103,7 @@ func (r Record) Add(action Step) (Record, error) {
 			return r, errors.New("已经看过讲解")
 		}
 	}
-	if action.Kind == "hint" && r.TeacherVersion == teacherVersion {
+	if action.Kind == "hint" && (r.TeacherVersion == teacherVersion || r.TeacherVersion == shapeFeedback) {
 		v, err := Assess(r)
 		if err != nil {
 			return r, err
@@ -137,7 +137,7 @@ func Assess(r Record) (View, error) {
 				return View{}, errors.New("提示版本不匹配")
 			}
 			o.Text = t.Hints[v.Hints]
-			if v.teacherVersion == teacherVersion && v.Hints == 0 && slices.ContainsFunc(v.Steps, func(prev Observation) bool { return strings.Contains(prev.Text, o.Text) }) {
+			if (v.teacherVersion == teacherVersion || v.teacherVersion == shapeFeedback) && v.Hints == 0 && slices.ContainsFunc(v.Steps, func(prev Observation) bool { return strings.Contains(prev.Text, o.Text) }) {
 				o.Text = t.Hints[1]
 				v.Hints++
 			}
@@ -155,6 +155,9 @@ func Assess(r Record) (View, error) {
 				return View{}, err
 			}
 			o.Assisted = helped || step.External
+			if v.teacherVersion == shapeFeedback && o.Focus == "axes" {
+				o.Text = "三个数量都出现了。先把每个数指回接口中的轴名，哪一位没有对上？"
+			}
 			if !attempted {
 				switch {
 				case o.Result == "conflict":
@@ -290,6 +293,14 @@ func Next(history []View, now time.Time) Decision {
 		return choose("", "stop", "已辨认出验证方法。是否能自己设计实验，还需要新的证据。")
 	}
 	if last.Judgement != "unaided" {
+		if len(last.Steps) == 1 && !last.Steps[0].Assisted {
+			switch last.Steps[0].Focus {
+			case "axes":
+				return choose("axes", "retry", "数量都出现了。先单独核对每个位置代表哪个轴。")
+			case "fields":
+				return choose("fields", "retry", "只有通道数不同。先数一次采样要填的栏位。")
+			}
+		}
 		if last.Task.Format == "choice" && last.Repeat {
 			return choose("", "stop", "这是练过的例子。可以先到这里，或向当前 Agent 询问新情境。")
 		}
@@ -339,7 +350,7 @@ func Select(id string, d Decision, seed int, now time.Time) (Record, error) {
 	if d.Strategy == "contrast" && d.Topic == "axes" {
 		seed = 1
 	}
-	r := Record{TeacherVersion: teacherVersion, ID: id, Topic: d.Topic, Version: rubric, Seed: seed, Strategy: d.Strategy, Created: now}
+	r := Record{TeacherVersion: feedbackVersion(d.Topic), ID: id, Topic: d.Topic, Version: rubric, Seed: seed, Strategy: d.Strategy, Created: now}
 	_, err := r.Exercise()
 	return r, err
 }

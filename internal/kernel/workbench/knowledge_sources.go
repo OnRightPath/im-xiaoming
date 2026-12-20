@@ -3,6 +3,7 @@ package workbench
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"im-xiaoming/internal/kernel/learning"
@@ -90,18 +91,36 @@ func (s *Service) graphMaterials(user int64, ws string, seq, before uint64) (map
 	return map[string]any{"materials": list, "before": cursor, "seq": seq}, nil
 }
 
+// Keep the two permissions independent. Displaying a result grants neither.
+type graphHistory struct {
+	practice []learning.View
+	explain  []learning.View
+}
+
+func (s *Service) savedPractice(user int64, ws string, seq uint64, id string) (*learning.View, error) {
+	rows, err := s.journal.PracticePage(user, ws, seq, 0, id, 1)
+	if err != nil {
+		return nil, err
+	}
+	views, err := practiceHistory(rows)
+	if err != nil || len(views) == 0 {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
 // Resolve only confirmed links. A retired rubric or withdrawn source must
 // disappear even in a history preview. Newly submitted invalid links fail.
-func (s *Service) graphEvidence(user int64, ws string, seq uint64, g *learning.KnowledgeGraph, edits []learning.KnowledgeChange) (map[string]string, []learning.View, error) {
+func (s *Service) graphEvidence(user int64, ws string, seq uint64, g *learning.KnowledgeGraph, edits []learning.KnowledgeChange, reviewedAt uint64) (map[string]string, *graphHistory, error) {
 	changed := map[string]bool{}
 	for _, c := range edits {
-		if c.Action == "note" || c.Action == "reuse" {
+		if c.Action == "note" || c.Action == "reuse" || c.Action == "explain" {
 			changed[c.ID] = true
 		}
 	}
 	evidence := map[string]string{}
 	latest := map[string]graphSource{}
-	var history []learning.View
+	history := &graphHistory{}
 	for id, n := range g.Notes {
 		if n.Ref == "" || !g.NoteVisible(n) {
 			continue
@@ -109,21 +128,31 @@ func (s *Service) graphEvidence(user int64, ws string, seq uint64, g *learning.K
 		var src graphSource
 		switch n.Kind {
 		case "practice":
-			rows, err := s.journal.PracticePage(user, ws, seq, 0, n.Ref, 1)
+			view, err := s.savedPractice(user, ws, seq, n.Ref)
 			if err != nil {
 				return nil, nil, err
 			}
-			views, err := practiceHistory(rows)
-			if err != nil {
-				return nil, nil, err
-			}
-			if len(views) > 0 {
-				src = fromPractice(views[0])
+			if view != nil {
+				// A correction need not change the graph revision. Compare the
+				// reviewed source at its own snapshot before accepting the edit.
+				if changed[id] && reviewedAt != 0 && reviewedAt != seq {
+					prev, err := s.savedPractice(user, ws, reviewedAt, n.Ref)
+					if err != nil {
+						return nil, nil, err
+					}
+					if prev == nil || !slices.Equal(prev.Steps, view.Steps) {
+						return nil, nil, policy.ErrInvalidInput
+					}
+				}
+				src = fromPractice(*view)
 				if src.Point != n.Point {
 					return nil, nil, policy.ErrInvalidInput
 				}
 				if n.Reuse {
-					history = append(history, views[0])
+					history.practice = append(history.practice, *view)
+				}
+				if n.Explain {
+					history.explain = append(history.explain, *view)
 				}
 				if prev, ok := latest[n.Point]; !ok || src.At.After(prev.At) || (src.At.Equal(prev.At) && src.Ref > prev.Ref) {
 					latest[n.Point] = src
@@ -164,8 +193,64 @@ func (s *Service) graphEvidence(user int64, ws string, seq uint64, g *learning.K
 			}
 		}
 	}
-	slices.SortFunc(history, func(a, b learning.View) int {
+	slices.SortFunc(history.practice, func(a, b learning.View) int {
 		return cmp.Or(fromPractice(b).At.Compare(fromPractice(a).At), cmp.Compare(b.Task.ID, a.Task.ID))
 	})
 	return evidence, history, nil
+}
+
+// Resolve the selected attempt on demand. A temporary answer is local to
+// this request and a saved answer is read again after any correction.
+func (s *Service) practiceLesson(user int64, ws string, seq uint64, p practiceRequest, item *temporaryPractice) (map[string]any, error) {
+	if !safeIdentRe.MatchString(p.ID) || p.LastStep == "" {
+		return nil, policy.ErrInvalidInput
+	}
+	var view *learning.View
+	var err error
+	if item != nil && !item.saved {
+		v, e := learning.Assess(item.record)
+		if e != nil {
+			return nil, e
+		}
+		view = &v
+	} else {
+		view, err = s.savedPractice(user, ws, seq, p.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if view == nil {
+		return nil, policy.ErrNotFound
+	}
+	if !view.Submitted() || view.Steps[len(view.Steps)-1].ID != p.LastStep {
+		return nil, policy.ErrInvalidInput
+	}
+	var log graphLog
+	if _, err = s.journal.ReplayKnowledge(user, ws, seq, log.read); err != nil {
+		return nil, err
+	}
+	graph, err := log.project(nil)
+	if err != nil {
+		return nil, err
+	}
+	goal, _ := learning.TopicByID(view.Task.Topic)
+	var history []learning.View
+	for _, n := range graph.Notes {
+		if !n.Explain || n.Kind != "practice" || n.Ref == p.ID || !graph.NoteVisible(n) {
+			continue
+		}
+		topic, ok := strings.CutPrefix(n.Point, learning.BasePrefix)
+		if !ok || topic != goal.ID && !slices.Contains(goal.Prerequisites, topic) {
+			continue
+		}
+		v, err := s.savedPractice(user, ws, seq, n.Ref)
+		if err != nil {
+			return nil, err
+		}
+		if v != nil && v.Task.Topic == topic {
+			history = append(history, *v)
+		}
+	}
+	plan := graph.PlanLesson(learning.BasePrefix+goal.ID, history, view)
+	return map[string]any{"seq": seq, "lesson": plan}, nil
 }

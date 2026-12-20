@@ -17,11 +17,12 @@
 
 定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。隐私模式的 `privacy_exec` 使用独立令牌，交互式命令同样按当前档位审批。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
 
-## 从查知识点到用户收录
+## 白板讲解与图谱收录
 
 1. AI 调用 `knowledge_lookup`，例如 `{"query":"反向传播"}`。若返回多个候选，使用选定的 `base:` 标识再查。课程目录与工作区私有数据分开，接口不读取个人记录、练习、历史版本或教师经验。
-2. AI 按需调用 `whiteboard_guide` 获取 `graph` 规范。将返回的 `board` 序列化为 JSON 字符串，作为 `whiteboard_render` 的 `body`，另传 `title` 与 `kind="graph"`。后续修订用 `whiteboard_update`。
-3. 用户在白板选择「加入知识图谱」，核对后选择「确认更新」。对话里的白板、工具批准和图谱更新分别处理。`learn.graph` 仅供宿主界面使用，AI 不能提交 `confirmed`、恢复历史或授予教学权限。
+2. AI 按需调用 `whiteboard_guide`。即使从知识网络发起讲解，也先用具体例子演示关键一步。例如讲决策树时，让一个样本沿判断条件走到预测结果，再改一个条件验证。
+3. 查询结果中的 `board` 供备课参考。需要辅助定位概念，或用户明确要求关系图时，可选取相关节点与边，将图谱 JSON 字符串作为 `whiteboard_render` 的 `body`，另传 `title` 与 `kind="graph"`。后续修订用 `whiteboard_update`。
+4. 用户在白板选择「加入知识图谱」，核对后选择「确认更新」。对话里的白板、工具批准和图谱更新分别处理。`learn.graph` 仅供宿主界面使用，AI 不能提交 `confirmed`、恢复历史或授予教学权限。
 
 工具目录来自 [native.Tools](../internal/kernel/native/tools.go)，由同一份定义生成 `tools/list` 与参数校验。宿主从当前回合确定用户、工作区和 Agent。自定义 MCP 不能替代已注册的同名原生服务。
 

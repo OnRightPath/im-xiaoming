@@ -7,6 +7,15 @@ import (
 )
 
 const teacherVersion = "feedback-v1"
+const shapeFeedback = "shape-feedback-v2"
+
+// Keep the original feedback on replay and compare like interventions only.
+func feedbackVersion(topic string) string {
+	if topic == "compose" {
+		return shapeFeedback
+	}
+	return teacherVersion
+}
 
 func exampleFor(topic string) string {
 	switch topic {
@@ -43,7 +52,7 @@ type Coaching struct {
 // Only compare the same observable starting point: a first, unsupported
 // mismatch. A planned action or an unobserved outcome contributes nothing.
 func comparable(v View) bool {
-	return v.teacherVersion == teacherVersion && v.Task.Version == rubric && !v.Repeat &&
+	return v.teacherVersion == feedbackVersion(v.Task.Topic) && v.Task.Version == rubric && !v.Repeat &&
 		v.Task.Format != "choice" && !(v.Task.Topic == "axes" && v.seed <= 1) &&
 		!(v.Task.Topic == "layout" && v.seed%2 == 1) &&
 		len(v.Steps) > 0 && v.Steps[0].Kind == "submit" && !v.Steps[0].Assisted

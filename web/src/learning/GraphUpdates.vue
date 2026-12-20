@@ -47,7 +47,7 @@ function cite(n:StudyNote,el:HTMLSelectElement) {
 const points=computed(()=>({...props.data.domain?.mentions,...props.data.graph.mentions}))
 const names=computed(()=>({...points.value,...Object.fromEntries(edits.value.flatMap(c=>c.mention?[[c.id,c.mention]]:[]))}))
 const versions=computed(()=>[...props.data.versions??[]].reverse())
-const sources=ref<GraphSource[]>([])
+const sources=ref<GraphSource[]>(props.start.source ? [props.start.source] : [])
 const remaining=ref(0)
 const loading=ref(false)
 const problem=ref('')
@@ -146,7 +146,7 @@ function back(){
   }else emit('cancel')
 }
 const heading=computed(()=>t(({choose:'更新图谱',history:'版本历史',restore:'核对恢复内容',sources:'选择学习经历',review:'核对图谱更新'} as Record<string,string>)[page.value]))
-const labels:Record<string,string>={note:'个人记录',mention:'知识点',relation:'联系',mapping:'确认同指',withdraw:'撤回',revise:'修订',reuse:'教学权限'}
+const labels:Record<string,string>={note:'个人记录',mention:'知识点',relation:'联系',mapping:'确认同指',withdraw:'撤回',revise:'修订',reuse:'教学权限',explain:'讲解权限'}
 const date=(v:string)=>new Date(v).toLocaleString()
 </script>
 
@@ -281,6 +281,10 @@ const date=(v:string)=>new Date(v).toLocaleString()
             </template>
             <p v-if="c.action==='reuse'">{{t(c.allow?'允许图谱教学使用':'停止图谱教学使用')}}</p>
             <small v-if="c.action==='reuse'||c.note?.kind==='practice'">{{ t('只用于选择先修练习。不会据此判定长期掌握，也不会把作答发给 Agent。') }}</small>
+            <template v-if="c.action==='explain'">
+              <p>{{t(c.allow?'允许用于讲解':'停止用于讲解')}}</p>
+              <small>{{t('仅在此工作区调整白板和练习的讲解步骤。发送前可核对问题，作答记录不会自动发给 Agent。')}}</small>
+            </template>
             <p v-if="c.action==='withdraw'">{{t('撤回此项，同时停用依赖它的联系和记录。')}}</p>
           </template>
         </section>

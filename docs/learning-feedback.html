@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同一道题，内核怎样调整讲解</title>
+<style>
+:root:not([data-theme]) {
+  color-scheme: light dark;
+  --ink: #16202b; --ink-2: #465363; --rule: #dce1e7; --paper: #f4f6fa;
+  --sheet: white; --accent: #2e44c6; --accent-soft: #e8ebfb; --r-causes: #995109;
+}
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme]) {
+    --ink: #e4e9ef; --ink-2: #a1aab8; --rule: #343c4a; --paper: #161b22;
+    --sheet: #1d2430; --accent: #93b4ff; --accent-soft: #25314f; --r-causes: #f0a35e;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; padding: 14px; background: var(--sheet); color: var(--ink);
+  font: 15px/1.6 var(--font-sans, system-ui, sans-serif) }
+main { max-width: 690px; margin: auto }
+header, .labels, .actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap }
+p, dl { margin: 0 }
+small, dt { color: var(--ink-2); font-size: 13px }
+header b, #next { color: var(--accent) }
+.flow { display: grid; grid-template-columns: 1fr 9% 1fr 9% 1fr; align-items: center; text-align: center; margin: 12px 0 }
+.node { padding: 9px 1px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px }
+.node small { display: block }
+.core { background: var(--accent-soft); color: var(--accent); border-color: var(--accent) }
+.line { line-height: 1; font-size: 22px; color: var(--accent) }
+.line span { display: block; color: var(--r-causes) }
+label { display: block; font-size: 13px; font-weight: 650; margin: 12px 0 5px }
+select, button { min-height: 44px; font: inherit; font-size: 14px; border: 1px solid var(--rule); border-radius: 9px;
+  cursor: pointer; background: var(--sheet); color: var(--ink); padding: 6px 10px }
+select { width: 100%; border-color: var(--ink-2) }
+button { color: var(--accent); border-color: var(--accent) }
+button:hover { background: var(--accent-soft) }
+section { margin-top: 14px; border-top: 1px solid var(--rule); padding-top: 10px }
+section b { color: var(--r-causes) }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 7px 14px; margin: 8px 0 10px; align-items: baseline }
+dd { margin: 0 }
+#next { font-weight: 600 }
+aside { background: var(--paper); border-radius: 12px; padding: 11px 13px; font-size: 14px }
+.actions { justify-content: flex-start; margin-top: 8px }
+[hidden] { display: none }
+#future { margin-top: 7px; color: var(--ink-2) }
+#samples { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; margin: 2px 0 0 }
+#samples i { height: 8px; background: var(--accent); border-radius: 3px }
+#samples .low { background: var(--r-causes) }
+.labels { font-size: 13px; margin-top: 9px }
+#high { color: var(--accent) }
+#low { color: var(--r-causes) }
+@media(max-width:440px) {
+  body { padding: 9px; font-size: 14px }
+  .node { font-size: 13px }
+  .node small, small { font-size: 12px }
+  .line { font-size: 18px }
+  dl { gap: 6px 9px }
+  .actions button { flex: 1 0 auto }
+}
+</style>
+</head>
+<body>
+<main>
+  <header><b>正向 → 选出要讲的一步</b><small>模拟数据 · 不写入真实图谱</small></header>
+  <div class="flow">
+    <div class="node"><strong>知识图谱</strong><small>已会选路</small></div>
+    <div class="line" aria-hidden="true">→<span>←</span></div>
+    <div class="node core"><strong>学习内核</strong><small>只讲终点</small></div>
+    <div class="line" aria-hidden="true">→<span>←</span></div>
+    <div class="node"><strong>白板</strong><small>比较天数</small></div>
+  </div>
+  <p>这棵决策树按叶节点里占多数的类别预测。原来有 9 天租车需求高、3 天需求低。把其中 4 天从高改成低，预测会变吗？</p>
+  <label for="feedback">切换用户的回答</label>
+  <select id="feedback">
+    <option value="counts">会，低需求变成了多数</option>
+    <option value="one" selected>会，只要改一天就会变</option>
+    <option value="unit">图里的 9 是气温吗？</option>
+  </select>
+  <section aria-live="polite">
+    <b>← 反向追到具体原因</b>
+    <dl>
+      <dt>内核判断</dt><dd id="reason"></dd>
+      <dt>白板下一步</dt><dd id="next"></dd>
+    </dl>
+    <div class="labels"><span id="high"></span><span id="low"></span></div>
+    <div id="samples" aria-hidden="true"></div>
+    <aside style="margin-top:14px">
+      <p id="draft"></p>
+      <div class="actions" id="actions">
+        <button type="button" id="save"></button>
+        <button type="button" id="reuse"></button>
+      </div>
+      <p id="future"></p>
+    </aside>
+  </section>
+</main>
+<script>
+(() => {
+  const cases = {
+    counts: {
+      reason: '这次能用多数规则解释结果。换一道题能否独立推导，还需要观察。',
+      next: '确认 5 比 7，预测变为低需求。回到完整的预测路径。',
+      change: 4,
+      note: '本次推导 · 高需求剩 5 天，低需求有 7 天，预测低需求。',
+      future: '下次换一组天数，留给用户自己判断。'
+    },
+    one: {
+      reason: '结论碰巧答对了。要核对的是多数规则，选路这一步可以保留。',
+      next: '从原来的 9 比 3 只改 1 天。现在是 8 比 4，哪类天数更多？',
+      change: 1,
+      note: '待核对的疑问 · 改一天一定会改变多数吗？',
+      future: '下次从 8 比 4 的反例开始，再看哪些变化会改变多数。'
+    },
+    unit: {
+      reason: '图上的单位可能不够清楚。此时无法判断用户是否理解多数规则。',
+      next: '回到原图，把 9 和 3 都标上“天”。',
+      change: 0
+    }
+  }
+  const el = id => document.getElementById(id)
+  const feedback = el('feedback')
+  // Each answer is an independent scenario. Its state lives only in this demo.
+  const state = { counts: 'draft', one: 'draft' }
+  const cells = Array.from({length: 12}, () => document.createElement('i'))
+  el('samples').append(...cells)
+  function show() {
+    const example = cases[feedback.value]
+    const mode = state[feedback.value]
+    const high = 9 - example.change
+    el('reason').textContent = example.reason
+    el('next').textContent = example.next
+    el('high').textContent = '高需求 ' + high + ' 天'
+    el('low').textContent = '低需求 ' + (12 - high) + ' 天'
+    cells.forEach((cell, i) => cell.classList.toggle('low', i >= high))
+    el('actions').hidden = !example.note
+    if (!example.note) {
+      el('draft').textContent = '本次只修正白板标注。'
+      el('future').textContent = '个人图谱保持原样，下一轮沿用清楚的单位。'
+      return
+    }
+    const saved = mode !== 'draft'
+    const allowed = mode === 'reuse'
+    el('draft').textContent = (saved ? '已模拟收录到「叶节点预测」' : '拟收录到「叶节点预测」') + ' · ' + example.note
+    el('save').textContent = saved ? '模拟撤回' : '模拟确认收录'
+    el('reuse').hidden = !saved
+    el('reuse').textContent = allowed ? '停止教学复用' : '允许教学复用'
+    el('future').textContent = allowed ? example.future : saved
+      ? '个人图谱可回看。尚未允许下次教学使用。'
+      : '只调整本轮讲解。下次教学不会使用这条反馈。'
+  }
+  feedback.onchange = show
+  el('save').onclick = () => {
+    state[feedback.value] = state[feedback.value] === 'draft' ? 'saved' : 'draft'
+    show()
+  }
+  el('reuse').onclick = () => {
+    state[feedback.value] = state[feedback.value] === 'saved' ? 'reuse' : 'saved'
+    show()
+  }
+  window.wbGetState = () => ({...state})
+  window.wbSetState = snapshot => {
+    for (const key of Object.keys(state)) {
+      if (['draft', 'saved', 'reuse'].includes(snapshot?.[key])) state[key] = snapshot[key]
+    }
+    show()
+  }
+  show()
+})()
+</script>
+</body>
+</html>

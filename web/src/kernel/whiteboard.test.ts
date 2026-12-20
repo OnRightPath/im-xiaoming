@@ -308,8 +308,23 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     const examples = prompt.split('\n').map(line => line.trim())
       .filter(line => line.startsWith('{"t":')).map(line => JSON.parse(line))
     expect(examples.filter(item => item.t === 'view').map(item => item.kind)).toEqual(
-      expect.arrayContaining(['steps', 'draw', 'interactive', 'compare', 'formula', 'instance', 'cause', 'analogy', 'quiz']),
+      expect.arrayContaining(['steps', 'draw', 'interactive', 'compare', 'formula', 'instance', 'cause', 'analogy', 'graph', 'quiz']),
     )
+  })
+
+  it('treats an earlier graph as reference for an explanation without changing explicit modes', () => {
+    const question = '树模型怎样做预测？'
+    const first = buildInitialWhiteboardPrompt({ quote: question, sourceTitle: '知识图谱' })
+    expect(first).toContain('具体例子')
+    expect(first).not.toContain('"kind":"graph"')
+    const continuity = [{ kind: 'graph', title: '树模型', alt: '分支 到达 叶节点' }]
+    const followUp = buildFollowUpWhiteboardPrompt({ question, continuity })
+    expect(followUp).toContain('关系参考：分支 到达 叶节点')
+    expect(followUp).toContain('具体例子')
+    expect(followUp).toContain(question)
+    const quiz = buildFollowUpWhiteboardPrompt({ question: '', continuity, mode: 'quiz' })
+    expect(quiz).not.toContain('从图谱转入讲解')
+    expect(quiz).toContain('kind: "quiz"')
   })
 
   it('isolates a question about a dimension from explicit quiz and experiment modes', () => {

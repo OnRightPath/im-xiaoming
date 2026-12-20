@@ -57,7 +57,8 @@ func (l *graphLog) read(seq uint64, at time.Time, raw json.RawMessage) error {
 
 func clearGraphReuse(g *learning.KnowledgeGraph) {
 	for id, n := range g.Notes {
-		if n.Reuse {
+		if n.Reuse || n.Explain {
+			n.Explain = false
 			n.Reuse = false
 			g.Notes[id] = n
 		}

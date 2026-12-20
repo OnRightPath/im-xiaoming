@@ -82,6 +82,7 @@ type Exercise struct {
 }
 
 type Feedback struct {
+	Focus  string `json:"focus,omitempty"`
 	Result string `json:"result"`
 	Text   string `json:"text"`
 }
@@ -250,6 +251,25 @@ func (task Exercise) Solution() string {
 	return "[" + strings.Join(strings.Fields(strings.Trim(fmt.Sprint(task.Key), "[]")), ", ") + "]"
 }
 
+// A permutation is evidence about this answer's order. It cannot establish
+// independent counting, nor distinguish a misunderstanding from a typo.
+func (t Exercise) mismatch(values []int) string {
+	if t.Topic != "compose" || t.Version != rubric || len(t.Key) != 3 {
+		return ""
+	}
+	if slices.Equal(values, t.Alternative) {
+		return "fields"
+	}
+	key := slices.Clone(t.Key)
+	slices.Sort(key)
+	values = slices.Clone(values)
+	slices.Sort(values)
+	if slices.Equal(key, values) && key[0] != key[1] && key[1] != key[2] {
+		return "axes"
+	}
+	return ""
+}
+
 func (task Exercise) Check(raw string) (string, Feedback, error) {
 	clean := strings.TrimSpace(raw)
 	for _, pair := range [][2]string{{"[", "]"}, {"(", ")"}, {"（", "）"}, {"【", "】"}} {
@@ -286,21 +306,21 @@ func (task Exercise) Check(raw string) (string, Feedback, error) {
 	}
 	if slices.Equal(values, task.Key) {
 		if task.Topic == "layout" && slices.Equal(task.Key, task.Alternative) {
-			return answer, Feedback{"ambiguous", "按轮次写入时，按分组找位置和固定隔几项取数都能答对。换成按通道写入，再看两种方法是否还一样。"}, nil
+			return answer, Feedback{Result: "ambiguous", Text: "按轮次写入时，按分组找位置和固定隔几项取数都能答对。换成按通道写入，再看两种方法是否还一样。"}, nil
 		}
 		if task.Indistinct {
-			return answer, Feedback{"ambiguous", "前两项都是 4，交换位置也一样。只改设备数再试一次。"}, nil
+			return answer, Feedback{Result: "ambiguous", Text: "前两项都是 4，交换位置也一样。只改设备数再试一次。"}, nil
 		}
 		if task.Format == "choice" {
-			return answer, Feedback{"recognition", task.Rationale + " 这次只检验了能否从选项中辨认。"}, nil
+			return answer, Feedback{Result: "recognition", Text: task.Rationale + " 这次只检验了能否从选项中辨认。"}, nil
 		}
-		return answer, Feedback{"correct", task.Rationale}, nil
+		return answer, Feedback{Result: "correct", Text: task.Rationale}, nil
 	}
 	if task.Format == "choice" {
-		return answer, Feedback{"conflict", task.Hints[0]}, nil
+		return answer, Feedback{Result: "conflict", Text: task.Hints[0]}, nil
 	}
 	if task.Format == "number" {
-		return answer, Feedback{"conflict", "先核对数的是要填的位置，还是出现了几种不同的读数。"}, nil
+		return answer, Feedback{Result: "conflict", Text: "先核对数的是要填的位置，还是出现了几种不同的读数。"}, nil
 	}
 	for index, value := range values {
 		if value != task.Key[index] {
@@ -309,9 +329,9 @@ func (task Exercise) Check(raw string) (string, Feedback, error) {
 				if task.samplesFirst() {
 					names = []string{"采样次数", "通道", "设备"}
 				}
-				return answer, Feedback{"conflict", fmt.Sprintf("先看第 %d 位。你填了 %d，这里对应的是%s。再找一下它的数量。", index+1, value, names[index])}, nil
+				return answer, Feedback{Result: "conflict", Text: fmt.Sprintf("先看第 %d 位。你填了 %d，这里对应的是%s。再找一下它的数量。", index+1, value, names[index])}, nil
 			}
-			return answer, Feedback{"conflict", fmt.Sprintf("先看第 %d 位。你填了 %d。%s", index+1, value, task.Hints[0])}, nil
+			return answer, Feedback{Result: "conflict", Focus: task.mismatch(values), Text: fmt.Sprintf("先看第 %d 位。你填了 %d。%s", index+1, value, task.Hints[0])}, nil
 		}
 	}
 	return "", Feedback{}, invalid

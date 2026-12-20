@@ -14,10 +14,9 @@ vi.mock('@/kernel/protocol', async (load) => ({
   dispatchCommand: vi.fn(),
 }))
 
-it('keeps an explanation private through self-review and sends only an edited question to its original agent', async () => {
+function setupTutor() {
   setActivePinia(createPinia())
   const studio = useStudioStore()
-  const cmd = vi.mocked(dispatchCommand).mockReset()
   studio.projected.threads = [{
     id: 'thread', workspaceId: 'ws', kind: 'direct', agentId: 'a', title: 'lesson',
     running: false, queue: [], updatedAt: '', createdAt: '', model: '', thinkingEffort: '',
@@ -25,6 +24,11 @@ it('keeps an explanation private through self-review and sends only an edited qu
   }]
   studio.agents = [{ id: 'a', name: 'Tutor', enabled: true, backend: 'acp' }]
   studio.activeThreadId = 'thread'
+  return vi.mocked(dispatchCommand).mockReset()
+}
+
+it('keeps an explanation private through self-review and sends only an edited question to its original agent', async () => {
+  const cmd = setupTutor()
   const wrapper = mount(PracticeDialog, { props: { seed: {
     workspaceId: 'ws', threadId: 'thread', topic: '轴序', reflection: {
       question: '哪个数会变？', reference: '原解只改第二位', source: 't:2',
@@ -53,6 +57,58 @@ it('keeps an explanation private through self-review and sends only an edited qu
       threadId: 'thread', content: '如何理解轴序？', practiceAgent: 'a', practiceWorkspace: 'ws',
     }))
   } finally { wrapper.unmount() }
+})
+
+it('turns a selected concept or relation into an editable worked example in both whiteboard entry points', async () => {
+  const cmd = setupTutor()
+  const stage = useStageStore()
+  const graph = {
+    mentions: {
+      a: { id: 'a', name: '树模型', statement: '按特征选择分支', subject: '机器学习', chapter: '决策树', source: '课程' },
+      b: { id: 'b', name: '叶节点', statement: '输出预测', condition: '没有子节点', source: '教材' },
+    },
+    mappings: {}, relations: { r: { id: 'r', from: 'a', to: 'b', kind: '到达', condition: '判断结束', source: '课堂示例' } },
+  }
+  cmd.mockImplementation(async type => type === 'learn.graph'
+    ? { graph, seq: 1, revision: 1, route: { focus: 'a', members: ['a'], links: [graph.relations.r] } }
+    : { history: [] })
+  const dialog = mount(PracticeDialog, { props: { seed: { workspaceId: 'ws', threadId: 'thread', graphView: 'personal' } } })
+  const askHandler = vi.fn()
+  const card = mount(WhiteboardCard, { props: { askHandler, data: { kind: 'graph', graph, title: '树模型', steps: [], svg: '' } } })
+  try {
+    await flushPromises()
+    for (const relation of [false, true]) {
+      if (relation) {
+        await dialog.get('button[aria-label="返回"]').trigger('click')
+        await flushPromises()
+        await dialog.get('.predicate').trigger('click')
+        await card.get('.predicate').trigger('click')
+      }
+      await dialog.findAll('button').find(b => b.text() === '白板讲解')!.trigger('click')
+      const question = dialog.get<HTMLTextAreaElement>('textarea').element.value
+      expect(question).toContain('具体例子')
+      expect(question).not.toMatch(/kind|知识图谱/)
+      if (relation) {
+        expect(question).toContain('树模型 到达 叶节点')
+        expect(question).toContain('判断结束 · 课堂示例')
+        expect(question).toContain('叶节点 · 输出预测 · 没有子节点')
+      } else {
+        expect(question).toContain('「树模型」是什么')
+        expect(question).toContain('机器学习 · 决策树 · 按特征选择分支 · 课程')
+        expect(question).not.toContain('叶节点')
+      }
+      await card.findAll('button').find(b => b.text() === '继续追问')!.trigger('click')
+      expect(askHandler).toHaveBeenLastCalledWith(question)
+      await card.get('button[title="围绕此处继续追问"]').trigger('click')
+      expect(askHandler).toHaveBeenLastCalledWith(question)
+    }
+    expect(askHandler).toHaveBeenCalledTimes(4)
+    expect(stage.whiteboardSeed).toBeNull()
+    await dialog.get('textarea').setValue('用一封邮件演示分类')
+    await dialog.get('.primary').trigger('click')
+    expect(stage.whiteboardSeed?.quote).toBe('用一封邮件演示分类')
+    expect(cmd.mock.calls.some(([name, p]) => name === 'thread.send' || p?.confirmed)).toBe(false)
+  } finally { dialog.unmount(); card.unmount() }
 })
 
 it('creates a five minute reminder without a model job or the content of the exercise', () => {
@@ -282,5 +338,146 @@ it('explores the domain, hides the predicate locally and collects a whole board 
     expect(wrapper.text()).toContain('甲的解释')
     expect(wrapper.text()).toContain('影响')
     expect(cmd.mock.calls.filter(([type]) => type === 'learn.graph')).toHaveLength(2)
+  } finally { wrapper.unmount() }
+})
+
+const lesson = {
+  version: 'lesson-v1', goal: 'base:compose', focus: 'axes', action: 'locate',
+  instruction: '先只画出轴名和空格。', reason: '数量都出现了，但位置不同。',
+  steps: [{ topic: 'compose', title: '判断输入形状', state: 'conflict',
+    basis: [{ task: 'private-id', version: 'relations-v2', step: 'private-step', at: '2026-03-03T00:00:00Z', result: 'conflict' }] }],
+}
+const attempt = {
+  task: { id: 'saved', topic: 'compose', title: '判断输入形状', context: '红绿蓝', question: '加红外后形状怎么写？' },
+  saved: true, judgement: 'conflict', next: { topic: 'axes', reason: '看轴序' },
+  steps: [{ id: 'answer', kind: 'submit', answer: '6, 4, 5', result: 'conflict', at: '2026-03-03T00:00:00Z' }],
+}
+function lessonDialog(graph = false) {
+  const wrapper = mount(PracticeDialog, { props: { seed: {
+    workspaceId: 'ws', threadId: 'thread', graphView: graph ? 'domain' : undefined,
+  } } })
+  const click = async (text: string) => {
+    await wrapper.findAll('button').find(b => b.text() === text)!.trigger('click')
+    await flushPromises()
+  }
+  return { wrapper, click }
+}
+const shape = { id: 'base:compose', domain: true, name: '张量形状', statement: '按轴序填数', source: '教材' }
+const emptyGraph = { mentions: {}, relations: {}, mappings: {} }
+const domain = { ...emptyGraph, mentions: { [shape.id]: shape } }
+const network = { seq: 4, revision: 3, graph: emptyGraph, domain, route: { focus: shape.id, members: [shape.id], links: [] } }
+
+it('keeps the graph recommendation local until selected and drops a preview on revocation', async () => {
+  const cmd = setupTutor()
+  const studio = useStudioStore()
+  cmd.mockImplementation(async type => type === 'learn.graph' ? { ...network, showDomain: true, lesson } : { history: [] })
+  const { wrapper, click } = lessonDialog(true)
+  try {
+    await flushPromises()
+    await click('白板讲解')
+    expect(wrapper.text()).toContain(lesson.reason)
+    expect(wrapper.get('textarea').element.value).not.toContain(lesson.instruction)
+    await click('把建议加入问题')
+    expect(wrapper.get('textarea').element.value).toContain(lesson.instruction)
+    expect(wrapper.get('textarea').element.value).not.toContain(lesson.reason)
+    studio.projected.recentEvents.unshift({ seq: 5, id: 'updated', ts: '', kind: 'learn.graph.revised', workspaceId: 'ws', payload: {} })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(lesson.instruction)
+    expect(wrapper.text()).toContain('学习资料已变化')
+    expect(useStageStore().whiteboardSeed).toBeNull()
+    expect(cmd.mock.calls.some(([name, p]) => name === 'thread.send' || p?.confirmed)).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('requests a lesson for the observed step and shares only the reviewed question with the board', async () => {
+  const cmd = setupTutor()
+  cmd.mockResolvedValueOnce({ history: [attempt] }).mockResolvedValue({ lesson, seq: 5 })
+  const { wrapper, click } = lessonDialog()
+  try {
+    await flushPromises()
+    await wrapper.get('.resume').trigger('click')
+    await click('白板讲解')
+    expect(cmd).toHaveBeenLastCalledWith('learn.practice', expect.objectContaining({ action: 'lesson', id: 'saved', lastStep: 'answer' }))
+    await click('把建议加入问题')
+    const prompt = wrapper.get('textarea').element.value
+    expect(prompt).toContain(attempt.task.question)
+    expect(prompt).toContain(lesson.instruction)
+    expect(prompt).not.toMatch(/private-|6, 4, 5|数量都出现了|再换一个条件/)
+    await wrapper.get('textarea').setValue(prompt + '只讲第一步')
+    await click('发送给 Tutor')
+    expect(useStageStore().whiteboardSeed).toMatchObject({ quote: prompt + '只讲第一步', practiceAgent: 'a' })
+    expect(cmd).toHaveBeenCalledTimes(3)
+  } finally { wrapper.unmount() }
+})
+
+it('marks help only when launching a temporary exercise explanation', async () => {
+  const cmd = setupTutor()
+  const practice = { ...attempt, saved: false }
+  cmd.mockResolvedValueOnce({ history: [attempt] }).mockResolvedValueOnce({ practice })
+    .mockResolvedValueOnce({ lesson, seq: 5 }).mockResolvedValueOnce({ lesson, seq: 5 })
+    .mockResolvedValueOnce({ lesson, seq: 5 })
+    .mockResolvedValueOnce({ practice: { ...practice, steps: [...practice.steps, { id: 'help', kind: 'ask' }] } })
+    .mockResolvedValue({})
+  const { wrapper, click } = lessonDialog()
+  try {
+    await flushPromises()
+    await click('接着试')
+    await click('白板讲解')
+    await wrapper.get('button[aria-label=返回]').trigger('click')
+    expect(cmd.mock.calls.some(([,p]) => p?.action === 'ask')).toBe(false)
+    await click('白板讲解')
+    await click('发送给 Tutor')
+    expect(cmd).toHaveBeenLastCalledWith('learn.practice', expect.objectContaining({ action: 'ask', id: 'saved' }))
+    expect(useStageStore().whiteboardSeed?.quote).not.toContain(lesson.instruction)
+  } finally { wrapper.unmount() }
+})
+
+it('reviews the host source, links it without explanation permission and grants that permission separately', async () => {
+  const cmd = setupTutor()
+  const candidate = { kind: 'practice', point: shape.id, ref: attempt.task.id, at: attempt.steps[0].at, result: 'conflict', text: '已验证的练习' }
+  cmd.mockResolvedValueOnce({ history: [attempt] }).mockResolvedValueOnce({ ...network, candidate })
+  const { wrapper, click } = lessonDialog()
+  try {
+    await flushPromises()
+    await wrapper.get('.resume').trigger('click')
+    await click('加入知识图谱')
+    expect(cmd).toHaveBeenLastCalledWith('learn.graph', expect.objectContaining({ practiceRef: 'saved' }))
+    expect(wrapper.text()).toContain(candidate.text)
+    expect(cmd.mock.calls.some(([,p])=>p?.confirmed)).toBe(false)
+    const graph = { ...domain, notes: { n: { id: 'n', point: shape.id, ref: 'saved', text: candidate.text, kind: 'practice' } } }
+    cmd.mockResolvedValue({ ...network, graph, revision: 5, seq: 5 })
+    await click('确认更新')
+    const edit = cmd.mock.calls.at(-1)![1]!
+    expect(edit).toMatchObject({ confirmed: true, revision: 3, reviewedAt: 4, change: { action: 'note',
+      note: { point: shape.id, ref: 'saved', text: '', source: '' } } })
+    expect(JSON.stringify(edit)).not.toMatch(/explain|6, 4, 5|已验证的练习/)
+    await click('允许用于讲解')
+    expect(wrapper.text()).toContain('作答记录不会自动发给')
+    await click('取消')
+    expect(cmd.mock.calls.at(-1)![1]).toBe(edit)
+    await click('允许用于讲解')
+    await click('确认更新')
+    expect(cmd).toHaveBeenLastCalledWith('learn.graph', expect.objectContaining({
+      confirmed: true, revision: 5, reviewedAt: 5, change: { id: 'n', action: 'explain', allow: true },
+    }))
+  } finally { wrapper.unmount() }
+})
+
+it('rechecks permission before sending even when the withdrawal event was missed', async () => {
+  const cmd = setupTutor()
+  let active = true
+  cmd.mockImplementation(async type => type === 'learn.graph'
+    ? { ...network, showDomain: true, lesson: active ? lesson : undefined }
+    : { history: [] })
+  const { wrapper, click } = lessonDialog(true)
+  try {
+    await flushPromises()
+    await click('白板讲解')
+    await click('把建议加入问题')
+    active = false
+    await click('发送给 Tutor')
+    expect(useStageStore().whiteboardSeed).toBeNull()
+    expect(wrapper.text()).toContain('学习资料已变化')
+    expect(cmd.mock.calls.some(([name]) => name === 'thread.send')).toBe(false)
   } finally { wrapper.unmount() }
 })

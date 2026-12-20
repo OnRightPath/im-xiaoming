@@ -37,9 +37,9 @@ func tool(name, desc, fields string, write bool) Tool {
 var Tools = []Tool{
 	tool("workspace_context", "Get workspace and Git status, tracked files and recent task facts.", "", false),
 	tool("workspace_status", "Current workspace, host sandbox, approvals and privacy status.", "", false),
-	tool("knowledge_lookup", "Search built-in public course concepts by ID, name, subject or chapter. A unique connected result includes a board for whiteboard_render (kind graph, body is JSON text). No private learning records or graph writes.", "query", false),
-	tool("whiteboard_guide", "Get native whiteboard teaching and drawing rules on demand. Optional kind: studio (NDJSON), steps, draw, interactive, graph, compare, formula, cause, analogy, instance, quiz.", "kind?", false),
-	tool("whiteboard_render", "Display one native board in chat. body is JSON text or self-contained interactive HTML. Do not repeat it in prose.", "title kind body", false),
+	tool("knowledge_lookup", "Search public course concepts by ID, name, subject or chapter. An optional one-hop board is reference material. No private learning records or graph writes.", "query", false),
+	tool("whiteboard_guide", "Get teaching rules before choosing a whiteboard view. Teach one idea through a worked example. Optional kind: studio (NDJSON), steps, draw, interactive, compare, formula, cause, analogy, instance, quiz, graph.", "kind?", false),
+	tool("whiteboard_render", "Display one board in chat. Explain with a worked example using steps, draw or interactive. Use graph as a supplement or for an explicitly requested concept map. Body is JSON text or self-contained interactive HTML. Do not repeat it in prose.", "title kind body", false),
 	tool("whiteboard_update", "Append a revised board in chat, keeping earlier versions. Supply the complete replacement.", "title kind body", false),
 	tool("schedule_list", "List current workspace agent schedules for this agent.", "", false),
 	tool("schedule_create", "Schedule this agent. Use five-field cron and IANA timezone. Future runs do not auto-approve tools.", "name prompt cron timezone", true),

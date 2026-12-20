@@ -48,6 +48,7 @@ type KnowledgeNote struct {
 	Method      string   `json:"method,omitempty"`
 	Ref         string   `json:"ref,omitempty"`
 	Reuse       bool     `json:"reuse,omitempty"`
+	Explain     bool     `json:"explain,omitempty"`
 	Result      string   `json:"result,omitempty"` // resolved for the owner at read time only
 
 	ID     string `json:"id"`
@@ -122,12 +123,19 @@ func (graph *KnowledgeGraph) Apply(change KnowledgeChange) error {
 	_, mappingExists := graph.Mappings[change.ID]
 	_, noteExists := graph.Notes[change.ID]
 	occupied := mentionExists || relationExists || mappingExists || noteExists
-	if change.Action == "reuse" {
+	if change.Action == "reuse" || change.Action == "explain" {
 		n, ok := graph.Notes[change.ID]
-		if !ok || n.Kind != "practice" || !graph.NoteVisible(n) || change.Allow == nil || n.Reuse == *change.Allow {
+		if !ok || n.Kind != "practice" || !graph.NoteVisible(n) || change.Allow == nil {
 			return invalid
 		}
-		n.Reuse = *change.Allow
+		permission := &n.Reuse
+		if change.Action == "explain" {
+			permission = &n.Explain
+		}
+		if *permission == *change.Allow {
+			return invalid
+		}
+		*permission = *change.Allow
 		graph.Notes[change.ID] = n
 		return nil
 	}
@@ -155,7 +163,7 @@ func (graph *KnowledgeGraph) Apply(change KnowledgeChange) error {
 	switch change.Action {
 	case "note":
 		n := change.Note
-		if n == nil || n.ID != change.ID || !graph.NoteVisible(*n) || n.Result != "" || len(n.Also) > 32 {
+		if n == nil || n.ID != change.ID || !graph.NoteVisible(*n) || n.Result != "" || n.Explain || len(n.Also) > 32 {
 			return invalid
 		}
 		if len(n.Experiences) > 0 {

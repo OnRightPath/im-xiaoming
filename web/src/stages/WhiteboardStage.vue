@@ -38,10 +38,10 @@ const studio = useStudioStore()
 const stage = useStageStore()
 
 let pending: { threadId: string; content: string; clientId: string } | undefined
-async function sendBoard(threadId: string, content: string) {
+async function sendBoard(threadId: string, content: string, recipient?: { practiceAgent: string; practiceWorkspace: string }) {
   if (pending?.threadId !== threadId || pending.content !== content) pending = { threadId, content, clientId: makeClientId() }
   const message = pending
-  await dispatchCommand('thread.send', { ...message, interrupt: false })
+  await dispatchCommand('thread.send', { ...message, ...recipient, interrupt: false })
   if (pending === message) pending = undefined
 }
 
@@ -176,6 +176,7 @@ async function launchSeed() {
     const wsId = studio.activeWorkspace?.id || 'ws-default'
     if (seed.workspaceId && seed.workspaceId !== wsId) return
     const agentId = studio.activeThread?.agentId || studio.draftAgentId
+    if (seed.practiceAgent && seed.practiceAgent !== agentId) throw new Error(tr('学习资料已变化，请重新核对。'))
     if (!agentId) throw new Error(tr('请先选择讲解的 Agent'))
     const ag = studio.agents.find((a) => a.id === agentId)
     const agPref = agentId ? studio.getAgentPref(agentId) : {}
@@ -210,7 +211,7 @@ async function launchSeed() {
       surroundingContext: seed.surroundingContext,
       sourceTitle: seed.sourceTitle,
     })
-    await sendBoard(createdId, prompt)
+    await sendBoard(createdId, prompt, seed.practiceAgent ? { practiceAgent: seed.practiceAgent, practiceWorkspace: wsId } : undefined)
   } catch (e: any) {
     if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(e.message)
   } finally {

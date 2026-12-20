@@ -219,6 +219,8 @@ func (s *Service) practiceCommand(tc *tenant.Context, raw json.RawMessage) (map[
 			}
 		}
 		switch p.Action {
+		case "lesson":
+			return s.practiceLesson(tc.UserID, ws.ID, seq, p, item)
 		case "submit", "hint", "example", "reveal", "ask":
 			if item == nil {
 				return nil, fmt.Errorf("%w: 临时练习已结束，请换一题", policy.ErrNotFound)
