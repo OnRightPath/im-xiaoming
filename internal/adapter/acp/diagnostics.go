@@ -184,6 +184,13 @@ func (a *Adapter) computeConnConfigHash(ag *store.AgentRecord) string {
 	}
 	writeKV("cmd", ag.Command)
 	writeKV("backend", ag.Backend)
+	if ag.RelayID != "" {
+		writeKV("relay", ag.RelayID)
+		if relay, err := SavedRelay(a.controlStore(), "claude", ag.RelayID); err == nil {
+			writeKV("url", relay.BaseURL)
+			writeKV("key", relay.APIKey)
+		}
+	}
 	for _, arg := range ag.Args {
 		writeKV("arg", arg)
 	}
@@ -235,7 +242,7 @@ func (a *Adapter) TestAgent(ctx context.Context, tc *tenant.Context, ag *store.A
 	}
 	resolved, found := ResolveExecutable(ag.Command)
 	if ag.IsIsolated() {
-		_, found = a.isolatedProfile(ag.ID)
+		_, found = a.isolatedProfile(ag.SandboxID())
 		resolved = ag.Command
 	}
 	res.CommandFound = found
@@ -255,7 +262,7 @@ func (a *Adapter) TestAgent(ctx context.Context, tc *tenant.Context, ag *store.A
 	}
 
 	timeout := 20 * time.Second
-	if profile, ok := a.isolatedProfile(ag.ID); ok && profile.KVM != nil {
+	if profile, ok := a.isolatedProfile(ag.SandboxID()); ok && profile.KVM != nil {
 		timeout = 90 * time.Second
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)

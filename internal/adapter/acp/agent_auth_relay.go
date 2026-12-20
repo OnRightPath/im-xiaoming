@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -42,6 +43,68 @@ type RelayApplyRequest struct {
 	BaseURL     string `json:"baseUrl"`
 	APIKey      string `json:"apiKey"`
 	SaveProfile bool   `json:"saveProfile"`
+}
+
+// Claude's client appends /v1/messages itself. Use a single HTTPS origin
+// for both the local client and the sandbox model gateway.
+func NormalizeProviderRelay(provider, raw string) (string, error) {
+	switch provider {
+	case "", "codex":
+		return NormalizeRelayBaseURL(raw)
+	case "claude":
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err == nil && u.Scheme == "https" && u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" && u.RawPath == "" &&
+			(u.Port() == "" || u.Port() == "443") && (strings.TrimRight(u.Path, "/") == "" || strings.TrimRight(u.Path, "/") == "/v1") {
+			host := strings.ToLower(u.Hostname())
+			if isolated.ValidModelHost(host) {
+				return "https://" + host, nil
+			}
+		}
+		return "", errors.New("Claude 中转需要 HTTPS 域名，例如 https://relay.example.com")
+	}
+	return "", ErrRelayInvalid
+}
+
+// SavedRelay never combines a saved key with an endpoint from the request.
+func SavedRelay(ctrl *store.ControlStore, provider, id string) (*store.RelayProfile, error) {
+	if ctrl == nil || id == "" {
+		return nil, ErrRelayInvalid
+	}
+	p, err := ctrl.GetRelayProfile(id)
+	if err != nil || p.Provider != provider || strings.TrimSpace(p.APIKey) == "" || len(p.APIKey) > 4096 || strings.ContainsAny(p.APIKey, "\x00\r\n") {
+		return nil, ErrRelayInvalid
+	}
+	p.BaseURL, err = NormalizeProviderRelay(provider, p.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// A new Codex instance must never overwrite the default or a previous account's files.
+func CreateCodexRelayAgent(ctrl *store.ControlStore, root string, ag *store.AgentRecord, p *store.RelayProfile) error {
+	if ctrl == nil || ag == nil || p == nil || root == "" || p.Provider != "codex" || ag.Backend != "codex" || !ag.AdminOnly || filepath.Base(ag.ID) != ag.ID || ag.ID == "." || ag.ID == ".." {
+		return ErrRelayInvalid
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	dir := filepath.Join(root, ag.ID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return errors.New("此 ID 已有账号目录，请换一个 ID")
+		}
+		return err
+	}
+	if ag.Env == nil {
+		ag.Env = make(map[string]string)
+	}
+	ag.Env["CODEX_HOME"] = dir
+	err := writeCodexRelayConfigTx(dir, p.ID, p.Name, p.BaseURL, p.APIKey, writeFileAtomicMode, func() error { return ctrl.CreateAgent(ag) })
+	if err != nil {
+		_ = os.Remove(dir)
+	}
+	return err
 }
 
 // NormalizeRelayBaseURL validates and normalizes a relay base URL.
@@ -546,6 +609,9 @@ func (s *AgentAuth) matchRelayProfile(tc *tenant.Context, info *RelayActiveInfo)
 		return
 	}
 	for _, p := range profiles {
+		if p.Provider != "codex" {
+			continue
+		}
 		normP, err := NormalizeRelayBaseURL(p.BaseURL)
 		if err != nil {
 			normP = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
@@ -570,7 +636,9 @@ func (s *AgentAuth) listAdminRelayViews(tc *tenant.Context) []store.RelayView {
 	}
 	views := make([]store.RelayView, 0, len(profiles))
 	for _, p := range profiles {
-		views = append(views, p.ToView())
+		if p.Provider == "codex" {
+			views = append(views, p.ToView())
+		}
 	}
 	return views
 }
@@ -601,7 +669,13 @@ func (s *AgentAuth) applyRelayWithWriter(
 	apiKey := strings.TrimSpace(req.APIKey)
 
 	if profileID != "" && tc.IsAdmin() && s.control != nil {
-		if saved, err := s.control.GetRelayProfile(profileID); err == nil && saved != nil {
+		if saved, err := SavedRelay(s.control, "codex", profileID); err == nil {
+			if baseURL != "" && apiKey == "" {
+				normalized, err := NormalizeRelayBaseURL(baseURL)
+				if err != nil || normalized != saved.BaseURL {
+					return AuthStatus{}, ErrRelayInvalid
+				}
+			}
 			if baseURL == "" {
 				baseURL = saved.BaseURL
 			}
@@ -611,7 +685,7 @@ func (s *AgentAuth) applyRelayWithWriter(
 			if apiKey == "" {
 				apiKey = saved.APIKey
 			}
-		} else if baseURL == "" {
+		} else {
 			return AuthStatus{}, ErrRelayInvalid
 		}
 	}

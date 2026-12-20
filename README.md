@@ -124,16 +124,24 @@ IM_XIAOMING_ADMIN_PASS="change-this-password" \
 ./bin/im-xiaoming --host 127.0.0.1 --port 20204 --data-dir ~/.im-xiaoming
 ```
 
+### Create an ACP agent
+
+In **Settings → ACP agents → New agent**, select a provider and a connection. The form suggests a name, an unused ID and a launch command. Open **Advanced settings** for custom commands, arguments and environment variables.
+
+- **Claude** supports local accounts and saved Claude relays. Enter an HTTPS origin. The client adds the messages endpoint. Edit the agent to switch relays. Rotating a key affects every Claude agent using that relay.
+- **Codex** initializes a separate account directory when created with a saved relay. Use the account panel for subsequent changes.
+- **Sandbox** lists compatible provisioned profiles. Multiple agents can share a profile. Allow the relay domain in the profile before selecting it. Sandbox agents and agents created with a saved relay start as admin-only. The connection test checks ACP startup and handshake only.
+
 ### Isolated ACP agents
 
 [On-demand KVM](docs/kvm-isolation.md) is opt-in and needs a separate guest with Runner v3. The [deployment templates](deploy/isolated/kvm/README.md) enable approved VirtioFS edits, independent Git worktrees and snapshot rollback. Direct edits affect host files immediately, including ignored files outside snapshot coverage. The following instructions cover the default copy workflow.
 
-Admins register agents in `isolated-agents.json` in the data directory. Each turn starts a disposable container without the host workspace, terminal, MCP servers or Docker socket. An unavailable agent stops the turn. For automatic titles, the same isolated agent gets an empty workspace and only its approved exchange.
+Admins register execution profiles in `isolated-agents.json` in the data directory. Each turn starts a disposable container without the host workspace, terminal, MCP servers or Docker socket. An unavailable agent stops the turn. For automatic titles, the same isolated agent gets an empty workspace and only its approved exchange.
 
 Queued messages, edits and retries stop if the isolated recipients change or delivery would cross between native and isolated agents. Upgrades recover older queues from the journal. Resend legacy mentions whose original recipients cannot be verified. Send separate messages to native and isolated agents. Isolated exchanges remain searchable locally and are excluded from cloud semantic indexing and native agent history.
 
 - **Before sending**, check the execution location, image digest and effective domains on the approval card. Files and history are off by default. Select files and optionally include up to six approved exchanges with this agent. Git projects offer tracked files and additions accepted in Canvas. Check project instructions for identifying details that the scanner may miss.
-- **After approval**, the server verifies selected files, workspace, image, launch settings and credentials. A change requires a new request. With `ANTHROPIC_API_KEY`, the host keeps the Claude key. The guest receives a per-run token for messages and token counting at `api.anthropic.com` via the configured loopback SOCKS5 server. Other agents using custom credentials expose them to scripts in the guest.
+- **After approval**, the server verifies selected files, workspace, image, launch settings and credentials. A change requires a new request. With `ANTHROPIC_API_KEY`, the host keeps the Claude key. The guest receives a per-run token for messages and token counting at the selected relay or `api.anthropic.com` via the configured loopback SOCKS5 server. Other agents using custom credentials expose them to scripts in the guest.
 - **Before writing**, review the diff in Canvas. Each file replacement is atomic. A failed batch attempts to undo completed writes and preserves conflicting edits. Interrupted writes can be recovered in Canvas. Review and rollback expire after 24 hours. Local containers share the host kernel. Providers can still associate accounts and network egress. For a separate kernel, use a trusted VM as the SSH target.
 
 #### Installation and upgrades
@@ -145,7 +153,7 @@ CGO_ENABLED=0 GOOS=linux ./scripts/go.sh build -trimpath -o deploy/isolated/im-r
 docker build -t local/im-claude:1.2.0 deploy/isolated
 ```
 
-For a new installation, copy the [example profile](deploy/isolated/isolated-agents.example.json) into the data directory with mode `0600`. Keep existing profiles when upgrading. Update the image, loopback proxy and execution location in **Settings → ACP agents**. Save the key separately through the agent sign-in control. Disabled options remain inactive in `paused`. Saving closes existing sessions for that agent. Restart the service after adding or removing profiles.
+For a new installation, copy the [example profile](deploy/isolated/isolated-agents.example.json) into the data directory with mode `0600`. Keep existing profiles when upgrading. Update the image, loopback proxy and execution location in **Settings → ACP agents**. Save the key separately through the agent sign-in control. Disabled options remain inactive in `paused`. Saving closes sessions for all agents using that profile. Adding or removing deployment profiles requires a restart. Agents created from existing profiles are available immediately.
 
 ---
 

@@ -33,7 +33,9 @@ func TestNativeStdioScope(t *testing.T) {
 	require.Contains(t, result, "whiteboard_guide")
 	require.Contains(t, result, "knowledge_lookup")
 	require.NotContains(t, result, "learn.graph")
-	require.NotContains(t, result, "knowledge_update")
+	for _, name := range []string{"knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete"} {
+		require.Contains(t, result, name)
+	}
 	require.NotContains(t, result, "privacy_exec")
 	require.Contains(t, call(nativeToken, false, "privacy_exec"), "invalid privacy-exec")
 	require.Contains(t, call(execToken, true, "workspace_status"), "invalid native")

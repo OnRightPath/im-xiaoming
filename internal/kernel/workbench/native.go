@@ -33,25 +33,73 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 		return s.actor.NativeContext(ctx, r, th, st, name == "workspace_context")
 	}
 	switch name {
+	case "knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete":
+		return s.nativeKnowledge(r, name, a)
 	case "knowledge_lookup":
 		return learning.LookupCourse(a["query"]), nil
 	case "scratch_list":
 		return st.WorkspaceNotes(th.WorkspaceID), nil
+	case "scratch_update", "scratch_delete":
+		for _, note := range st.WorkspaceNotes(th.WorkspaceID) {
+			if note.ID != a["id"] {
+				continue
+			}
+			b, err := json.Marshal(a)
+			if err != nil {
+				return nil, err
+			}
+			if name == "scratch_delete" {
+				return s.scratchDelete(r.Tenant, b)
+			}
+			switch a["status"] {
+			case "open", "archived", "promoted", "":
+			default:
+				return nil, policy.ErrInvalidInput
+			}
+			if len(a) < 2 {
+				return nil, policy.ErrInvalidInput
+			}
+			return s.scratchUpdate(r.Tenant, b)
+		}
+		return nil, policy.ErrNotFound
 	case "scratch_create":
 		b, _ := json.Marshal(projection.ScratchView{WorkspaceID: th.WorkspaceID, Title: a["title"], Content: a["content"], SourceKind: "thread", SourceRef: th.ID})
 		return s.scratchCreate(r.Tenant, b)
-	case "canvas_list", "canvas_annotate":
+	case "canvas_annotation_update", "canvas_annotation_delete":
+		anchor, ok := st.GetAnchor(a["id"])
+		if !ok {
+			return nil, policy.ErrNotFound
+		}
+		for _, art := range st.WorkspaceArtifacts(th.WorkspaceID) {
+			if art.ID != anchor.ArtifactID {
+				continue
+			}
+			if name == "canvas_annotation_delete" {
+				b, _ := json.Marshal(map[string]string{"id": anchor.ID})
+				return s.anchorDelete(r.Tenant, b)
+			}
+			b, _ := json.Marshal(map[string]string{"id": anchor.ID, "note": a["note"], "status": anchor.Status})
+			return s.anchorUpdate(r.Tenant, b)
+		}
+		return nil, policy.ErrNotFound
+	case "canvas_list", "canvas_annotate", "canvas_annotations":
 		arts := st.WorkspaceArtifacts(th.WorkspaceID)
 		if name == "canvas_list" {
 			return arts, nil
 		}
 		for _, art := range arts {
 			if art.ID == a["artifactId"] {
+				if name == "canvas_annotations" {
+					return st.WorkspaceAnnotations(th.WorkspaceID, art.ID), nil
+				}
 				b, _ := json.Marshal(projection.AnchorView{ArtifactID: art.ID, Quote: a["quote"], Note: a["note"]})
 				return s.anchorCreate(r.Tenant, b)
 			}
 		}
 		return nil, policy.ErrNotFound
+	case "agenda_list", "agenda_create", "agenda_update", "agenda_delete":
+		state, _ := st.AgendaSnapshot()
+		return s.nativeAgenda(r, state, name, a)
 	case "schedule_list", "schedule_run", "schedule_delete", "schedule_create", "schedule_update":
 		return s.nativeSchedule(r, name, a)
 	}
@@ -95,8 +143,11 @@ func (s *Service) nativeSchedule(r actor.RunRequest, name string, a map[string]s
 	} else {
 		id = ""
 	}
+	if v := a["enabled"]; v != "" && v != "true" && v != "false" {
+		return nil, policy.ErrInvalidInput
+	}
 	payload, _ := json.Marshal(store.AgentTurnPayload{AgentID: r.Agent.ID, Prompt: a["prompt"]})
-	return s.scheduler.UpsertJob(r.Tenant, scheduler.JobUpsertInput{ID: id, Name: a["name"], Enabled: true, ScheduleKind: "cron", CronExpr: a["cron"], Timezone: a["timezone"], WorkspaceID: r.WorkspaceID, ExecutorKind: store.ExecutorKindAgentTurn, Payload: payload})
+	return s.scheduler.UpsertJob(r.Tenant, scheduler.JobUpsertInput{ID: id, Name: a["name"], Enabled: a["enabled"] != "false", ScheduleKind: "cron", CronExpr: a["cron"], Timezone: a["timezone"], WorkspaceID: r.WorkspaceID, ExecutorKind: store.ExecutorKindAgentTurn, Payload: payload})
 }
 
 // NativeAvailable reports host readiness, not whether an external agent accepts MCP.

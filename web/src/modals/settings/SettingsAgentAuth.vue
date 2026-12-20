@@ -2,6 +2,7 @@
 import { t as tr } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, Check, ExternalLink, Link2, LogIn, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import type { RelayProfile } from '@/kernel/types'
 import { apiGet, apiPost, dispatchCommand } from '@/kernel/protocol'
 
 const props = defineProps<{ agentId: string; name: string; isAdmin?: boolean }>()
@@ -27,14 +28,6 @@ type RelayActiveInfo = {
   name?: string
   baseUrl: string
   hasKey: boolean
-}
-type RelayProfile = {
-  id: string
-  name: string
-  baseUrl: string
-  keyMask: string
-  hasKey: boolean
-  provider?: string
 }
 type Status = {
   state: string
@@ -74,7 +67,7 @@ const isAuthenticated = computed(
   () => status.value?.state === 'connected' || status.value?.state === 'configured',
 )
 const isNoAuthRequired = computed(() => status.value?.state === 'noAuthRequired')
-const relayProfiles = computed(() => status.value?.relayProfiles || [])
+const relayProfiles = computed(() => (status.value?.relayProfiles || []).filter(p => !p.provider || p.provider === 'codex'))
 const activeRelay = computed(() => status.value?.activeRelay || null)
 
 function methodGuide(kind?: string) {

@@ -36,6 +36,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import { extractCleanSelectionText } from '@/utils/selectionText'
+import { createSelectionCapture, POPOVER_CLICK_GUARD_MS } from '@/utils/selectionCapture'
 import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
 import { loadWhiteboardSeed, type WhiteboardSeed } from '@/utils/userPrefs'
 import { useThreadScroll } from '@/utils/useThreadScroll'
@@ -64,8 +65,9 @@ const anchorQuote = ref('')
 const modelMenuOpen = ref(false)
 
 // In-whiteboard recursive text selection floating toolbar
-const wbSel = ref<{ text: string; x: number; y: number } | null>(null)
+const wbSel = ref<{ text: string; x: number; y: number; below: boolean; openedAt: number } | null>(null)
 const wbSelCopied = ref(false)
+const selectionCapture = createSelectionCapture()
 let disposed = false
 let selectionTimer: ReturnType<typeof setTimeout> | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -265,7 +267,9 @@ async function selectModel(model: string) {
   })
 }
 
-function onStudioMouseUp() {
+const WB_SEL_TOP_CLEARANCE = 104
+
+function captureStudioSelection() {
   const sel = window.getSelection()
   const raw = extractCleanSelectionText(sel)
   const trimmed = raw.trim()
@@ -274,17 +278,37 @@ function onStudioMouseUp() {
     return
   }
   const rect = sel.getRangeAt(0).getBoundingClientRect()
+  if (rect.width === 0 && rect.height === 0) return
   const maxW = typeof window !== 'undefined' ? window.innerWidth : 1200
+  const maxH = typeof window !== 'undefined' ? window.innerHeight : 800
+  const yAbove = rect.top - 10
+  const below = yAbove < WB_SEL_TOP_CLEARANCE
   wbSel.value = {
     text: raw,
     x: Math.max(140, Math.min(maxW - 140, rect.left + rect.width / 2)),
-    y: Math.max(64, rect.top - 10),
+    y: below ? Math.max(WB_SEL_TOP_CLEARANCE, Math.min(maxH - 56, rect.bottom + 10)) : yAbove,
+    below,
+    openedAt: Date.now(),
   }
   wbSelCopied.value = false
 }
 
+function onStudioMouseUp(ev: MouseEvent) {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed) {
+    selectionCapture.cancel()
+    wbSel.value = null
+    return
+  }
+  selectionCapture.handleMouseUp(ev, captureStudioSelection, scrollEl.value)
+}
+
+function isWbSelClickGuarded() {
+  return Boolean(wbSel.value && Date.now() - wbSel.value.openedAt < POPOVER_CLICK_GUARD_MS)
+}
+
 async function copyWbSelection() {
-  if (!wbSel.value?.text) return
+  if (!wbSel.value?.text || isWbSelClickGuarded()) return
   const selection = wbSel.value
   await navigator.clipboard?.writeText(selection.text).catch(() => {})
   if (disposed || selection !== wbSel.value) return
@@ -298,7 +322,7 @@ async function copyWbSelection() {
 }
 
 function drillDownSelection() {
-  if (!wbSel.value?.text) return
+  if (!wbSel.value?.text || isWbSelClickGuarded()) return
   anchorQuote.value = wbSel.value.text.trim().slice(0, 600)
   wbSel.value = null
   window.getSelection()?.removeAllRanges()
@@ -307,7 +331,7 @@ function drillDownSelection() {
 
 function onStudioTouchEnd() {
   clearTimeout(selectionTimer)
-  selectionTimer = setTimeout(onStudioMouseUp, 120)
+  selectionTimer = setTimeout(captureStudioSelection, 120)
 }
 
 let dismissBound = false
@@ -391,6 +415,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true
+  selectionCapture.cancel()
   clearTimeout(selectionTimer)
   clearTimeout(copyTimer)
   setDismissListener(false)
@@ -579,6 +604,7 @@ onBeforeUnmount(() => {
       <div
         v-if="wbSel"
         class="wb-sel-pop"
+        :class="{ below: wbSel.below && !studio.isMobile }"
         :style="studio.isMobile ? {} : { left: `${wbSel.x}px`, top: `${wbSel.y}px` }"
         @pointerdown.stop
         @mousedown.stop
@@ -865,7 +891,7 @@ onBeforeUnmount(() => {
 /* Floating in-whiteboard selection popover */
 .wb-sel-pop {
   position: fixed;
-  transform: translate(-50%, -100%);
+  translate: -50% -100%;
   z-index: 90;
   display: flex;
   align-items: center;
@@ -880,6 +906,9 @@ onBeforeUnmount(() => {
   backdrop-filter: var(--glass-blur-lg);
   -webkit-backdrop-filter: var(--glass-blur-lg);
   animation: popIn 120ms var(--ease-out);
+}
+.wb-sel-pop.below {
+  translate: -50% 0;
 }
 .wb-sel-btn {
   display: inline-flex;
@@ -1102,7 +1131,7 @@ onBeforeUnmount(() => {
     left: 50%;
     top: auto;
     bottom: calc(78px + var(--safe-bottom));
-    transform: translateX(-50%);
+    translate: -50% 0;
     max-width: calc(100vw - 20px);
     padding: 5px 6px;
   }

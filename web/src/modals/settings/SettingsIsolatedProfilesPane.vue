@@ -2,11 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, Globe, KeyRound, Plus, Server, Shield, X } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
-import type { IsolatedProfile } from '@/kernel/types'
+import type { IsolatedProfile, RelayProfile } from '@/kernel/types'
 import GlassSwitch from './GlassSwitch.vue'
 
 const props = defineProps<{
   profiles: IsolatedProfile[]
+  relays?: RelayProfile[]
   initialId?: string
   busyId?: string
 }>()
@@ -20,6 +21,7 @@ const error = ref('')
 
 // Suggestions only. Opening the editor never expands an existing allowlist.
 const claudeServices = computed<Record<string, string>>(() => ({
+  ...Object.fromEntries((props.relays || []).filter(p => p.provider === 'claude').map(p => [p.baseUrl.replace(/^https:\/\//, ''), p.name])),
   'api.anthropic.com': tr('Claude 模型接口'),
   'platform.claude.com': tr('Claude 开发平台'),
   'claude.ai': tr('Claude 网页'),
@@ -146,8 +148,9 @@ function save() {
     error.value = tr('请先选择联网代理或填写本机代理端口。')
   } else if (d.online && (!next.hosts.length || next.hosts.length > 64)) {
     error.value = tr('请选择 1 到 64 个服务，或关闭联网。')
-  } else if (d.online && modelGateway.value && !next.hosts.includes('api.anthropic.com')) {
-    error.value = tr('请勾选 Claude 模型接口。')
+  } else if (d.online && modelGateway.value && !next.hosts.includes('api.anthropic.com') &&
+    !props.relays?.some(p => p.provider === 'claude' && next.hosts.includes(p.baseUrl.replace(/^https:\/\//, '')))) {
+    error.value = tr('请勾选 Claude 模型接口或中转站。')
   } else if (!next.image || !next.command[0]?.trim()) {
     advanced.value = true
     error.value = tr('请在高级设置中填写镜像和启动程序。')
@@ -226,7 +229,7 @@ function save() {
         <GlassSwitch v-model="draft.online" :disabled="!!busyId" :label="tr('允许联网')" @update:model-value="error = ''" />
       </div>
       <div v-if="draft.online" class="services">
-        <span v-if="modelGateway && draft.hosts.some(h => h !== 'api.anthropic.com')" class="hint">{{ tr('使用 Claude API 密钥时，其他域名只保存选择，不开放访问。') }}</span>
+        <span v-if="modelGateway && draft.hosts.some(h => h !== 'api.anthropic.com')" class="hint">{{ tr('每个 Claude 代理只能访问自己选定的模型接口。') }}</span>
         <div v-if="draft.domains.length" class="service-heading">
           <span class="set-sec-title">{{ tr('已选 {0} 项', [draft.hosts.length]) }}</span>
           <button

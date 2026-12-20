@@ -15,6 +15,7 @@ import {
 } from 'lucide-vue-next'
 import type { PointPick, SymbolAction } from '@/pointing/types'
 import { extractCleanSelectionText } from '@/utils/selectionText'
+import { createSelectionCapture } from '@/utils/selectionCapture'
 
 interface PageSlot {
   num: number
@@ -550,7 +551,9 @@ function submitPageInput() {
   }
 }
 
-function onSelectPageText(pageNum: number) {
+const selectionCapture = createSelectionCapture()
+
+function capturePageText(pageNum: number) {
   if (!props.enablePointing) return
   const sel = window.getSelection()
   const quote = extractCleanSelectionText(sel).trim()
@@ -559,10 +562,15 @@ function onSelectPageText(pageNum: number) {
   if (!rect || (rect.width === 0 && rect.height === 0)) return
   emit('pick', {
     target: { kind: 'text', file: props.filePath, line: pageNum, quote: quote.slice(0, 1200) },
-    rect: { x: rect.left + rect.width / 2, y: rect.top },
+    rect: { x: rect.left + rect.width / 2, y: rect.top, bottom: rect.bottom + 10 },
     symbolActions: pdfActions.value,
     canDirectDelete: false,
   })
+}
+
+function onSelectPageText(ev: MouseEvent, pageNum: number) {
+  if (!props.enablePointing) return
+  selectionCapture.handleMouseUp(ev, () => capturePageText(pageNum), ev.currentTarget as Element | null)
 }
 
 watch(
@@ -598,6 +606,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  selectionCapture.cancel()
   loadVersion++
   loadAbort?.abort()
   observer?.disconnect()
@@ -696,7 +705,7 @@ onBeforeUnmount(() => {
             width: `${pageDisplayDims(slot).width}px`,
             height: `${pageDisplayDims(slot).height}px`,
           }"
-          @mouseup="onSelectPageText(slot.num)"
+          @mouseup="onSelectPageText($event, slot.num)"
         >
           <canvas :ref="(el) => setCanvasRef(slot.num, el)" class="pdf-canvas" />
           <div :ref="(el) => setTextLayerRef(slot.num, el)" class="pdf-text-layer" />

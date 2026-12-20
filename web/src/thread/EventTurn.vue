@@ -12,6 +12,7 @@ import { splitTurnSegments, type WhiteboardData } from '@/kernel/whiteboard'
 import type { TurnView } from '@/kernel/types'
 import { useStudioStore } from '@/stores/studio'
 import { extractCleanSelectionText, extractSurroundingContext } from '@/utils/selectionText'
+import { createSelectionCapture } from '@/utils/selectionCapture'
 import ThoughtBlock from './ThoughtBlock.vue'
 import ToolTree from './ToolTree.vue'
 import TurnProcessRail from './TurnProcessRail.vue'
@@ -231,11 +232,13 @@ function onProseClick(e: MouseEvent) {
 }
 
 function captureTextSelection() {
+  if (props.whiteboardAskHandler) return
   const sel = window.getSelection()
   const raw = extractCleanSelectionText(sel)
   const quote = raw.trim()
   if (quote.length < 2 || !sel?.rangeCount) return
   const rect = sel.getRangeAt(0).getBoundingClientRect()
+  if (rect.width === 0 && rect.height === 0) return
   studio.selectionDraft = {
     quote: quote.slice(0, 2400),
     fullText: raw,
@@ -246,6 +249,7 @@ function captureTextSelection() {
     sourceKind: 'thread',
     x: rect.left + rect.width / 2,
     y: rect.top - 8,
+    bottom: rect.bottom + 8,
   }
 }
 
@@ -253,8 +257,11 @@ async function onAskSubmit(ans: string) {
   await studio.sendMessage(ans)
 }
 
-function onTextMouseUp() {
-  captureTextSelection()
+const selectionCapture = createSelectionCapture()
+
+function onTextMouseUp(e: MouseEvent) {
+  if (props.whiteboardAskHandler) return
+  selectionCapture.handleMouseUp(e, captureTextSelection, e.currentTarget as Element | null)
 }
 
 let touchSelectionTimer: ReturnType<typeof setTimeout> | null = null
@@ -278,7 +285,7 @@ function onTextTouchMove() {
 }
 
 function onTextTouchEnd() {
-  if (touchMoved) return
+  if (touchMoved || props.whiteboardAskHandler) return
   clearTouchSelectionTimer()
   touchSelectionTimer = setTimeout(() => {
     touchSelectionTimer = null
@@ -290,6 +297,7 @@ onBeforeUnmount(() => {
   disposed = true
   clearTimeout(copyTimer)
   clearTouchSelectionTimer()
+  selectionCapture.cancel()
 })
 </script>
 

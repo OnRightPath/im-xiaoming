@@ -51,7 +51,7 @@ export interface SymbolAction {
 
 export interface PointPick {
   target: PointTarget
-  rect: { x: number; y: number }
+  rect: { x: number; y: number; bottom?: number }
   symbolActions?: SymbolAction[]
   canDirectDelete?: boolean
   surroundingContext?: string

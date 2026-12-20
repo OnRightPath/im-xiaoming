@@ -605,7 +605,8 @@ onBeforeUnmount(() => {
               <div class="set-row-title-line">
                 <span class="set-row-title">{{ a.name }}</span>
                 <span class="agent-id mono">{{ a.id }}</span>
-                <span v-if="a.backend && a.backend !== a.id" class="set-tag">{{ a.backend }}</span>
+                <span v-if="a.backend === 'isolated'" class="set-tag">{{ tr('隔离沙箱') }}</span>
+                <span v-else-if="a.backend && a.backend !== a.id" class="set-tag">{{ a.backend }}</span>
                 <span v-if="a.adminOnly" class="set-tag accent">
                   <Shield :size="10.5" />
                   <span>{{ tr('管理员专属') }}</span>
@@ -726,7 +727,7 @@ onBeforeUnmount(() => {
                 <RotateCw :size="13" />
               </button>
               <button
-                v-if="a.command && a.backend !== 'isolated'"
+                v-if="a.command && a.backend !== 'isolated' && !a.relayId"
                 type="button"
                 class="icon-btn"
                 :title="tr('克隆为独立账号或角色分身')"
@@ -745,8 +746,8 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="icon-btn"
-                :title="a.backend === 'isolated' ? tr('隔离运行环境') : tr('编辑代理配置')"
-                :aria-label="a.backend === 'isolated' ? tr('编辑 {0} 的隔离环境', [a.name]) : tr('编辑代理配置')"
+                :title="a.backend === 'isolated' && a.builtin ? tr('隔离运行环境') : tr('编辑代理配置')"
+                :aria-label="a.backend === 'isolated' && a.builtin ? tr('编辑 {0} 的隔离环境', [a.name]) : tr('编辑代理配置')"
                 @click="emit('edit', a)"
               >
                 <Pencil :size="13.5" />
@@ -778,7 +779,9 @@ onBeforeUnmount(() => {
             <span>
               {{
                 testResults[a.id].ok
-                  ? tr('连通正常 · 探测到 {0} 个模型', [testResults[a.id].models?.length || 0])
+                  ? a.authDetail || a.backend === 'isolated'
+                    ? tr('ACP 已启动，未验证模型回复')
+                    : tr('连通正常 · 探测到 {0} 个模型', [testResults[a.id].models?.length || 0])
                   : testResults[a.id].authRequired
                     ? tr('进程已连通，需先登录授权')
                     : (testResults[a.id].error || tr('连接失败'))

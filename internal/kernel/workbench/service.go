@@ -374,8 +374,8 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.adminUserDelete(tc, raw)
 	case "admin.user.update":
 		return s.adminUserUpdate(tc, raw)
-	case "admin.agent.upsert":
-		return s.adminAgentUpsert(tc, raw)
+	case "admin.agent.create", "admin.agent.upsert":
+		return s.adminAgentUpsert(tc, raw, cmdType == "admin.agent.create")
 	case "admin.isolated.profile.update":
 		return s.adminIsolatedProfileUpdate(tc, raw)
 	case "admin.agent.delete":

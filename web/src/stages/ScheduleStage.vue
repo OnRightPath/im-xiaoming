@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { CalendarClock, Check, ChevronLeft, ChevronRight, Circle, Plus, X } from 'lucide-vue-next'
+import { CalendarClock, ChevronLeft, ChevronRight, X } from 'lucide-vue-next'
 import { t as tr, useI18n } from '@/i18n'
 import type { AgendaEntry, AgendaItem } from '@/kernel/journal.generated'
 import { useScheduleStore } from '@/stores/scheduleStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
-import ItemEditor from './schedule/ItemEditor.vue'
 import ItemDetail from './schedule/ItemDetail.vue'
-import { conflicts, covers, dayOf, entryDay, localZone, newItem, shiftDay, suggestSlot } from './schedule/planning'
+import { conflicts, covers, dayOf, entryDay, localZone, shiftDay } from './schedule/planning'
 import './schedule/schedule.css'
 
 const schedule = useScheduleStore()
@@ -18,9 +17,7 @@ const { locale } = useI18n()
 const now = ref(new Date())
 const today = computed(() => dayOf(now.value))
 const selected = ref(today.value)
-const editor = ref<AgendaItem>()
 const expanded = ref('')
-const error = ref('')
 const scroller = ref<HTMLElement>()
 const tab = ref('today')
 const tabs = { today: '今日', inbox: '收集箱', week: '最近七天', calendar: '日历', tracking: '跟进', pending: '待确认', done: '已完成', all: '全部' }
@@ -105,33 +102,11 @@ const rows = computed(() => {
   return result.sort((left, right) => right.item.updatedAt.localeCompare(left.item.updatedAt))
 })
 
-const plan = computed(() => {
-  const blocked = new Set([...conflictsSet.value].map(entry => entry.itemId))
-  const candidate = schedule.items.filter(item => !item.done && !item.schedule.repeat && item.owner !== 'assistant' &&
-    item.schedule.timezone === localZone && !progress.value[item.id] && (!item.schedule.slot.start ||
-      item.schedule.slot.start.slice(0, 10) < today.value || blocked.has(item.id)))
-    .sort((left, right) => Number(blocked.has(right.id)) - Number(blocked.has(left.id)) ||
-      (left.schedule.slot.due || '~').localeCompare(right.schedule.slot.due || '~'))[0]
-  if (!candidate) return
-  const slot = candidate.schedule.slot
-  const duration = slot.end && slot.start ? (Date.parse(slot.end) - Date.parse(slot.start)) / 60000 : 30
-  const deadline = slot.due && slot.due.length === 10 ? slot.due + 'T23:59' : slot.due
-  const proposal = suggestSlot(activeEntries.value.filter(entry => entry.itemId !== candidate.id), now.value, duration, deadline)
-  return { candidate, proposal }
-})
-
 function shiftMonth(delta: number) {
   selected.value = dayOf(new Date(month.value.getFullYear(), month.value.getMonth() + delta, 1))
 }
 
-function edit(item: AgendaItem) {
-  editor.value = item
-  error.value = ''
-  if (scroller.value) scroller.value.scrollTop = 0
-}
-
 function showItem(id: string) {
-  editor.value = undefined
   tab.value = schedule.agenda.items[id]?.done ? 'done' : 'all'
   expanded.value = id + '/'
   void nextTick(() => scroller.value?.querySelector<HTMLElement>('.open-item[aria-expanded=true]')?.scrollIntoView?.({ block: 'start' }))
@@ -139,20 +114,10 @@ function showItem(id: string) {
 
 function changeTab(name: string) {
   tab.value = name
-  expanded.value = error.value = ''
+  expanded.value = ''
   if (scroller.value) scroller.value.scrollTop = 0
 }
 
-async function complete(row: Row) {
-  const { item, entry } = row
-  error.value = ''
-  try {
-    if (item.done) await schedule.command('reopen', item)
-    else if (entry && item.schedule.repeat) await schedule.command('occurrence', item, { operation: 'done', position: entry.position })
-    else await schedule.command('complete', item)
-    expanded.value = ''
-  } catch (cause) { error.value = String(cause) }
-}
 
 function displayTime(entry: AgendaEntry) {
   if (entry.status === 'done') return new Date(entry.at).toLocaleDateString(locale.value)
@@ -163,9 +128,12 @@ function displayTime(entry: AgendaEntry) {
 
 watch(() => stage.scheduleSeed, seed => {
   if (!seed) return
-  if (seed.pending) { editor.value = undefined; changeTab('pending') }
+  if (seed.pending) changeTab("pending")
   else if (seed.itemId) showItem(seed.itemId)
-  else edit(newItem(seed))
+  else {
+    studio.insertQuote([tr("请安排日程"), seed.text, seed.due || seed.reviewAt].filter(Boolean).join("\n"))
+    stage.closeSchedule()
+  }
   stage.scheduleSeed = null
 }, { immediate: true })
 
@@ -186,22 +154,19 @@ onUnmounted(() => clearInterval(timer))
   <section class="schedule-ui schedule-stage">
     <header class="row">
       <h2><CalendarClock :size="18" />{{ tr('日程') }}</h2>
-      <button v-if="!editor" class="primary" @click="edit(newItem(tab === 'calendar' ? { due: selected } : {}))"><Plus :size="15" />{{ tr('新建事项') }}</button>
       <button :aria-label="tr('关闭日程')" @click="stage.closeSchedule()"><X :size="17" /></button>
     </header>
-    <nav v-if="!editor" :aria-label="tr('日程视图')">
+    <nav :aria-label="tr('日程视图')">
       <button v-for="(label, key) in tabs" :key="key" :aria-pressed="tab === key" @click="changeTab(key)">
         {{ tr(label) }}<b v-if="key === 'pending' && pendingCount">{{ pendingCount }}</b>
       </button>
     </nav>
     <div ref="scroller" class="scroll">
       <div class="content main-content">
-        <div v-if="error || schedule.error" class="row danger" role="alert">
-          {{ error || schedule.error }}
-          <button @click="error = ''; schedule.refresh(true)">{{ tr('刷新') }}</button>
+        <div v-if="schedule.error" class="row danger" role="alert">
+          {{ schedule.error }}
+          <button @click="schedule.refresh(true)">{{ tr('刷新') }}</button>
         </div>
-        <ItemEditor v-if="editor" :key="editor.id + editor.updatedAt" :draft="editor" @close="editor = undefined" @saved="showItem" />
-        <template v-else>
           <section v-if="schedule.transfers.length && ['tracking', 'all'].includes(tab)" class="card">
             <h3>{{ tr('原有定时任务') }}</h3>
             <p v-for="transfer in schedule.transfers" :key="transfer.id">
@@ -216,13 +181,6 @@ onUnmounted(() => clearInterval(timer))
               <small v-if="failedToday" class="danger">{{ tr('最近执行失败 {0} 项', [failedToday]) }}</small>
               <small v-if="pendingCount">{{ tr('待确认 {0} 项', [pendingCount]) }}</small>
             </div>
-            <section v-if="plan" class="plan row">
-              <strong>{{ plan.candidate.title }}</strong>
-              <button v-if="plan.proposal" @click="edit({ ...plan.candidate, schedule: { ...plan.candidate.schedule, slot: { ...plan.candidate.schedule.slot, ...plan.proposal } } })">
-                {{ tr('建议安排在 {0}', [plan.proposal.start.replace('T', ' ')]) }}
-              </button>
-              <button v-else @click="edit(plan.candidate)">{{ tr('重新安排') }}</button>
-            </section>
           </template>
           <section v-if="tab === 'calendar'" class="card">
             <div class="row">
@@ -241,10 +199,6 @@ onUnmounted(() => clearInterval(timer))
           </section>
           <article v-for="row in rows" :key="row.key" class="card agenda-row">
             <div class="row">
-              <button v-if="!row.entry?.status && (!row.item.schedule.repeat || row.entry)" class="check-item"
-                :disabled="schedule.busy" :aria-label="row.item.done ? tr('重新打开') : tr('标为完成')" @click="complete(row)">
-                <Check v-if="row.item.done" :size="18" /><Circle v-else :size="18" />
-              </button>
               <button class="open-item" :aria-expanded="expanded === row.key" @click="expanded = expanded === row.key ? '' : row.key">
                 <small v-if="row.entry">{{ displayTime(row.entry) }}</small>
                 <strong>{{ row.item.title }}</strong>
@@ -266,10 +220,9 @@ onUnmounted(() => clearInterval(timer))
             <p v-if="expanded !== row.key && schedule.agenda.runs[row.item.id]?.length" class="latest">
               {{ schedule.agenda.runs[row.item.id][0].error || schedule.agenda.runs[row.item.id][0].summary || tr('运行中') }}
             </p>
-            <ItemDetail v-if="expanded === row.key" :item="row.item" :entry="row.entry" @edit="edit" @select="showItem" />
+            <ItemDetail v-if="expanded === row.key" :item="row.item" :entry="row.entry" @select="showItem" />
           </article>
           <p v-if="!rows.length && !schedule.error && !(schedule.transfers.length && ['tracking', 'all'].includes(tab))" class="empty">{{ tab === 'today' ? tr('今天没有安排') : tr('暂无事项') }}</p>
-        </template>
       </div>
     </div>
   </section>
@@ -287,7 +240,6 @@ nav button, .calendar button, .check-item, .open-item { flex-wrap: nowrap; white
 nav button[aria-pressed=true], .calendar button[aria-pressed=true] { font-weight: 600; }
 .scroll { overflow-y: auto; padding-bottom: calc(48px + var(--safe-bottom, 0px)); }
 .summary { padding-block: 10px; }
-.plan { padding: 12px 15px; border-radius: 16px; background: var(--accent-soft); }
 .calendar { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); text-align: center; gap: 3px; }
 .calendar button { position: relative; padding: 0; min-height: 44px; }
 .marked::after { content: ''; position: absolute; bottom: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent-color); }

@@ -1204,7 +1204,7 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 50%;
   bottom: calc(68px + var(--safe-bottom));
-  transform: translateX(-50%);
+  translate: -50% 0;
   width: min(540px, calc(100% - 28px));
   z-index: 40;
   padding: 12px 14px;

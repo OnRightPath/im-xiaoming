@@ -50,8 +50,14 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 	for k, v := range req.Agent.Env {
 		extraEnv[k] = v
 	}
-	for k, v := range a.agentAuth.extraSecrets(req.Tenant, req.Agent) {
-		extraEnv[k] = v
+	if req.Agent.RelayID != "" {
+		if err := a.injectClaudeRelay(req, extraEnv); err != nil {
+			return nil, err
+		}
+	} else {
+		for k, v := range a.agentAuth.extraSecrets(req.Tenant, req.Agent) {
+			extraEnv[k] = v
+		}
 	}
 
 	// Inject Codex environment cleanly while preserving strict non-admin isolation.
@@ -181,7 +187,11 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 	stderrBuf := newTailBuffer(maxACPStderrBytes)
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrBuf
+	// A local relay client receives a long-lived key. Its raw diagnostic
+	// output is not suitable for the admin API or the event journal.
+	if req.Agent.RelayID == "" {
+		cmd.Stderr = stderrBuf
+	}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdinR.Close()
@@ -292,6 +302,28 @@ func (c *connClient) initialize(ctx context.Context, req actor.RunRequest, caps 
 		}
 	}
 	return c, nil
+}
+
+func (a *Adapter) injectClaudeRelay(req actor.RunRequest, env map[string]string) error {
+	ag := req.Agent
+	if !req.Tenant.IsAdmin() || !ag.AdminOnly || ag.Backend != "claude" || a.agentAuth == nil || a.agentAuth.agentHomesDir == "" || filepath.Base(ag.ID) != ag.ID || ag.ID == "." || ag.ID == ".." || ag.ID == "" {
+		return tenant.ErrForbidden
+	}
+	relay, err := SavedRelay(a.controlStore(), "claude", ag.RelayID)
+	if err != nil {
+		return err
+	}
+	// Keep the local subscription and relay credentials in separate Claude configurations.
+	dir := filepath.Join(a.agentAuth.agentHomesDir, ag.ID, "claude-relay")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	delete(env, "ANTHROPIC_AUTH_TOKEN")
+	delete(env, "CLAUDE_CODE_OAUTH_TOKEN")
+	env["CLAUDE_CONFIG_DIR"] = dir
+	env["ANTHROPIC_BASE_URL"] = relay.BaseURL
+	env["ANTHROPIC_API_KEY"] = relay.APIKey
+	return nil
 }
 
 func injectCodexEnv(tc *tenant.Context, env map[string]string, authPolicy string) {

@@ -932,19 +932,6 @@ function restoreQueuedDraft(threadId: string, restored: string) {
               ]"
               class="foot-left"
             >
-              <div v-if="hasDraftText" class="stash-group">
-                <button type="button" class="icon-btn stash-chat" :disabled="stashing"
-                  :title="shortcutTitle('composer.stash', tr('记入随记'))" @click="stashDraftToScratch">
-                  <BookmarkPlus :size="15" /><span>{{ tr('记入随记') }}</span>
-                </button>
-                <button v-if="!studio.isMobile && stage.activeSpoke !== 'scratch'" type="button"
-                  class="icon-btn pick-idea" :aria-expanded="drawerOpen" :aria-label="tr('插入随记')"
-                  :title="tr('插入随记')" @click="toggleDrawer()">
-                  <ChevronDown :size="13" />
-                </button>
-              </div>
-              <QuickTools v-if="!studio.isMobile" :has-draft="hasDraftText" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
-                @draft="toggleDrawer()" @open="openMenu = null" />
               <!-- Mobile: Single '+' tools button + quiet unified AgentIcon+Model trigger -->
               <template v-if="studio.isMobile">
                 <button
@@ -1025,6 +1012,21 @@ function restoreQueuedDraft(threadId: string, restored: string) {
                   </button>
                 </div>
               </template>
+
+              <QuickTools v-if="!studio.isMobile" :has-draft="hasDraftText" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
+                @draft="toggleDrawer()" @open="openMenu = null" />
+              <div v-if="hasDraftText" class="stash-group">
+                <button type="button" class="icon-btn stash-chat" :disabled="stashing"
+                  :aria-label="tr('记入随记')"
+                  :title="shortcutTitle('composer.stash', tr('记入随记'))" @click="stashDraftToScratch">
+                  <BookmarkPlus :size="15" /><span>{{ tr('记入随记') }}</span>
+                </button>
+                <button v-if="!studio.isMobile && stage.activeSpoke !== 'scratch'" type="button"
+                  class="icon-btn pick-idea" :aria-expanded="drawerOpen" :aria-label="tr('插入随记')"
+                  :title="tr('插入随记')" @click="toggleDrawer()">
+                  <ChevronDown :size="13" />
+                </button>
+              </div>
             </div>
 
             <div
@@ -1115,6 +1117,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 .stash-group {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   background: var(--accent-soft);
   border-radius: var(--radius-pill);
 }
@@ -1738,6 +1741,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
   .agent-trigger .trigger-label,
   .model-effort-dot,
   .model-effort-tag,
+  .foot-left .stash-chat > span,
   .foot-left :deep(.compact-tools button > span:not(.small-count)) {
     display: none;
   }

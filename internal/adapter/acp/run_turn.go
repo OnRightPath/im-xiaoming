@@ -30,7 +30,7 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 		binding = a.agentAuth.binding(tc, ag)
 	}
 	key := agentMetaKey(tc, ag.ID)
-	if profile, ok := a.isolatedProfile(ag.ID); ok && profile.KVM != nil {
+	if profile, ok := a.isolatedProfile(ag.SandboxID()); ok && profile.KVM != nil {
 		cwd = runner.Workdir
 	}
 	dir := sessionCWD(tc, cwd)
@@ -59,7 +59,7 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 	if cacheMatches {
 		return cached.meta, nil
 	}
-	if profile, ok := a.isolatedProfile(ag.ID); ok && profile.KVM != nil {
+	if profile, ok := a.isolatedProfile(ag.SandboxID()); ok && profile.KVM != nil {
 		return &actor.AgentMeta{AgentID: ag.ID}, nil
 	}
 

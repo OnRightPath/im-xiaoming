@@ -1052,7 +1052,7 @@ it.each([false, true])('reloads reasoning levels when switching to a relay model
     await flushPromises()
     expect(get).toHaveBeenLastCalledWith(expect.stringContaining('&model=model-b'))
     expect(wrapper.findAll('.solar-tick')).toHaveLength(7)
-    expect(wrapper.find('.effort-quick').exists()).toBe(!mobile)
+    expect(wrapper.find('.effort-quick').exists()).toBe(false)
     await wrapper.findAll('.solar-tick')[3]!.trigger('click')
     expect(cmd).toHaveBeenLastCalledWith('thread.update', { threadId: 'thread', thinkingEffort: 'xhigh' })
   } finally {
@@ -1061,4 +1061,74 @@ it.each([false, true])('reloads reasoning levels when switching to a relay model
     get.mockReset()
     cmd.mockReset()
   }
+})
+
+it('keeps scratch and stash controls mutually exclusive in the same trailing foot-left slot', async () => {
+  const { chat, wrapper, studio, close } = setupDraft(false)
+  try {
+    studio.agents = [{ id: 'a', name: 'Agent A', backend: 'codex', enabled: true, defaultModel: 'm1' }]
+    studio.projected.threads = [
+      {
+        id: 't-direct', workspaceId: 'ws', kind: 'direct', title: 'Direct', agentId: 'a',
+        model: 'm1', thinkingEffort: '', autoApprove: false, pinned: false, archived: false,
+        running: false, queue: [], updatedAt: '', createdAt: '',
+      },
+      {
+        id: 't-group', workspaceId: 'ws', kind: 'group', groupMembers: ['a'], title: 'Group', agentId: 'a',
+        model: '', thinkingEffort: '', autoApprove: false, pinned: false, archived: false,
+        running: false, queue: [], updatedAt: '', createdAt: '',
+      },
+    ]
+    studio.activeThreadId = 't-direct'
+    await flushPromises()
+
+    const leftButtons = () => wrapper.findAll('.foot-left button').map((b) => {
+      if (b.classes('agent-trigger')) return 'agent'
+      if (b.classes('model-trigger')) return 'model'
+      if (b.classes('mobile-plus-btn')) return 'plus'
+      if (b.classes('mobile-model-trigger')) return 'mobile-model'
+      if (b.classes('pick-members')) return 'members'
+      if (b.classes('stash-chat')) return 'stash'
+      if (b.classes('pick-idea')) return b.element.closest('.stash-group') ? 'stash-pick' : 'scratch'
+      return 'other'
+    })
+
+    // Direct desktop: scratch sits after agent + model; typing swaps it in place with stash.
+    expect(leftButtons()).toEqual(['agent', 'model', 'scratch'])
+    expect(wrapper.get('.compact-tools').classes()).not.toContain('empty')
+    await chat.setValue('灵感')
+    expect(leftButtons()).toEqual(['agent', 'model', 'stash', 'stash-pick'])
+    expect(wrapper.get('.compact-tools').classes()).toContain('empty')
+    await chat.setValue('')
+    expect(leftButtons()).toEqual(['agent', 'model', 'scratch'])
+
+    // Group desktop: scratch and stash stay right after members.
+    studio.activeThreadId = 't-group'
+    await flushPromises()
+    expect(leftButtons()).toEqual(['members', 'scratch'])
+    await chat.setValue('群聊灵感')
+    expect(leftButtons()).toEqual(['members', 'stash', 'stash-pick'])
+    expect(wrapper.get('.compact-tools').classes()).not.toContain('empty')
+
+    // Scratch spoke open: compact-tools hides cleanly when empty, and stash stays in the same trailing slot.
+    useStageStore().activeSpoke = 'scratch'
+    await flushPromises()
+    expect(leftButtons()).toEqual(['members', 'stash'])
+    studio.activeThreadId = 't-direct'
+    await flushPromises()
+    expect(leftButtons()).toEqual(['agent', 'model'])
+    expect(wrapper.get('.compact-tools').classes()).toContain('empty')
+    await chat.setValue('边看随记边记')
+    expect(leftButtons()).toEqual(['agent', 'model', 'stash'])
+    expect(wrapper.get('.compact-tools').classes()).toContain('empty')
+    useStageStore().activeSpoke = 'none'
+    await chat.setValue('')
+
+    // Mobile: stash appears after '+' and model without shifting them right.
+    studio.isMobile = true
+    await flushPromises()
+    expect(leftButtons()).toEqual(['plus', 'mobile-model'])
+    await chat.setValue('手机灵感')
+    expect(leftButtons()).toEqual(['plus', 'mobile-model', 'stash'])
+  } finally { close() }
 })

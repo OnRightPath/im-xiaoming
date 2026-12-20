@@ -24,6 +24,7 @@ import (
 )
 
 type Profile struct {
+	modelHost  string        // Set only on a per-launch copy, never accepted from JSON.
 	KVM        *Machine      `json:"kvm,omitempty"`
 	ID         string        `json:"id"`
 	Name       string        `json:"name"`

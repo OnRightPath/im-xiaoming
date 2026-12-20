@@ -51,7 +51,7 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 		return "", errors.New("unavailable during scheduled execution")
 	}
 	if tool.Write && c.privacyActive {
-		for _, key := range []string{"name", "prompt", "title", "content", "quote", "note"} {
+		for _, key := range []string{"name", "prompt", "title", "content", "quote", "note", "source"} {
 			if v, ok := args[key]; ok {
 				args[key] = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, v)
 			}

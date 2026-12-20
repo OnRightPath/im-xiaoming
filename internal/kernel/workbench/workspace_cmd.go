@@ -407,8 +407,12 @@ func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw j
 			return nil, tenant.ErrForbidden
 		}
 		var linked string
+		profileID := snap.Agent
+		if ag, err := s.control.GetAgent(snap.Agent); err == nil {
+			profileID = ag.SandboxID()
+		}
 		for _, profile := range s.isolatedRuntime.IsolatedProfiles() {
-			if profile.ID != snap.Agent || profile.KVM == nil {
+			if profile.ID != profileID || profile.KVM == nil {
 				continue
 			}
 			for _, project := range profile.KVM.Projects {

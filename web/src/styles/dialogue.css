@@ -236,7 +236,10 @@ html #app {
   min-height: 60px;
 }
 .compact-tools {
-  gap: 7px;
+  gap: 4px;
+}
+.compact-tools.empty {
+  display: none;
 }
 .compact-tools button,
 .nearby button.quiet-trigger {
@@ -300,7 +303,6 @@ html #app {
 }
 @media (max-width: 768px) {
   .compact-tools {
-    order: 2;
     gap: 2px;
   }
   .compact-tools button {
@@ -385,9 +387,6 @@ html #app .turn-stack .turn-assistant .streaming-tag {
   }
 }
 
-html #app .foot-left .compact-tools {
-  order: 2;
-}
 html #app .agent-trigger .trigger-label {
   max-width: calc(132px * var(--ui-scale));
 }

@@ -16,7 +16,18 @@ export interface User {
   privacyEnabled?: boolean
 }
 
+export interface RelayProfile {
+  id: string
+  name: string
+  baseUrl: string
+  keyMask: string
+  hasKey: boolean
+  provider: string
+}
+
 export interface Agent {
+  relayId?: string
+  sandboxId?: string
   id: string
   name: string
   backend: string
@@ -44,6 +55,7 @@ export interface Agent {
 }
 
 export interface ProviderTemplate {
+  sandboxIds?: string[]
   id: string
   name: string
   icon: string

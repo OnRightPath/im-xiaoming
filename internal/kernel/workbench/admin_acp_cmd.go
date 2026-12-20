@@ -185,7 +185,7 @@ func (s *Service) adminAgentClone(tc *tenant.Context, raw json.RawMessage) (map[
 		}
 		return nil, err
 	}
-	if src.IsIsolated() {
+	if src.IsIsolated() || src.RelayID != "" {
 		return nil, fmt.Errorf("%w: 请为隔离代理配置独立运行环境", policy.ErrInvalidInput)
 	}
 
@@ -273,7 +273,7 @@ func (s *Service) adminAgentClone(tc *tenant.Context, raw json.RawMessage) (map[
 		cloned.Enabled = *p.Enabled
 	}
 
-	if err := s.control.UpsertAgent(&cloned); err != nil {
+	if err := s.control.CreateAgent(&cloned); err != nil {
 		return nil, err
 	}
 	return map[string]any{"agent": s.EnrichAdminAgentView(tc, &cloned, nil)}, nil
@@ -330,6 +330,9 @@ func (s *Service) adminAgentTest(ctx context.Context, tc *tenant.Context, raw js
 	var draft store.AgentRecord
 	if id := strings.TrimSpace(p.ID); id != "" {
 		if existing, err := s.control.GetAgent(id); err == nil && existing != nil {
+			if (existing.RelayID != "" || existing.IsIsolated()) && (p.Command != "" || p.Backend != "" || p.Args != nil || p.Env != nil || len(p.EnvSet) > 0 || len(p.EnvUnset) > 0) {
+				return nil, fmt.Errorf("%w: 请使用已保存的代理配置测试", policy.ErrInvalidInput)
+			}
 			draft = *existing
 			draft.Args = append([]string(nil), existing.Args...)
 			draft.Env = cloneStringMap(existing.Env)
@@ -371,7 +374,7 @@ func (s *Service) adminAgentDiscover(tc *tenant.Context) (map[string]any, error)
 		return nil, err
 	}
 	return map[string]any{
-		"templates":  acp.ProviderCatalog(),
+		"templates":  acp.ProviderCatalog(s.ListIsolatedProfiles()...),
 		"discovered": acp.ScanHostAgents(s.control),
 	}, nil
 }
@@ -515,4 +518,70 @@ func (s *Service) adminMCPDelete(tc *tenant.Context, raw json.RawMessage) (map[s
 		"ok":         true,
 		"mcpServers": s.ListAdminMCPViews(),
 	}, nil
+}
+
+// saveAgent keeps runtime selection separate from identity. A sandbox binding
+// is immutable: changing the execution boundary requires a new agent.
+func (s *Service) saveAgent(a, existing *store.AgentRecord, create bool, sandboxID string) error {
+	invalid := func(msg string) error { return fmt.Errorf("%w: %s", policy.ErrInvalidInput, msg) }
+	provider := a.Backend
+	var sandbox isolated.Profile
+	if sandboxID != "" || a.IsIsolated() || existing != nil && existing.IsIsolated() {
+		if !strings.HasPrefix(a.ID, "isolated-") || len(a.Args) > 0 || len(a.Env) > 0 || !a.AdminOnly {
+			return invalid("隔离代理仅限管理员，ID 需以 isolated- 开头，启动参数由服务器管理")
+		}
+		if create {
+			if sandboxID == "" || a.Command != "" {
+				return invalid("请从服务器选择隔离环境")
+			}
+			a.Backend = "isolated"
+			a.Command = "isolated:" + sandboxID
+		} else if existing == nil || !existing.IsIsolated() || a.Backend != existing.Backend || a.Command != existing.Command || sandboxID != "" && sandboxID != a.SandboxID() {
+			return invalid("不能修改现有代理的隔离环境")
+		}
+		for _, p := range s.ListIsolatedProfiles() {
+			if p.ID == a.SandboxID() {
+				sandbox = p
+				break
+			}
+		}
+		if sandbox.ID == "" && (create || a.Enabled) {
+			return invalid("隔离环境不可用")
+		}
+		if create && (provider != acp.SandboxProvider(sandbox) || a.ID == sandbox.ID) {
+			return invalid("请选择与代理匹配的隔离环境和独立 ID")
+		}
+		provider = acp.SandboxProvider(sandbox)
+	}
+	if a.RelayID != "" && !a.AdminOnly {
+		return invalid("使用已保存的中转站时仅限管理员")
+	}
+	if a.RelayID != "" && (create || a.Enabled || existing == nil || existing.RelayID != a.RelayID || existing.Backend != a.Backend) {
+		relay, err := acp.SavedRelay(s.control, provider, a.RelayID)
+		if err != nil {
+			return invalid("中转站不可用或与所选代理不匹配")
+		}
+		switch provider {
+		case "codex":
+			if !create || a.IsIsolated() {
+				return invalid("请在 Codex 账号设置中切换中转站")
+			}
+			// Codex owns a writable per-account config. From here on, its existing
+			// auth flow handles switching, logout and credential rotation.
+			a.RelayID = ""
+			return acp.CreateCodexRelayAgent(s.control, s.agentHomesRoot(), a, relay)
+		case "claude":
+			if a.IsIsolated() {
+				if err := sandbox.SelectClaudeHost(strings.TrimPrefix(relay.BaseURL, "https://")); err != nil {
+					return invalid(err.Error())
+				}
+			}
+		default:
+			return invalid("此代理不支持中转")
+		}
+	}
+	if create {
+		return s.control.CreateAgent(a)
+	}
+	return s.control.UpsertAgent(a)
 }

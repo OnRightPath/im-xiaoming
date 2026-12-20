@@ -229,3 +229,70 @@ describe('ACP agent management UI suite', () => {
     wrapper.unmount()
   })
 })
+
+describe('ACP creation', () => {
+  const profile = { id: 'isolated-claude', name: 'Claude', command: ['claude-agent-acp'], image: 'local/claude:2', socks: '127.0.0.1:9050', hosts: ['relay.example.org'], credential: 'ANTHROPIC_API_KEY' }
+  const templates = [
+    { id: 'claude', name: 'Claude Code', icon: 'claude', specialty: '', defaultEffort: 'high', defaultCommand: 'claude-agent-acp', defaultArgs: [], supportsRelay: true, sandboxIds: [profile.id] },
+    { id: 'codex', name: 'Codex', icon: 'codex', specialty: '', defaultEffort: 'medium', defaultCommand: 'codex-acp', defaultArgs: [], supportsRelay: true },
+  ]
+  const relays = ['codex', 'claude'].map(provider => ({ id: provider + '-relay', name: provider + ' preset', provider, baseUrl: 'https://relay.example.org', hasKey: true, keyMask: '••••' }))
+  const props = { agent: null, templates, relays, profiles: [profile], agents: [{ id: 'claude', name: 'Original', backend: 'claude', enabled: true }] }
+  const save = '.drawer-foot-right .btn-primary'
+
+  it('creates a second Claude with only a sandbox and relay selection and never sends host arguments', async () => {
+    const w = mount(SettingsAgentDrawer, { props })
+    expect(w.find('.agent-advanced').attributes('open')).toBeUndefined()
+    expect(w.get('[name=id]').attributes('placeholder')).toBe('claude-2')
+    expect(w.get('[name=relay]').text()).not.toContain('codex preset')
+    await w.get('.env-head-row button').trigger('click')
+    await w.get('.env-key-input').setValue('PRIVATE')
+    await w.get('.env-val-input').setValue('do-not-save')
+    await w.get('[name=sandbox]').setValue(profile.id)
+    await w.get('[name=relay]').setValue('claude-relay')
+    expect(w.find('.env-val-input').exists()).toBe(false)
+    expect(w.find('.drawer-foot-split > button').exists()).toBe(false)
+    await w.get(save).trigger('click')
+    expect(w.emitted('save')?.[0][0]).toMatchObject({
+      id: 'isolated-claude-2', backend: 'claude', sandboxId: profile.id, relayId: 'claude-relay', command: '', args: [], adminOnly: true,
+    })
+    expect(JSON.stringify(w.emitted('save'))).not.toContain('do-not-save')
+    w.unmount()
+  })
+
+  it('blocks unknown destinations, resets incompatible selections and refuses duplicate IDs', async () => {
+    const w = mount(SettingsAgentDrawer, { props: { ...props, profiles: [{ ...profile, hosts: ['api.anthropic.com'] }] } })
+    await w.get('[name=sandbox]').setValue(profile.id)
+    await w.get('[name=relay]').setValue('claude-relay')
+    expect(w.get('[role=alert]').text()).toContain('relay.example.org')
+    expect(w.get(save).attributes('disabled')).toBeDefined()
+    await w.get('[name=provider]').setValue('codex')
+    expect(w.find('[name=sandbox]').exists()).toBe(false)
+    expect(w.get('[name=relay]').text()).not.toContain('claude preset')
+    await w.get('[name=id]').setValue('claude')
+    expect(w.get(save).attributes('disabled')).toBeDefined()
+    await w.get('[name=id]').setValue('codex-new')
+    await w.get('[name=relay]').setValue('codex-relay')
+    await w.get(save).trigger('click')
+    expect(w.emitted('save')?.[0][0]).toMatchObject({ backend: 'codex', command: 'codex-acp', adminOnly: true, relayId: 'codex-relay' })
+    w.unmount()
+  })
+
+  it('saves a preset separately and forwards only its identifier to the create command', async () => {
+    const w = mount(SettingsAgentDrawer, { props: { ...props, relays: [] } })
+    dispatchCommandMock.mockResolvedValueOnce({ relay: relays[1], relays })
+    await w.get('[name=relay]').setValue('+')
+    expect(w.get(save).attributes('disabled')).toBeDefined()
+    await w.get('[name=relayUrl]').setValue(relays[1].baseUrl)
+    await w.get('[name=relayKey]').setValue('synthetic-test-value')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenCalledWith('admin.relay.upsert', expect.objectContaining({ provider: 'claude', apiKey: 'synthetic-test-value' }))
+    await w.setProps({ relays })
+    expect(w.find('[name=relayKey]').exists()).toBe(false)
+    await w.get(save).trigger('click')
+    expect(w.emitted('save')?.[0][0]).toMatchObject({ id: 'claude-2', relayId: relays[1].id, adminOnly: true })
+    expect(JSON.stringify(w.emitted('save'))).not.toContain('synthetic-test-value')
+    w.unmount()
+  })
+})

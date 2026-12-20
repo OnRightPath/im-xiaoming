@@ -252,11 +252,13 @@ func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[
 	return map[string]any{"user": updated}, nil
 }
 
-func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage, create bool) (map[string]any, error) {
 	if err := s.policy.AuthorizeAdmin(tc); err != nil {
 		return nil, err
 	}
 	var p struct {
+		RelayID       *string           `json:"relayId"`
+		SandboxID     string            `json:"sandboxId"`
 		ID            string            `json:"id"`
 		Name          string            `json:"name"`
 		Backend       string            `json:"backend"`
@@ -274,12 +276,18 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 		Enabled       *bool             `json:"enabled"`
 		AdminOnly     *bool             `json:"adminOnly"`
 	}
-	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Command) == "" {
+	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" || (strings.TrimSpace(p.Command) == "" && p.SandboxID == "") {
 		return nil, fmt.Errorf("%w: agent id and command required", policy.ErrInvalidInput)
 	}
 
 	id := strings.TrimSpace(p.ID)
-	existing, _ := s.control.GetAgent(id)
+	existing, lookupErr := s.control.GetAgent(id)
+	if lookupErr != nil && !errors.Is(lookupErr, store.ErrNotFound) {
+		return nil, lookupErr
+	}
+	if existing != nil && create {
+		return nil, fmt.Errorf("%w: 代理 ID 已存在，请换一个", policy.ErrInvalidInput)
+	}
 	if existing == nil {
 		validID, err := validateIdent(id)
 		if err != nil {
@@ -313,6 +321,7 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 		Enabled:       true,
 	}
 	if existing != nil {
+		a.RelayID = existing.RelayID
 		a.Builtin = existing.Builtin
 		a.Enabled = existing.Enabled
 		a.AdminOnly = existing.AdminOnly
@@ -336,10 +345,10 @@ func (s *Service) adminAgentUpsert(tc *tenant.Context, raw json.RawMessage) (map
 	if a.Backend == "" {
 		a.Backend = "acp"
 	}
-	if a.IsIsolated() && (existing == nil || !existing.IsIsolated() || !a.AdminOnly || a.Backend != existing.Backend || a.Command != existing.Command || len(a.Args) > 0 || len(a.Env) > 0) {
-		return nil, fmt.Errorf("%w: 隔离代理的运行环境由服务器管理", policy.ErrInvalidInput)
+	if p.RelayID != nil {
+		a.RelayID = strings.TrimSpace(*p.RelayID)
 	}
-	if err := s.control.UpsertAgent(&a); err != nil {
+	if err := s.saveAgent(&a, existing, create, p.SandboxID); err != nil {
 		return nil, err
 	}
 	s.evictAgentRuntime(a.ID, a.IsIsolated())
@@ -404,7 +413,7 @@ func (s *Service) adminRelayUpsert(tc *tenant.Context, raw json.RawMessage) (map
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	normURL, err := acp.NormalizeRelayBaseURL(p.BaseURL)
+	normURL, err := acp.NormalizeProviderRelay(strings.TrimSpace(p.Provider), p.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", policy.ErrInvalidInput, err.Error())
 	}
@@ -437,7 +446,18 @@ func (s *Service) adminRelayUpsert(tc *tenant.Context, raw json.RawMessage) (map
 	if err := s.control.UpsertRelayProfile(rec); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "relay": rec.ToView(), "relays": s.listRelayViews()}, nil
+	if rec.Provider == "claude" && p.ID != "" && key != "" {
+		agents, err := s.control.ListAgents()
+		if err != nil {
+			return nil, err
+		}
+		for _, ag := range agents {
+			if ag.RelayID == rec.ID {
+				s.evictAgentRuntime(ag.ID, true)
+			}
+		}
+	}
+	return map[string]any{"ok": true, "relay": rec.ToView(), "relays": s.ListRelayViews()}, nil
 }
 
 func (s *Service) adminRelayDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
@@ -453,10 +473,10 @@ func (s *Service) adminRelayDelete(tc *tenant.Context, raw json.RawMessage) (map
 	if err := s.control.DeleteRelayProfile(p.ID); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "relays": s.listRelayViews()}, nil
+	return map[string]any{"ok": true, "relays": s.ListRelayViews()}, nil
 }
 
-func (s *Service) listRelayViews() []store.RelayView {
+func (s *Service) ListRelayViews() []store.RelayView {
 	list, err := s.control.ListRelayProfiles()
 	if err != nil || len(list) == 0 {
 		return []store.RelayView{}

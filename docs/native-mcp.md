@@ -8,14 +8,16 @@
 |---|---|
 | `workspace_status`、`workspace_context` | 工作目录、宿主隔离、隐私状态、Git 和任务上下文。外部 Agent 的实际网络权限可能未知 |
 | `knowledge_lookup` | 用 `query` 按知识点 ID、名称、学科或章节查内置课程。返回 `matches`，唯一命中且有联系时附一跳 `board` |
+| `knowledge_list`、`knowledge_create`、`knowledge_update`、`knowledge_delete` | 当前工作区的个人知识点。先查询获取 revision，仅限当前普通对话写入。删除会撤回知识点并隐藏依赖它的关联，保留历史。内置课程只读 |
 | `whiteboard_guide` | 按 kind 获取教学规范。独立白板页使用 studio，返回 NDJSON 规范 |
 | `whiteboard_render`、`whiteboard_update` | 在当前回复中追加白板或修订版。旧版本保留在日志中 |
-| `schedule_list`、`schedule_create`、`schedule_update`、`schedule_run`、`schedule_delete` | 本人当前工作区和当前 Agent 的独立对话任务。排除命令、复用会话和自动批准的任务。创建、更新使用五段 cron 与 IANA 时区，更新会启用任务 |
-| `scratch_list`、`scratch_create` | 当前工作区的笔记 |
-| `canvas_list`、`canvas_annotate` | 列出当前工作区作品并添加批注 |
+| `agenda_list`、`agenda_create`、`agenda_update`、`agenda_delete` | 当前工作区对话来源的个人事项和提醒。修改、完成、重新打开和删除需提供最新版本号。排除迁移任务和非提醒动作 |
+| `schedule_list`、`schedule_create`、`schedule_update`、`schedule_run`、`schedule_delete` | 本人当前工作区和当前 Agent 的独立对话任务。排除命令、复用会话和自动批准的任务。创建、更新使用五段 cron 与 IANA 时区，更新默认启用任务，可传 `enabled="false"` 暂停 |
+| `scratch_list`、`scratch_create`、`scratch_update`、`scratch_delete` | 当前工作区的笔记 |
+| `canvas_list`、`canvas_annotate`、`canvas_annotations`、`canvas_annotation_update`、`canvas_annotation_delete` | 列出当前工作区作品，查看、添加、编辑和删除批注 |
 | `memory_recent`、`collaboration_peers` | 当前对话最近内容和可点名的同伴。委派沿用原有点名机制 |
 
-定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。隐私模式的 `privacy_exec` 使用独立令牌，交互式命令同样按当前档位审批。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
+日程、定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。隐私模式的 `privacy_exec` 使用独立令牌，交互式命令同样按当前档位审批。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
 
 ## 白板讲解与图谱收录
 

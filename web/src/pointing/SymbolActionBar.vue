@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import { isImeComposingEvent } from '@/utils/imeGuard'
+import { POPOVER_CLICK_GUARD_MS } from '@/utils/selectionCapture'
 import type { PointIntent, PointPick, SymbolAction, SymbolGlyph } from './types'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 
@@ -33,8 +34,10 @@ const emit = defineEmits<{
   saveScratch: []
 }>()
 
+const TOP_CLEARANCE = 104
 const expanded = ref(false)
 const note = ref('')
+const openedAt = ref(0)
 const inputEl = ref<HTMLInputElement | null>(null)
 const unregisterShortcuts = [
   registerCommand('note.add', () => submitNote(false)),
@@ -44,20 +47,37 @@ onBeforeUnmount(() => unregisterShortcuts.forEach(unregister => unregister()))
 
 watch(
   () => props.pick,
-  () => {
+  (next) => {
     expanded.value = false
     note.value = ''
+    if (next) openedAt.value = Date.now()
   },
+  { immediate: true },
 )
+
+function guardClick(action: () => void) {
+  if (Date.now() - openedAt.value < POPOVER_CLICK_GUARD_MS) return
+  action()
+}
+
+const placeBelow = computed(() => {
+  const p = props.pick
+  if (!p) return false
+  return p.rect.y - 10 < TOP_CLEARANCE && typeof p.rect.bottom === 'number'
+})
 
 const posStyle = computed(() => {
   const p = props.pick
   if (!p) return {}
   const maxW = typeof window !== 'undefined' ? window.innerWidth : 1200
+  const maxH = typeof window !== 'undefined' ? window.innerHeight : 800
   const half = expanded.value ? 195 : 175
+  const top = placeBelow.value && typeof p.rect.bottom === 'number'
+    ? Math.max(TOP_CLEARANCE, Math.min(maxH - 56, p.rect.bottom))
+    : Math.max(62, p.rect.y - 10)
   return {
     left: `${Math.max(half + 12, Math.min(maxW - half - 12, p.rect.x))}px`,
-    top: `${Math.max(62, p.rect.y - 10)}px`,
+    top: `${top}px`,
   }
 })
 
@@ -126,7 +146,7 @@ function onNoteKeydown(e: KeyboardEvent) {
     <div
       v-if="pick"
       class="sym-bar"
-      :class="{ expanded }"
+      :class="{ expanded, below: placeBelow }"
       :style="posStyle"
       @pointerdown.stop
       @mousedown.stop
@@ -139,7 +159,7 @@ function onNoteKeydown(e: KeyboardEvent) {
           :title="tr('✂ 标删（压红删除线，随批注交 AI 清理）')"
           :aria-label="tr('标删')"
           :disabled="busy"
-          @click="emit('commit', { intent: 'delete', note: tr('删除此处') })"
+          @click="guardClick(() => emit('commit', { intent: 'delete', note: tr('删除此处') }))"
         >
           <Scissors :size="14" />
         </button>
@@ -152,7 +172,7 @@ function onNoteKeydown(e: KeyboardEvent) {
           :title="tr('⚡ 直删（不唤醒 AI，0.1 秒直接删掉此段）')"
           :aria-label="tr('直删')"
           :disabled="busy"
-          @click="emit('directDelete')"
+          @click="guardClick(() => emit('directDelete'))"
         >
           <Zap :size="14" />
         </button>
@@ -168,7 +188,7 @@ function onNoteKeydown(e: KeyboardEvent) {
           :title="act.tooltip"
           :aria-label="act.tooltip"
           :disabled="busy"
-          @click="submitSymbol(act)"
+          @click="guardClick(() => submitSymbol(act))"
         >
           <component :is="glyphIcon(act.glyph)" :size="14" />
         </button>
@@ -182,7 +202,7 @@ function onNoteKeydown(e: KeyboardEvent) {
           :title="tr('✎ 写一句定制修改批注')"
           :aria-label="tr('批注')"
           :disabled="busy"
-          @click="openInput"
+          @click="guardClick(openInput)"
         >
           <PenLine :size="13.5" />
         </button>
@@ -194,7 +214,7 @@ function onNoteKeydown(e: KeyboardEvent) {
           class="sym-btn"
           :title="tr('✦ 不明白？送白板边讲边画')"
           :aria-label="tr('白板讲解')"
-          @click="emit('sendWhiteboard')"
+          @click="guardClick(() => emit('sendWhiteboard'))"
         >
           <Sparkles :size="13.5" />
         </button>
@@ -205,7 +225,7 @@ function onNoteKeydown(e: KeyboardEvent) {
           class="sym-btn"
           :title="tr('存入随记')"
           :aria-label="tr('存入随记')"
-          @click="emit('saveScratch')"
+          @click="guardClick(() => emit('saveScratch'))"
         >
           <BookmarkPlus :size="13.5" />
         </button>
@@ -252,7 +272,7 @@ function onNoteKeydown(e: KeyboardEvent) {
 <style scoped>
 .sym-bar {
   position: fixed;
-  transform: translate(-50%, -100%);
+  translate: -50% -100%;
   z-index: 95;
   display: flex;
   align-items: center;
@@ -268,6 +288,9 @@ function onNoteKeydown(e: KeyboardEvent) {
   backdrop-filter: var(--glass-blur-lg);
   -webkit-backdrop-filter: var(--glass-blur-lg);
   animation: popIn 130ms var(--ease-out);
+}
+.sym-bar.below {
+  translate: -50% 0;
 }
 .sym-bar.expanded {
   border-radius: var(--radius-md);

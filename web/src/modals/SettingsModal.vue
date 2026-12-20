@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
-import type { Agent, DiscoveredAgent, IsolatedProfile, MCPServer, ProviderTemplate, User } from '@/kernel/types'
+import type { Agent, DiscoveredAgent, IsolatedProfile, MCPServer, ProviderTemplate, RelayProfile, User } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 import { useUiStore } from '@/stores/uiStore'
@@ -75,6 +75,7 @@ const userInitials = computed(() =>
 const adminData = ref<{
   users: User[]
   agents: Agent[]
+  relays: RelayProfile[]
   isolatedProfiles: IsolatedProfile[]
   mcpServers: MCPServer[]
   providerCatalog: ProviderTemplate[]
@@ -85,6 +86,7 @@ const adminData = ref<{
 }>({
   users: [],
   agents: [],
+  relays: [],
   isolatedProfiles: [],
   mcpServers: [],
   providerCatalog: [],
@@ -184,7 +186,7 @@ const headerMeta = computed(() => {
       return {
         title: tr("ACP 代理"),
         sub: tr("已启用 {0} / {1} 个代理", [activeAgentsCount.value, visibleAgents.value.length]),
-        actionLabel: isAdmin.value ? tr("注册代理") : '',
+        actionLabel: isAdmin.value ? tr("新建代理") : '',
       }
     case 'skills':
       return {
@@ -227,7 +229,7 @@ const headerMeta = computed(() => {
 })
 
 const drawerTitle = computed(() => {
-  if (drawerMode.value === 'agent') return drawerEditing.value ? tr("编辑 ACP 代理") : tr("注册自定义 ACP 代理")
+  if (drawerMode.value === 'agent') return drawerEditing.value ? tr("编辑 ACP 代理") : tr("新建 ACP 代理")
   if (drawerMode.value === 'skill') return drawerEditing.value ? tr("编辑 SKILL.md") : tr("新建个人 Skill")
   if (drawerMode.value === 'user') return tr("添加家庭成员")
   if (drawerMode.value === 'pricing') return drawerEditing.value ? tr("编辑模型定价规则") : tr("新增模型定价规则")
@@ -246,6 +248,7 @@ async function loadData() {
     adminData.value = {
       users: ov.users || [],
       agents: ov.agents || [],
+      relays: ov.relays || [],
       isolatedProfiles: ov.isolatedProfiles || [],
       mcpServers: ov.mcpServers || [],
       providerCatalog: ov.providerCatalog || [],
@@ -289,7 +292,7 @@ function closeDrawer() {
 
 // ── Agents CRUD ──
 function openAgentDrawer(existing: Agent | null) {
-  if (existing?.backend === 'isolated') {
+  if (existing?.backend === 'isolated' && existing.builtin) {
     selectedIsolatedId.value = existing.id
     agentsSubTab.value = 'isolated'
     return
@@ -306,10 +309,10 @@ function openCloneDrawer(source: Agent) {
 }
 
 async function saveAgent(payload: AgentSavePayload) {
-  if (!payload.id.trim() || !payload.command.trim() || savingDrawer.value) return
+  if (!payload.id.trim() || (!payload.sandboxId && !payload.command.trim()) || savingDrawer.value) return
   savingDrawer.value = true
   try {
-    await dispatchCommand('admin.agent.upsert', { ...payload })
+    await dispatchCommand(editingAgent.value ? 'admin.agent.upsert' : 'admin.agent.create', { ...payload })
     closeDrawer()
     showToast(tr("已保存 ACP 代理"))
     await loadData()
@@ -364,7 +367,7 @@ async function registerDiscoveredAgent(item: DiscoveredAgent) {
   if (busyAgentId.value) return
   busyAgentId.value = item.id
   try {
-    await dispatchCommand('admin.agent.upsert', {
+    await dispatchCommand('admin.agent.create', {
       id: item.id,
       name: item.name,
       backend: item.backend,
@@ -1060,6 +1063,7 @@ onBeforeUnmount(() => {
             <SettingsIsolatedProfilesPane
               v-else-if="agentsSubTab === 'isolated'"
               :profiles="adminData.isolatedProfiles"
+              :relays="adminData.relays"
               :initial-id="selectedIsolatedId"
               :busy-id="busyIsolatedProfileId"
               @save="saveIsolatedProfile"
@@ -1131,6 +1135,10 @@ onBeforeUnmount(() => {
               v-if="drawerMode === 'agent'"
               :agent="editingAgent"
               :templates="adminData.providerCatalog"
+              :agents="adminData.agents"
+              :profiles="adminData.isolatedProfiles"
+              :relays="adminData.relays"
+              @relays="adminData.relays = $event"
               :saving="savingDrawer"
               @close="closeDrawer"
               @save="saveAgent"

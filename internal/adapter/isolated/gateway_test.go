@@ -204,3 +204,32 @@ func TestMinimizeModelRequestOnlyFiltersGeneratedEnvironment(t *testing.T) {
 	require.Equal(t, 2, strings.Count(string(body), "private-release"))
 	require.Equal(t, 4, strings.Count(string(body), "Shell: bash"))
 }
+
+func TestRelayGatewayOnlySignsRequestsToAllowedOrigin(t *testing.T) {
+	p := Profile{Credential: "ANTHROPIC_API_KEY", SOCKS: "127.0.0.1:1234", Hosts: []string{claudeHost, "relay.example.org"}}
+	require.Error(t, p.SelectClaudeHost("not-allowed.example.org"))
+	require.NoError(t, p.SelectClaudeHost("relay.example.org"))
+	start, g, err := startRequest(p, nil, "private-relay-key")
+	require.NoError(t, err)
+	b, err := json.Marshal(start)
+	require.NoError(t, err)
+	require.NotContains(t, string(b), "private-relay-key")
+	require.NotContains(t, string(b), "relay.example.org")
+	got := make(chan *http.Request, 1)
+	g.transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		got <- r
+		return &http.Response{StatusCode: 200, ProtoMajor: 1, ProtoMinor: 1, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), ContentLength: 2}, nil
+	})
+	c, peer := net.Pipe()
+	defer c.Close()
+	go connect(t.Context(), peer, p, g)
+	require.NoError(t, c.SetDeadline(time.Now().Add(3*time.Second)))
+	_, err = fmt.Fprintf(c, "POST /v1/messages HTTP/1.1\r\nHost: fake.example.org\r\nX-Api-Key: %s\r\nContent-Length: 2\r\n\r\n{}", g.token)
+	require.NoError(t, err)
+	out, err := io.ReadAll(c)
+	require.NoError(t, err)
+	require.Contains(t, string(out), "200 OK")
+	req := <-got
+	require.Equal(t, "https://relay.example.org/v1/messages", req.URL.String())
+	require.Equal(t, "private-relay-key", req.Header.Get("X-Api-Key"))
+}

@@ -38,7 +38,7 @@ type guestRun struct {
 
 func (a *Adapter) beginGuest(ctx context.Context, req actor.RunRequest) (context.Context, func(), error) {
 	memory := 0
-	if profile, ok := a.isolatedProfile(req.Agent.ID); ok && profile.KVM != nil {
+	if profile, ok := a.isolatedProfile(req.Agent.SandboxID()); ok && profile.KVM != nil {
 		memory = runner.LightMiB
 		if req.Profile == actor.ProfileChat {
 			if req.Guest == nil || !runner.ValidMemory(req.Guest.Launch.MemoryMiB) || req.Guest.Launch.MemoryMiB > profile.KVM.MemoryMiB {
@@ -131,18 +131,18 @@ func (a *Adapter) IsolationTarget(ctx context.Context, tc *tenant.Context, ag *s
 
 func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, probe bool) (isolatedLaunch, error) {
 	var plan isolatedLaunch
-	if tc == nil || !tc.IsAdmin() || ag == nil || !ag.Enabled || !ag.AdminOnly || ag.Backend != "isolated" || ag.Command != "isolated:"+ag.ID || !tc.AllowsAgent(ag.ID) {
+	if tc == nil || !tc.IsAdmin() || ag == nil || !ag.Enabled || !ag.AdminOnly || ag.Backend != "isolated" || ag.SandboxID() == "" || !strings.HasPrefix(ag.ID, "isolated-") || len(ag.Env) > 0 || len(ag.Args) > 0 || !tc.AllowsAgent(ag.ID) {
 		return plan, tenant.ErrForbidden
 	}
 	if ctrl := a.controlStore(); ctrl != nil {
 		current, err := ctrl.GetAgent(ag.ID)
-		if err != nil || !current.Enabled || !current.AdminOnly || current.Backend != ag.Backend || current.Command != ag.Command || current.SystemPrompt != ag.SystemPrompt {
+		if err != nil || !current.Enabled || !current.AdminOnly || current.Backend != ag.Backend || current.Command != ag.Command || current.SystemPrompt != ag.SystemPrompt || current.RelayID != ag.RelayID {
 			return plan, tenant.ErrForbidden
 		}
 	}
 	a.cfgMu.RLock()
-	p, ok := a.profiles[ag.ID]
-	generation := a.profileEpoch[ag.ID]
+	p, ok := a.profiles[ag.SandboxID()]
+	generation := a.profileEpoch[ag.SandboxID()]
 	a.cfgMu.RUnlock()
 	if !ok {
 		return plan, errors.New("隔离运行环境未配置")
@@ -167,7 +167,19 @@ func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *
 	if changing {
 		return plan, ErrAuthBusy
 	}
-	if p.Credential != "" {
+	if !probe && ag.RelayID != "" {
+		if SandboxProvider(p) != "claude" {
+			return plan, ErrRelayInvalid
+		}
+		relay, err := SavedRelay(a.controlStore(), "claude", ag.RelayID)
+		if err != nil {
+			return plan, err
+		}
+		if err = p.SelectClaudeHost(strings.TrimPrefix(relay.BaseURL, "https://")); err != nil {
+			return plan, err
+		}
+		plan.secret = relay.APIKey
+	} else if p.Credential != "" {
 		if a.agentAuth == nil {
 			return isolatedLaunch{}, errors.New("隔离凭据服务不可用")
 		}
@@ -178,18 +190,18 @@ func (a *Adapter) prepareIsolation(ctx context.Context, tc *tenant.Context, ag *
 	stale := a.authChanging[binding] || epoch != a.authEpoch[binding]
 	a.mu.Unlock()
 	a.cfgMu.RLock()
-	stale = stale || generation != a.profileEpoch[ag.ID]
+	stale = stale || generation != a.profileEpoch[ag.SandboxID()]
 	a.cfgMu.RUnlock()
 	if stale {
 		return isolatedLaunch{}, errors.New("隔离配置已变化，请重新授权")
 	}
 	b, err := json.Marshal(struct {
-		User                  int64
-		Profile               isolated.Profile
-		ImageID, SystemPrompt string
-		Generation, Epoch     uint64
-		Key                   [32]byte
-	}{tc.UserID, p, imageID, ag.SystemPrompt, generation, epoch, sha256.Sum256([]byte(plan.secret))})
+		User                                    int64
+		Profile                                 isolated.Profile
+		ImageID, SystemPrompt, AgentID, RelayID string
+		Generation, Epoch                       uint64
+		Key                                     [32]byte
+	}{tc.UserID, p, imageID, ag.SystemPrompt, ag.ID, ag.RelayID, generation, epoch, sha256.Sum256([]byte(plan.secret))})
 	if err != nil {
 		return isolatedLaunch{}, err
 	}
@@ -228,7 +240,7 @@ func (a *Adapter) RegisterIsolated(file string) error {
 	for _, p := range profiles {
 		ag, err := a.controlStore().GetAgent(p.ID)
 		if err == nil {
-			if ag.Backend != "isolated" || !ag.AdminOnly {
+			if ag.Backend != "isolated" || !ag.AdminOnly || ag.SandboxID() != p.ID {
 				return fmt.Errorf("isolated ID already in use: %s", p.ID)
 			}
 			continue
@@ -296,7 +308,15 @@ func (a *Adapter) RecoverGuestBudget(memory int) func() {
 }
 
 func (a *Adapter) ConfirmGuestStopped(ctx context.Context, agentID, remote, id string) error {
-	profile, ok := a.isolatedProfile(agentID)
+	profileID := agentID
+	if ctrl := a.controlStore(); ctrl != nil {
+		ag, err := ctrl.GetAgent(agentID)
+		if err != nil {
+			return err
+		}
+		profileID = ag.SandboxID()
+	}
+	profile, ok := a.isolatedProfile(profileID)
 	if !ok || profile.KVM == nil || profile.SSH != remote {
 		return tenant.ErrForbidden
 	}
@@ -359,7 +379,19 @@ func (a *Adapter) UpdateIsolatedProfile(profile isolated.Profile) (int, error) {
 	a.profileEpoch[profile.ID]++
 	a.cfgMu.Unlock()
 
-	return a.EvictAgent(profile.ID, true), nil
+	evicted := a.EvictAgent(profile.ID, true)
+	if ctrl := a.controlStore(); ctrl != nil {
+		agents, err := ctrl.ListAgents()
+		if err != nil {
+			return evicted, err
+		}
+		for _, ag := range agents {
+			if ag.ID != profile.ID && ag.SandboxID() == profile.ID {
+				evicted += a.EvictAgent(ag.ID, true)
+			}
+		}
+	}
+	return evicted, nil
 }
 
 func writeIsolatedProfiles(file string, profiles []isolated.Profile) error {
@@ -522,7 +554,7 @@ func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantP
 }
 
 func (s *AgentAuth) isolatedState(tc *tenant.Context, ag *store.AgentRecord) (string, string, bool) {
-	p, ok := s.adapter.isolatedProfile(ag.ID)
+	p, ok := s.adapter.isolatedProfile(ag.SandboxID())
 	if !ok || !tc.IsAdmin() {
 		return "unknown", "隔离运行环境未配置", false
 	}
@@ -536,7 +568,7 @@ func (s *AgentAuth) isolatedState(tc *tenant.Context, ag *store.AgentRecord) (st
 }
 
 func (s *AgentAuth) isolatedAuth(tc *tenant.Context, ag *store.AgentRecord, logout bool) (AuthFlowState, error) {
-	p, ok := s.adapter.isolatedProfile(ag.ID)
+	p, ok := s.adapter.isolatedProfile(ag.SandboxID())
 	if !ok || !tc.IsAdmin() || p.Credential == "" || !s.writable(tc) {
 		return AuthFlowState{}, ErrAuthUnsupported
 	}

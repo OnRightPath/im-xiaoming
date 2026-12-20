@@ -18,6 +18,7 @@ export interface SelectionDraft {
   line?: number
   x: number
   y: number
+  bottom?: number
 }
 
 export interface FileOpenRequest {

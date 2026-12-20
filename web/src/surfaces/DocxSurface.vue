@@ -18,6 +18,7 @@ import {
 } from 'lucide-vue-next'
 import { dispatchCommand } from '@/kernel/protocol'
 import { extractCleanSelectionText } from '@/utils/selectionText'
+import { createSelectionCapture } from '@/utils/selectionCapture'
 import { groupDocxBlocks, type DocxBlock } from '@/utils/fileRenderers'
 import type { PointPick, SymbolAction } from '@/pointing/types'
 const PdfSurface = defineAsyncComponent(() => import('./PdfSurface.vue'))
@@ -226,7 +227,9 @@ function enableFitWidth() {
   measureViewport()
 }
 
-function onSelectRendered() {
+const selectionCapture = createSelectionCapture()
+
+function captureRenderedSelection() {
   const sel = window.getSelection()
   const quote = extractCleanSelectionText(sel).trim()
   if (quote.length < 2) return
@@ -234,27 +237,38 @@ function onSelectRendered() {
   if (!rect || (rect.width === 0 && rect.height === 0)) return
   emit('pick', {
     target: { kind: 'text', file: props.filePath, quote: quote.slice(0, 1200) },
-    rect: { x: rect.left + rect.width / 2, y: rect.top },
+    rect: { x: rect.left + rect.width / 2, y: rect.top, bottom: rect.bottom + 10 },
     symbolActions: docxActions.value,
   })
 }
 
-function onSelectBlock(blk: DocxBlock) {
+function onSelectRendered(ev: MouseEvent) {
+  selectionCapture.handleMouseUp(ev, captureRenderedSelection, ev.currentTarget as Element | null)
+}
+
+function captureBlockSelection(blk: DocxBlock) {
+  if (editingBlockId.value) return
   const sel = window.getSelection()
   const raw = extractCleanSelectionText(sel)
   const quote = raw.trim()
   if (quote.length < 2) return
   const rect = sel?.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null
-  if (!rect) return
+  if (!rect || (rect.width === 0 && rect.height === 0)) return
   emit('pick', {
     target: { kind: 'text', file: props.filePath, line: (blk.index ?? 0) + 1, quote: quote.slice(0, 1200) },
-    rect: { x: rect.left + rect.width / 2, y: rect.top },
+    rect: { x: rect.left + rect.width / 2, y: rect.top, bottom: rect.bottom + 10 },
     symbolActions: docxActions.value,
   })
 }
 
+function onSelectBlock(ev: MouseEvent, blk: DocxBlock) {
+  if (editingBlockId.value) return
+  selectionCapture.handleMouseUp(ev, () => captureBlockSelection(blk), ev.currentTarget as Element | null)
+}
+
 function startDirectEdit(blk: DocxBlock) {
   if (props.readOnly || busy.value) return
+  selectionCapture.cancel()
   editingBlockId.value = blk.id
   editVersion = props.documentModel.version
   editDraft.value = blk.text || ''
@@ -378,6 +392,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  selectionCapture.cancel()
   renderSeq++
   renderAbort?.abort()
   if (resizeRaf !== null) {
@@ -522,7 +537,7 @@ onBeforeUnmount(() => {
                       v-for="blk in cellBlocks"
                       :key="blk.id"
                       class="docx-cell-blk"
-                      @mouseup="onSelectBlock(blk)"
+                      @mouseup="onSelectBlock($event, blk)"
                     >
                       <div v-if="editingBlockId === blk.id" class="blk-editor">
                         <textarea v-model="editDraft" :disabled="busy" class="blk-ta" rows="2" />
@@ -562,7 +577,7 @@ onBeforeUnmount(() => {
             </table>
           </div>
 
-          <div v-else class="docx-blk" @mouseup="onSelectBlock(item.block)">
+          <div v-else class="docx-blk" @mouseup="onSelectBlock($event, item.block)">
             <div v-if="editingBlockId === item.block.id" class="blk-editor">
               <textarea v-model="editDraft" :disabled="busy" class="blk-ta" rows="3" />
               <div class="blk-ops">

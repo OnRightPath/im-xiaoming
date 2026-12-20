@@ -5,6 +5,7 @@ import { Code2, Eye, GitCompare, Save } from 'lucide-vue-next'
 import { renderMarkdown } from '@/kernel/markdown'
 import type { AnchorView } from '@/kernel/types'
 import { extractCleanSelectionText, extractSurroundingContext } from '@/utils/selectionText'
+import { createSelectionCapture } from '@/utils/selectionCapture'
 import { highlightHtmlAnchors } from '@/utils/highlightHtmlAnchors'
 import { chunkLines, useCodeLines } from './useFilePreview'
 import { computeLineDiff } from '@/pointing/inlineDiff'
@@ -79,9 +80,11 @@ const { lines, lineChunks, highlightedLines } = useCodeLines(
 )
 let touchSelTimer: ReturnType<typeof setTimeout> | null = null
 let touchMoved = false
+const selectionCapture = createSelectionCapture()
 
 onBeforeUnmount(() => {
   unregisterSaveShortcut?.()
+  selectionCapture.cancel()
   if (touchSelTimer !== null) {
     clearTimeout(touchSelTimer)
     touchSelTimer = null
@@ -175,7 +178,7 @@ function onSelectText(lineNum = 0) {
   const quote = raw.trim()
   if (quote.length < 2 || !props.filePath) return
   const rect = sel?.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null
-  if (!rect) return
+  if (!rect || (rect.width === 0 && rect.height === 0)) return
   const ctx = buildContext(quote)
   const canDirectDelete = !props.readOnly && countOccurrences(props.content, quote) === 1
   emit('pick', {
@@ -186,7 +189,7 @@ function onSelectText(lineNum = 0) {
       quote: quote.slice(0, 1200),
       ...ctx,
     },
-    rect: { x: rect.left + rect.width / 2, y: rect.top },
+    rect: { x: rect.left + rect.width / 2, y: rect.top, bottom: rect.bottom + 10 },
     symbolActions: symbolActions.value,
     canDirectDelete,
     surroundingContext: extractSurroundingContext(props.content, quote, 1800),
@@ -225,8 +228,13 @@ function resolveLineNumberFromEvent(ev: Event): number {
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
+function onMarkdownMouseUp(ev: MouseEvent) {
+  selectionCapture.handleMouseUp(ev, () => onSelectText(0), ev.currentTarget as Element | null)
+}
+
 function onCodeMouseUp(ev: MouseEvent) {
-  onSelectText(resolveLineNumberFromEvent(ev))
+  const lineNum = resolveLineNumberFromEvent(ev)
+  selectionCapture.handleMouseUp(ev, () => onSelectText(lineNum), ev.currentTarget as Element | null)
 }
 
 function onCodeTouchEnd(ev: TouchEvent) {
@@ -257,7 +265,7 @@ function onLineClick(lineNum: number, lineText: string, anchorEl: HTMLElement) {
       quote,
       ...buildContext(quote),
     },
-    rect: { x: rect.left + 140, y: rect.top },
+    rect: { x: rect.left + 140, y: rect.top, bottom: rect.bottom + 10 },
     symbolActions: symbolActions.value,
     canDirectDelete: !props.readOnly && Boolean(lineText.trim()) && countOccurrences(props.content, lineText) === 1,
     surroundingContext: extractSurroundingContext(props.content, quote, 1800),
@@ -379,7 +387,7 @@ function onTextareaKeydown(ev: KeyboardEvent) {
     <div v-else-if="isMarkdown && !showCode" class="doc-scroll">
       <article
         class="doc-sheet doc-md prose"
-        @mouseup="onSelectText(0)"
+        @mouseup="onMarkdownMouseUp"
         @touchstart.passive="onTouchStartGuard"
         @touchmove.passive="onTouchMoveGuard"
         @touchend="onSelectTextTouch(0)"

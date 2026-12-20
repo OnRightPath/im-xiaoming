@@ -22,43 +22,6 @@ beforeEach(() => {
   vi.mocked(dispatchCommand).mockResolvedValue({ receipt: { itemId: 'created', version: 1 } })
 })
 
-it('creates a personal inbox item without a model or session', async () => {
-  const view = mount(ScheduleStage)
-  await flushPromises()
-  expect(view.text()).toContain('今天没有安排')
-  expect(view.text()).not.toMatch(/通知渠道|从模板开始|Cron/)
-  await view.get('header .primary').trigger('click')
-  await view.get('form input').setValue('准备材料')
-  await view.get('form').trigger('submit')
-  await flushPromises()
-  expect(dispatchCommand).toHaveBeenCalledWith('agenda.save', expect.objectContaining({
-    version: 0, requestId: expect.any(String), item: expect.objectContaining({ title: '准备材料', actions: [], owner: 'me' }),
-  }))
-  expect(JSON.stringify(vi.mocked(dispatchCommand).mock.calls)).not.toMatch(/threadId|updatedAt|nextAt|contextId/)
-  view.unmount()
-})
-
-it('offers a source-linked meeting with two independent actions before saving', async () => {
-  useStageStore().openSchedule({ text: '明天下午三点提醒我组会', source: { kind: 'scratch', ref: 'sc' } })
-  const view = mount(ScheduleStage)
-  await flushPromises()
-  expect(dispatchCommand).not.toHaveBeenCalled()
-  expect(view.get('form input').element).toHaveProperty('value', '组会')
-  await view.get('select[aria-label="动作类型"]').setValue('agent_turn')
-  await view.get('button.add-action').trigger('click')
-  await view.get('.action-edit textarea').setValue('汇总进展')
-  await view.get('form').trigger('submit')
-  await flushPromises()
-  expect(dispatchCommand).toHaveBeenCalledWith('agenda.save', expect.objectContaining({
-    item: expect.objectContaining({
-      title: '组会', source: { kind: 'scratch', ref: 'sc' },
-      actions: [expect.objectContaining({ executorKind: 'reminder', anchor: 'start' }),
-        expect.objectContaining({ executorKind: 'agent_turn', payload: expect.objectContaining({ prompt: '汇总进展' }) })],
-    }),
-  }))
-  view.unmount()
-})
-
 it('shows a result independently, never linking the background thread', async () => {
   const studio = useStudioStore()
   const item = { ...newItem({ text: '检查公示' }), id: 'item', owner: 'assistant', version: 1 }
@@ -145,4 +108,15 @@ it('parses local plans, finds overlaps and suggests an unoccupied slot', () => {
   expect(conflicts(times).size).toBe(2)
   expect(suggestSlot(times, now)?.start).toBe(localTime(new Date(2027, 0, 4, 12)))
   expect(suggestSlot(times, now, 30, '2027-01-04T11:30')).toBeUndefined()
+})
+
+it('hands scheduling requests to dialogue without saving or opening a form', async () => {
+  useStageStore().openSchedule({ text: '明天下午三点提醒我组会' })
+  const view = mount(ScheduleStage)
+  await flushPromises()
+  expect(useStudioStore().quoteInsert).toContain('明天下午三点提醒我组会')
+  expect(view.find('input,textarea,select').exists()).toBe(false)
+  expect(view.text()).not.toContain('新建事项')
+  expect(dispatchCommand).not.toHaveBeenCalled()
+  view.unmount()
 })

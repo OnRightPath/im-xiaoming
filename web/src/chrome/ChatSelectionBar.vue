@@ -3,6 +3,7 @@ import { t as tr } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CalendarPlus, BookmarkPlus, Check, Copy, MessageSquarePlus, Sparkles, X } from 'lucide-vue-next'
 import { extractCleanSelectionText } from '@/utils/selectionText'
+import { POPOVER_CLICK_GUARD_MS } from '@/utils/selectionCapture'
 import { useStageStore } from '@/stores/stageStore'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
@@ -28,17 +29,30 @@ function clearCopyResetTimer() {
   }
 }
 
+const TOP_CLEARANCE = 104
+const openedAt = ref(0)
+
 const draft = computed(() =>
   studio.selectionDraft?.sourceKind === 'thread' ? studio.selectionDraft : null,
 )
+
+const placeBelow = computed(() => {
+  const d = draft.value
+  if (!d || studio.isMobile) return false
+  return d.y < TOP_CLEARANCE && typeof d.bottom === 'number'
+})
 
 const posStyle = computed(() => {
   const d = draft.value
   if (!d || studio.isMobile) return {}
   const maxW = typeof window !== 'undefined' ? window.innerWidth : 1200
+  const maxH = typeof window !== 'undefined' ? window.innerHeight : 800
+  const top = placeBelow.value && typeof d.bottom === 'number'
+    ? Math.max(TOP_CLEARANCE, Math.min(maxH - 56, d.bottom))
+    : Math.max(60, d.y)
   return {
     left: `${Math.max(224, Math.min(maxW - 224, d.x))}px`,
-    top: `${Math.max(60, d.y)}px`,
+    top: `${top}px`,
   }
 })
 
@@ -72,14 +86,21 @@ async function copySel() {
 }
 
 watch(
-  () => studio.selectionDraft,
+  draft,
   (next) => {
     if (next) {
+      openedAt.value = Date.now()
       clearCopyResetTimer()
       copied.value = false
     }
   },
+  { immediate: true },
 )
+
+function guardClick(action: () => unknown) {
+  if (Date.now() - openedAt.value < POPOVER_CLICK_GUARD_MS) return
+  void action()
+}
 
 onBeforeUnmount(() => {
   clearCopyResetTimer()
@@ -128,27 +149,27 @@ function quoteInChat() {
       v-if="draft"
       class="anchor-pop"
       data-shortcut-selection="true"
-      :class="{ mobile: studio.isMobile }"
+      :class="{ mobile: studio.isMobile, below: placeBelow }"
       :style="posStyle"
       @pointerdown.stop
       @mousedown.stop
     >
-      <button type="button" class="pop-btn accent" :title="tr('✦ 不明白？进白板边讲边画')" @click="explainWhiteboard">
+      <button type="button" class="pop-btn accent" :title="tr('✦ 不明白？进白板边讲边画')" @click="guardClick(explainWhiteboard)">
         <Sparkles :size="13" />
         <span>{{ tr("白板讲解") }}</span>
       </button>
-      <button type="button" class="pop-btn" :title="tr('存入随记')" @click="saveToScratch">
+      <button type="button" class="pop-btn" :title="tr('存入随记')" @click="guardClick(saveToScratch)">
         <BookmarkPlus :size="13" />
         <span>{{ tr("存入随记") }}</span>
       </button>
-      <button type="button" class="pop-btn" @click="planSelection">
+      <button type="button" class="pop-btn" @click="guardClick(planSelection)">
         <CalendarPlus :size="13" /><span>{{ tr('加入日程') }}</span>
       </button>
-      <button type="button" class="pop-btn" :title="tr('引用到对话框追问')" @click="quoteInChat">
+      <button type="button" class="pop-btn" :title="tr('引用到对话框追问')" @click="guardClick(quoteInChat)">
         <MessageSquarePlus :size="13" />
         <span>{{ tr("追问") }}</span>
       </button>
-      <button type="button" class="pop-btn" :title="tr('复制（保留干净 LaTeX 公式）')" @click="copySel">
+      <button type="button" class="pop-btn" :title="tr('复制（保留干净 LaTeX 公式）')" @click="guardClick(copySel)">
         <Check v-if="copied" :size="13" />
         <Copy v-else :size="13" />
         <span>{{ copied ? tr("已复制") : tr("复制") }}</span>
@@ -163,7 +184,7 @@ function quoteInChat() {
 <style scoped>
 .anchor-pop {
   position: fixed;
-  transform: translate(-50%, -100%);
+  translate: -50% -100%;
   z-index: 80;
   display: flex;
   align-items: center;
@@ -179,6 +200,9 @@ function quoteInChat() {
   backdrop-filter: var(--glass-blur-lg);
   -webkit-backdrop-filter: var(--glass-blur-lg);
   animation: popIn 130ms var(--ease-out);
+}
+.anchor-pop.below {
+  translate: -50% 0;
 }
 .pop-btn {
   display: inline-flex;
@@ -219,7 +243,7 @@ function quoteInChat() {
   left: 50%;
   top: auto;
   bottom: calc(16px + var(--safe-bottom));
-  transform: translateX(-50%);
+  translate: -50% 0;
   max-width: calc(100vw - 20px);
   flex-wrap: wrap;
   justify-content: center;

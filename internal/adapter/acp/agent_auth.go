@@ -257,6 +257,14 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 	if s == nil || tc == nil || ag == nil {
 		return "unknown", "", false
 	}
+	if ag.RelayID != "" {
+		if tc.IsAdmin() && ag.AdminOnly {
+			if relay, err := SavedRelay(s.control, "claude", ag.RelayID); err == nil {
+				return "configured", relay.Name, false
+			}
+		}
+		return "unknown", "", false
+	}
 	if ag.IsIsolated() {
 		state, _, manage := s.isolatedState(tc, ag)
 		return state, "", manage
@@ -511,6 +519,9 @@ func (s *AgentAuth) binding(tc *tenant.Context, ag *store.AgentRecord) string {
 	if ag.IsIsolated() {
 		return fmt.Sprintf("isolated:%d:%s", tc.UserID, ag.ID)
 	}
+	if ag.RelayID != "" {
+		return "relay:" + ag.ID + ":" + ag.RelayID
+	}
 	if ag.Backend == "codex" {
 		if !tc.IsAdmin() && s.adapter.NonAdminAuthPolicy() == AuthPolicySharedRO {
 			admin := *tc
@@ -595,6 +606,10 @@ func (s *AgentAuth) validateCodexHome(tc *tenant.Context, ag *store.AgentRecord)
 
 func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord) AuthStatus {
 	status := AuthStatus{State: "unknown", Methods: []AuthMethod{}}
+	if ag.RelayID != "" {
+		status.State, status.Hint, _ = s.QuickState(tc, ag)
+		return status
+	}
 	if f := s.latest(tc.UserID, ag.ID); f != nil {
 		snapshot := f.snapshot()
 		status.Flow = &snapshot
@@ -706,6 +721,9 @@ func (s *AgentAuth) Cancel(tc *tenant.Context, ag *store.AgentRecord, id string)
 }
 
 func (s *AgentAuth) Start(tc *tenant.Context, ag *store.AgentRecord, method string) (AuthFlowState, error) {
+	if ag.RelayID != "" {
+		return AuthFlowState{}, ErrAuthUnsupported
+	}
 	if ag.IsIsolated() {
 		if method != "isolated" {
 			return AuthFlowState{}, ErrAuthUnsupported
@@ -729,6 +747,9 @@ func (s *AgentAuth) Start(tc *tenant.Context, ag *store.AgentRecord, method stri
 }
 
 func (s *AgentAuth) Logout(tc *tenant.Context, ag *store.AgentRecord) (AuthFlowState, error) {
+	if ag.RelayID != "" {
+		return AuthFlowState{}, ErrAuthUnsupported
+	}
 	if ag.IsIsolated() {
 		return s.isolatedAuth(tc, ag, true)
 	}

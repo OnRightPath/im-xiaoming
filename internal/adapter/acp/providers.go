@@ -7,11 +7,13 @@ import (
 	"sort"
 	"strings"
 
+	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/store"
 )
 
 // ProviderTemplate is the public/admin-facing template metadata for a supported ACP backend.
 type ProviderTemplate struct {
+	SandboxIDs           []string `json:"sandboxIds,omitempty"`
 	ID                   string   `json:"id"`
 	Name                 string   `json:"name"`
 	Icon                 string   `json:"icon"`
@@ -274,8 +276,9 @@ var providerDescriptors = []ProviderDescriptor{
 		Name:           "Claude Code",
 		Icon:           "claude",
 		Specialty:      "架构重构与深度代码审阅",
-		DefaultCommand: "claude-code-acp",
-		DefaultArgs:    []string{"--acp"},
+		DefaultCommand: "npx",
+		DefaultArgs:    []string{"-y", "@agentclientprotocol/claude-agent-acp@0.118.1"},
+		SupportsRelay:  true,
 		DefaultEffort:  "high",
 		Hint:           "支持 Claude 订阅与 Anthropic Console 终端授权",
 		SeedOnBoot:     true,
@@ -283,11 +286,11 @@ var providerDescriptors = []ProviderDescriptor{
 			return backend == "claude" || strings.Contains(cmdBase, "claude")
 		},
 		ResolveLaunch: func(home string, _ bool) (string, []string, map[string]string, bool) {
-			bin := findBin([]string{"claude-code-acp", "claude"}, []string{filepath.Join(home, ".local", "bin")})
+			bin := findBin([]string{"claude-agent-acp", "claude-code-acp"}, []string{filepath.Join(home, ".local", "bin")})
 			if bin == "" {
 				return "", nil, nil, false
 			}
-			return bin, []string{"--acp"}, nil, true
+			return bin, []string{}, nil, true
 		},
 		SharedHomeFiles: []string{
 			filepath.Join(".claude", ".credentials.json"),
@@ -546,20 +549,48 @@ func LookupProviderByID(id string) *ProviderDescriptor {
 	return nil
 }
 
+func SandboxProvider(p isolated.Profile) string {
+	if len(p.Command) > 0 {
+		if d := LookupProvider(&store.AgentRecord{Command: p.Command[0], Args: p.Command[1:]}); d != nil {
+			return d.ID
+		}
+	}
+	return "custom-acp"
+}
+
 // ProviderCatalog returns all built-in ACP provider templates for UI dropdowns and quick-add.
-func ProviderCatalog() []ProviderTemplate {
+func ProviderCatalog(profiles ...isolated.Profile) []ProviderTemplate {
 	out := make([]ProviderTemplate, 0, len(providerDescriptors))
 	for _, d := range providerDescriptors {
 		args := append([]string(nil), d.DefaultArgs...)
 		if args == nil {
 			args = []string{}
 		}
+		command := d.DefaultCommand
+		if d.SupportsRelay && d.ResolveLaunch != nil {
+			home, _ := os.UserHomeDir()
+			if cmd, params, _, ok := d.ResolveLaunch(home, false); ok {
+				command, args = cmd, params
+			} else if d.ID == "claude" {
+				// PATH may point at a Codex-specific npx wrapper.
+				if info, err := os.Stat("/usr/bin/npx"); err == nil && info.Mode()&0111 != 0 {
+					command = "/usr/bin/npx"
+				}
+			}
+		}
+		var sandboxIDs []string
+		for _, profile := range profiles {
+			if SandboxProvider(profile) == d.ID {
+				sandboxIDs = append(sandboxIDs, profile.ID)
+			}
+		}
 		out = append(out, ProviderTemplate{
+			SandboxIDs:           sandboxIDs,
 			ID:                   d.ID,
 			Name:                 d.Name,
 			Icon:                 d.Icon,
 			Specialty:            d.Specialty,
-			DefaultCommand:       d.DefaultCommand,
+			DefaultCommand:       command,
 			DefaultArgs:          args,
 			DefaultEffort:        d.DefaultEffort,
 			SupportsRelay:        d.SupportsRelay,

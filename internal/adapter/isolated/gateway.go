@@ -28,23 +28,39 @@ const (
 // The gateway is private to one runner's mux. It has no host listening socket.
 // Only the trusted transport can build a credentialed, origin-bound request.
 type modelGateway struct {
-	transport  http.RoundTripper
-	token, key string
-	requests   chan struct{}
+	transport        http.RoundTripper
+	token, key, host string
+	requests         chan struct{}
 }
 
 func (p Profile) modelGateway() bool {
 	return p.Credential == "ANTHROPIC_API_KEY" || p.Credential == "CLAUDE_API_KEY"
 }
 
+func ValidModelHost(host string) bool { return len(host) <= 253 && domain.MatchString(host) }
+
+// SelectClaudeHost narrows a provisioned gateway to exactly one permitted destination.
+func (p *Profile) SelectClaudeHost(host string) error {
+	if !p.modelGateway() || !ValidModelHost(host) || p.SOCKS == "" || !slices.Contains(p.Hosts, host) {
+		return errors.New("请先在隔离环境中启用 Claude 密钥、代理并允许此中转域名")
+	}
+	p.modelHost = host
+	p.Hosts = []string{host}
+	return nil
+}
+
 // EffectiveHosts is shared by the approval card and launcher. Older
 // configurations may still contain web or console hosts.
 func (p Profile) EffectiveHosts() ([]string, error) {
 	if p.modelGateway() {
-		if p.SOCKS == "" || !slices.Contains(p.Hosts, claudeHost) {
+		host := p.modelHost
+		if host == "" {
+			host = claudeHost
+		}
+		if p.SOCKS == "" || !slices.Contains(p.Hosts, host) {
 			return nil, errors.New("Claude 模型接口未获准联网")
 		}
-		return []string{claudeHost}, nil
+		return []string{host}, nil
 	}
 	if p.Credential != "" && (p.ID == "isolated-claude" || strings.HasPrefix(p.Credential, "ANTHROPIC_") || strings.HasPrefix(p.Credential, "CLAUDE_") || len(p.Command) > 0 && path.Base(p.Command[0]) == "claude-agent-acp") {
 		return nil, errors.New("Claude 隔离代理仅支持由宿主代管的 API 密钥")
@@ -57,7 +73,8 @@ func startRequest(p Profile, files map[string]runner.File, secret string) (runne
 	if secret == "" || p.Credential == "" {
 		return start, nil, nil
 	}
-	if _, err := p.EffectiveHosts(); err != nil {
+	hosts, err := p.EffectiveHosts()
+	if err != nil {
 		return start, nil, err
 	}
 	if !p.modelGateway() {
@@ -68,7 +85,7 @@ func startRequest(p Profile, files map[string]runner.File, secret string) (runne
 	if err != nil {
 		return start, nil, err
 	}
-	g := &modelGateway{key: secret, token: rand.Text(), requests: make(chan struct{}, 2), transport: &http.Transport{
+	g := &modelGateway{host: hosts[0], key: secret, token: rand.Text(), requests: make(chan struct{}, 2), transport: &http.Transport{
 		DialContext: d.DialContext, TLSHandshakeTimeout: 10 * time.Second,
 		ResponseHeaderTimeout: 2 * time.Minute, DisableKeepAlives: true, DisableCompression: true,
 	}}
@@ -156,7 +173,7 @@ func (g *modelGateway) forward(ctx context.Context, c net.Conn, r *http.Request)
 		io.WriteString(c, "HTTP/1.1 400 Bad Request\r\n\r\n")
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+claudeHost+r.RequestURI, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+g.host+r.RequestURI, bytes.NewReader(body))
 	if err != nil {
 		return
 	}

@@ -146,3 +146,58 @@ func TestIsolationRevisionAndLaunchInvalidation(t *testing.T) {
 	require.Zero(t, a.guestSlots.active)
 	require.Zero(t, a.guestSlots.used)
 }
+
+func TestRelayBindingAndSharedSandbox(t *testing.T) {
+	dir := t.TempDir()
+	ctrl, err := store.NewControlStore(dir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+	a := NewAdapter(policy.NewGate(nil), nil)
+	a.SetControlStore(ctrl)
+	defer a.CloseAll()
+	auth := NewAgentAuth(a, "", dir, nil)
+	auth.SetControlStore(ctrl)
+	defer auth.Close()
+	p := isolated.Profile{ID: "isolated-claude", Name: "Claude", Command: []string{"claude-agent-acp"}, Image: "sha256:" + strings.Repeat("b", 64), Credential: "ANTHROPIC_API_KEY", SOCKS: "127.0.0.1:1234", Hosts: []string{"api.anthropic.com", "relay.example.org"}}
+	a.profiles = map[string]isolated.Profile{p.ID: p}
+	a.profilesFile = filepath.Join(dir, "profiles.json")
+	relay := &store.RelayProfile{ID: "relay", Provider: "claude", BaseURL: "https://relay.example.org", APIKey: "first-value"}
+	require.NoError(t, ctrl.UpsertRelayProfile(relay))
+	ag := &store.AgentRecord{ID: "isolated-claude-2", Backend: "isolated", Command: "isolated:" + p.ID, RelayID: relay.ID, Enabled: true, AdminOnly: true}
+	require.NoError(t, ctrl.CreateAgent(ag))
+	require.Error(t, ctrl.CreateAgent(&store.AgentRecord{ID: ag.ID, Command: "bad"}))
+	admin := &tenant.Context{UserID: 1, Role: tenant.RoleAdmin, WorkspaceRoot: dir}
+	target, err := a.IsolationTarget(t.Context(), admin, ag)
+	require.NoError(t, err)
+	require.Equal(t, []string{"relay.example.org"}, target.Hosts)
+	require.Equal(t, p, a.IsolatedProfiles()[0])
+	plan, err := a.prepareIsolation(t.Context(), admin, ag, true)
+	require.NoError(t, err)
+	require.Empty(t, plan.secret)
+	require.Empty(t, plan.profile.Hosts)
+	local := &store.AgentRecord{ID: "claude-2", Backend: "claude", Command: "claude-agent-acp", RelayID: relay.ID, AdminOnly: true, Enabled: true}
+	require.NoError(t, ctrl.CreateAgent(local))
+	env := map[string]string{"ANTHROPIC_AUTH_TOKEN": "old", "CLAUDE_CODE_OAUTH_TOKEN": "other"}
+	require.NoError(t, a.injectClaudeRelay(actor.RunRequest{Tenant: admin, Agent: local}, env))
+	require.Empty(t, env["ANTHROPIC_AUTH_TOKEN"])
+	require.Empty(t, env["CLAUDE_CODE_OAUTH_TOKEN"])
+	require.Equal(t, relay.BaseURL, env["ANTHROPIC_BASE_URL"])
+	require.Equal(t, relay.APIKey, env["ANTHROPIC_API_KEY"])
+	require.Error(t, a.injectClaudeRelay(actor.RunRequest{Tenant: &tenant.Context{Role: tenant.RoleUser}, Agent: local}, env))
+	hash := a.computeConnConfigHash(local)
+	relay.APIKey = "new-value"
+	require.NoError(t, ctrl.UpsertRelayProfile(relay))
+	require.NotEqual(t, hash, a.computeConnConfigHash(local))
+	req := actor.RunRequest{Tenant: admin, Agent: ag, Profile: actor.ProfileChat, IsolationRevision: target.Revision}
+	_, err = a.spawnIsolated(t.Context(), req, false)
+	require.ErrorContains(t, err, "重新授权")
+	ctx, release, err := a.beginGuest(t.Context(), req)
+	require.NoError(t, err)
+	defer release()
+	p.Hosts = []string{"api.anthropic.com"}
+	_, err = a.UpdateIsolatedProfile(p)
+	require.NoError(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	_, err = a.IsolationTarget(t.Context(), admin, ag)
+	require.ErrorContains(t, err, "中转域名")
+}

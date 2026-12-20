@@ -24,3 +24,15 @@ func (s *TenantState) WorkspaceArtifacts(ws string) []ArtifactView {
 	}
 	return out
 }
+
+func (s *TenantState) WorkspaceAnnotations(ws, artifact string) []map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []map[string]string{}
+	for _, a := range s.Anchors {
+		if art := s.Artifacts[a.ArtifactID]; art != nil && art.WorkspaceID == ws && a.ArtifactID == artifact {
+			out = append(out, map[string]string{"id": a.ID, "quote": a.Quote, "note": a.Note, "status": a.Status})
+		}
+	}
+	return out
+}

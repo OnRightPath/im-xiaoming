@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	builtin INTEGER NOT NULL DEFAULT 0,
 	admin_only INTEGER NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 0,
+	relay_id TEXT REFERENCES relay_profiles(id),
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -234,7 +235,17 @@ func (a *AgentRecord) IsIsolated() bool {
 	return a != nil && (a.Backend == "isolated" || strings.HasPrefix(a.ID, "isolated-") || strings.HasPrefix(a.Command, "isolated:"))
 }
 
+// SandboxID resolves the operator-managed execution profile, which may be shared
+// by multiple isolated agents. Credentials and conversations stay agent-specific.
+func (a *AgentRecord) SandboxID() string {
+	if a == nil || a.Backend != "isolated" || !strings.HasPrefix(a.Command, "isolated:") {
+		return ""
+	}
+	return strings.TrimPrefix(a.Command, "isolated:")
+}
+
 type AgentRecord struct {
+	RelayID       string            `json:"relayId,omitempty"`
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
 	Backend       string            `json:"backend"`
@@ -318,6 +329,8 @@ func (a *AgentRecord) ToPublic() PublicAgentView {
 
 // AdminAgentView exposes command/config metadata to admins while keeping Env values write-only.
 type AdminAgentView struct {
+	RelayID         string   `json:"relayId,omitempty"`
+	SandboxID       string   `json:"sandboxId,omitempty"`
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
 	Backend         string   `json:"backend"`
@@ -410,6 +423,8 @@ func (a *AgentRecord) ToAdmin() AdminAgentView {
 	}
 	sort.Strings(keys)
 	return AdminAgentView{
+		RelayID:       a.RelayID,
+		SandboxID:     a.SandboxID(),
 		ID:            a.ID,
 		Name:          a.Name,
 		Backend:       a.Backend,
@@ -584,6 +599,10 @@ func NewControlStore(dataDir string) (*ControlStore, error) {
 	// Non-destructive column upgrade for existing control.db instances.
 	_, _ = db.Exec(`ALTER TABLE agents ADD COLUMN admin_only INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
+	if _, err := db.Exec(`ALTER TABLE agents ADD COLUMN relay_id TEXT REFERENCES relay_profiles(id)`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		db.Close()
+		return nil, fmt.Errorf("upgrade agent relay binding: %w", err)
+	}
 	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN privacy_enabled INTEGER NOT NULL DEFAULT 1`)
 	return &ControlStore{db: db}, nil
 }
@@ -848,7 +867,12 @@ func (s *ControlStore) PurgeExpiredTokens() error {
 	return err
 }
 
-func (s *ControlStore) UpsertAgent(a *AgentRecord) error {
+func (s *ControlStore) UpsertAgent(a *AgentRecord) error { return s.writeAgent(a, false) }
+
+// CreateAgent rejects a collision even if another admin saved the same ID after discovery.
+func (s *ControlStore) CreateAgent(a *AgentRecord) error { return s.writeAgent(a, true) }
+
+func (s *ControlStore) writeAgent(a *AgentRecord, createOnly bool) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	argsJSON, _ := json.Marshal(nonNil(a.Args))
@@ -861,19 +885,27 @@ func (s *ControlStore) UpsertAgent(a *AgentRecord) error {
 			sortOrder = maxOrder + 1
 		}
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO agents (id, name, backend, command, args_json, env_json, icon, specialty, default_model, default_effort, models_json, system_prompt, enabled, builtin, admin_only, sort_order)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	result, err := s.db.Exec(`
+		INSERT INTO agents (id, name, backend, command, args_json, env_json, icon, specialty, default_model, default_effort, models_json, system_prompt, enabled, builtin, admin_only, sort_order, relay_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
 		ON CONFLICT(id) DO UPDATE SET
-			name=excluded.name, backend=excluded.backend, command=excluded.command,
+			relay_id=excluded.relay_id, name=excluded.name, backend=excluded.backend, command=excluded.command,
 			args_json=excluded.args_json, env_json=excluded.env_json, icon=excluded.icon,
 			specialty=excluded.specialty, default_model=excluded.default_model,
 			default_effort=excluded.default_effort, models_json=excluded.models_json,
-			system_prompt=excluded.system_prompt, enabled=excluded.enabled, admin_only=excluded.admin_only, updated_at=CURRENT_TIMESTAMP`,
+			system_prompt=excluded.system_prompt, enabled=excluded.enabled, admin_only=excluded.admin_only, updated_at=CURRENT_TIMESTAMP
+		WHERE NOT ?`,
 		a.ID, a.Name, a.Backend, a.Command, string(argsJSON), string(envJSON),
 		a.Icon, a.Specialty, a.DefaultModel, a.DefaultEffort, string(modelsJSON),
-		a.SystemPrompt, b2i(a.Enabled), b2i(a.Builtin), b2i(a.AdminOnly), sortOrder,
+		a.SystemPrompt, b2i(a.Enabled), b2i(a.Builtin), b2i(a.AdminOnly), sortOrder, a.RelayID, createOnly,
 	)
+	if err == nil && createOnly {
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return errors.New("代理 ID 已存在，请换一个")
+		}
+	}
 	return err
 }
 
@@ -945,7 +977,7 @@ func (s *ControlStore) ReorderAgents(ids []string) error {
 }
 
 func (s *ControlStore) ListAgents() ([]*AgentRecord, error) {
-	rows, err := s.db.Query(`SELECT id, name, backend, command, args_json, env_json, icon, specialty, default_model, default_effort, models_json, system_prompt, enabled, builtin, admin_only, sort_order FROM agents ORDER BY sort_order ASC, builtin DESC, name ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT id, name, backend, command, args_json, env_json, icon, specialty, default_model, default_effort, models_json, system_prompt, enabled, builtin, admin_only, sort_order, COALESCE(relay_id,'') FROM agents ORDER BY sort_order ASC, builtin DESC, name ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +994,7 @@ func (s *ControlStore) ListAgents() ([]*AgentRecord, error) {
 }
 
 func (s *ControlStore) GetAgent(id string) (*AgentRecord, error) {
-	return scanAgent(s.db.QueryRow(`SELECT id, name, backend, command, args_json, env_json, icon, specialty, default_model, default_effort, models_json, system_prompt, enabled, builtin, admin_only, sort_order FROM agents WHERE id = ?`, id))
+	return scanAgent(s.db.QueryRow(`SELECT id, name, backend, command, args_json, env_json, icon, specialty, default_model, default_effort, models_json, system_prompt, enabled, builtin, admin_only, sort_order, COALESCE(relay_id,'') FROM agents WHERE id = ?`, id))
 }
 
 func (s *ControlStore) DeleteAgent(id string) error {
@@ -1278,7 +1310,7 @@ func scanAgent(r rowScanner) (*AgentRecord, error) {
 	a := &AgentRecord{}
 	var argsJSON, envJSON, modelsJSON string
 	var enabled, builtin, adminOnly int
-	if err := r.Scan(&a.ID, &a.Name, &a.Backend, &a.Command, &argsJSON, &envJSON, &a.Icon, &a.Specialty, &a.DefaultModel, &a.DefaultEffort, &modelsJSON, &a.SystemPrompt, &enabled, &builtin, &adminOnly, &a.SortOrder); err != nil {
+	if err := r.Scan(&a.ID, &a.Name, &a.Backend, &a.Command, &argsJSON, &envJSON, &a.Icon, &a.Specialty, &a.DefaultModel, &a.DefaultEffort, &modelsJSON, &a.SystemPrompt, &enabled, &builtin, &adminOnly, &a.SortOrder, &a.RelayID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -1413,13 +1445,21 @@ func (s *ControlStore) UpsertRelayProfile(p *RelayProfile) error {
 	if provider == "" {
 		provider = "codex"
 	}
-	if apiKey == "" {
-		var existingKey string
-		if err := s.db.QueryRow(`SELECT api_key FROM relay_profiles WHERE id = ?`, id).Scan(&existingKey); err == nil {
-			apiKey = existingKey
-		}
+	var existingKey, oldProvider, oldURL string
+	err := s.db.QueryRow(`SELECT api_key, provider, base_url FROM relay_profiles WHERE id = ?`, id).Scan(&existingKey, &oldProvider, &oldURL)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-	_, err := s.db.Exec(`
+	if err == nil && (oldProvider != provider || (oldURL != baseURL && (apiKey == "" || provider == "claude"))) {
+		return errors.New("中转协议或地址已变化，请新建中转站")
+	}
+	if apiKey == "" {
+		apiKey = existingKey
+	}
+	if apiKey == "" {
+		return errors.New("中转站需要密钥")
+	}
+	_, err = s.db.Exec(`
 		INSERT INTO relay_profiles (id, name, base_url, api_key, provider)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -1473,6 +1513,13 @@ func (s *ControlStore) ListRelayProfiles() ([]*RelayProfile, error) {
 func (s *ControlStore) DeleteRelayProfile(id string) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	var used bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM agents WHERE relay_id=?)`, strings.TrimSpace(id)).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return errors.New("请先为使用此中转站的代理切换连接")
+	}
 	_, err := s.db.Exec(`DELETE FROM relay_profiles WHERE id = ?`, strings.TrimSpace(id))
 	return err
 }

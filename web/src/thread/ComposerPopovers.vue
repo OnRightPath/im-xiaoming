@@ -224,10 +224,6 @@ const isEffortVisualDefault = computed(
         </div>
       </div>
 
-      <div v-if="!isMobile" class="effort-quick">
-        <button v-for="choice in effortChoices" :key="choice.value" type="button" :aria-pressed="choice.value === currentEffortValue"
-          @click="emit('selectEffort', choice.value, { autoClose: true })">{{ choice.label }}</button>
-      </div>
       <SolarEffortSlider
         :choices="effortChoices"
         :compact="isMobile"
@@ -688,9 +684,6 @@ const isEffortVisualDefault = computed(
   }
 }
 .model-filter {width:100%;padding:8px;border-radius:10px;color:var(--ink-primary);background:var(--bg-hover);}
-.effort-quick {display:flex;flex-wrap:wrap;gap:3px;}
-.effort-quick button {flex:1;padding:6px;font-size:var(--ui-font-control);border-radius:10px;color:var(--ink-secondary);}
-.effort-quick button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent-color);}
 @media (max-width: 380px) {
   .mobile-actions-grid:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

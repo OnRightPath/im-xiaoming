@@ -79,7 +79,7 @@ watch(membersOpen, (open, _, onCleanup) => {
 watch(() => props.thread?.id, close)
 </script>
 <template>
-  <div class="compact-tools">
+  <div class="compact-tools" :class="{ empty: thread?.kind !== 'group' && (hasDraft || stage.activeSpoke === 'scratch') }">
     <button
       v-if="thread?.kind === 'group'"
       ref="trigger"
