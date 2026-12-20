@@ -3,13 +3,13 @@ import { t } from '@/i18n'
 import type { ThreadView } from '@/kernel/types'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { AtSign, Bookmark, Brain, ChevronDown } from 'lucide-vue-next'
+import { AtSign, Bookmark, ChevronDown } from 'lucide-vue-next'
 import { useStudioStore } from '@/stores/studio'
 import { useStageStore } from '@/stores/stageStore'
 import { useScratchStore } from '@/stores/scratchStore'
 import AgentIcon from '@/components/AgentIcon.vue'
 
-const props = defineProps<{ thread?: ThreadView | null; drawerOpen?: boolean }>()
+const props = defineProps<{ thread?: ThreadView | null; drawerOpen?: boolean; hasDraft?: boolean }>()
 const emit = defineEmits<{ open: []; draft: []; mention: [id: string] }>()
 const studio = useStudioStore()
 const scratch = useScratchStore()
@@ -80,11 +80,6 @@ watch(() => props.thread?.id, close)
 </script>
 <template>
   <div class="compact-tools">
-    <button v-if="thread && thread.kind !== 'group'" type="button" class="quiet-trigger"
-      :aria-label="t('学习练习')" :title="t('学习练习')"
-      @click="close(); stage.practiceSeed = { graphView: 'auto', workspaceId: thread.workspaceId, threadId: thread.id}">
-      <Brain :size="15" />
-    </button>
     <button
       v-if="thread?.kind === 'group'"
       ref="trigger"
@@ -98,7 +93,7 @@ watch(() => props.thread?.id, close)
     </button>
     <button
       type="button"
-      v-if="stage.activeSpoke !== 'scratch'"
+      v-if="!hasDraft && stage.activeSpoke !== 'scratch'"
       class="pick-idea quiet-trigger"
       :aria-expanded="drawerOpen"
       :title="t('插入随记')" :aria-label="t('插入随记')"

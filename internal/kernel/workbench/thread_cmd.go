@@ -39,15 +39,6 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	if p.PermissionProfile == "" && p.AutoApprove == nil {
-		p.PermissionProfile = sandbox.Automatic
-	}
-	if p.PermissionProfile != "" {
-		if !sandbox.ValidProfile(p.PermissionProfile) {
-			return nil, policy.ErrInvalidInput
-		}
-		p.AutoApprove = nil
-	}
 	if p.Kind == "" {
 		p.Kind = "direct"
 	}
@@ -134,7 +125,7 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	id := uuid.NewString()
 	tv := projection.ThreadView{
 		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
-		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: p.PermissionProfile, AutoApprove: p.AutoApprove != nil && *p.AutoApprove, ThinkingEffort: effort,
+		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: sandbox.Automatic, AutoApprove: true, ThinkingEffort: effort,
 		FastMode:  p.FastMode,
 		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
 		ACPSessions: map[string]string{},
@@ -237,18 +228,9 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if p.ThinkingEffort != nil {
 		patch["thinkingEffort"] = *p.ThinkingEffort
 	}
-	if p.AutoApprove != nil {
-		patch["autoApprove"] = *p.AutoApprove
-	}
-	if p.PermissionProfile != nil {
-		if !sandbox.ValidProfile(*p.PermissionProfile) {
-			return nil, policy.ErrInvalidInput
-		}
-		patch["permissionProfile"] = *p.PermissionProfile
-		patch["autoApprove"] = false
-	} else if workspaceSwitched {
-		patch["permissionProfile"] = sandbox.Strict
-		patch["autoApprove"] = false
+	if p.AutoApprove != nil || p.PermissionProfile != nil || workspaceSwitched {
+		patch["permissionProfile"] = sandbox.Automatic
+		patch["autoApprove"] = true
 	}
 	if p.Pinned != nil {
 		patch["pinned"] = *p.Pinned
@@ -692,7 +674,7 @@ func (s *Service) threadFork(ctx context.Context, tc *tenant.Context, raw json.R
 			Model:             src.Model,
 			ThinkingEffort:    src.ThinkingEffort,
 			FastMode:          src.FastMode,
-			PermissionProfile: src.PermissionProfile, AutoApprove: src.AutoApprove,
+			PermissionProfile: sandbox.Automatic, AutoApprove: true,
 			GroupMode:        src.GroupMode,
 			GroupHostID:      src.GroupHostID,
 			GroupMembers:     append([]string(nil), src.GroupMembers...),

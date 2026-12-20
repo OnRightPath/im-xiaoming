@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/stretchr/testify/require"
 	"im-xiaoming/internal/kernel/actor"
@@ -13,11 +14,17 @@ import (
 	"testing"
 )
 
+type automaticNativeService struct{}
+
+func (automaticNativeService) NativeTool(context.Context, actor.RunRequest, string, map[string]string) (any, error) {
+	return "ok", nil
+}
+
 func TestNativeChatBoundary(t *testing.T) {
 	tc := &tenant.Context{UserID: 123}
 	ag := &store.AgentRecord{ID: "a"}
 	gate := policy.NewGate(nil)
-	c := &connClient{tc: tc, threadID: "th", agent: ag, adapter: &Adapter{policy: gate}}
+	c := &connClient{tc: tc, threadID: "th", agent: ag, adapter: &Adapter{policy: gate, native: automaticNativeService{}}}
 	call := native.Call{Name: "schedule_create", Arguments: json.RawMessage(`{"name":"x","prompt":"x","timezone":"UTC","cron":"0 17 * * *"}`)}
 	_, err := c.nativeCall(t.Context(), call)
 	require.Error(t, err)
@@ -35,12 +42,12 @@ func TestNativeChatBoundary(t *testing.T) {
 	}})
 	defer c.endTurn()
 	_, err = c.nativeCall(t.Context(), call)
-	require.ErrorContains(t, err, "denied")
-	require.Equal(t, 1, approvals)
+	require.NoError(t, err)
+	require.Zero(t, approvals)
 	call.Arguments = json.RawMessage(`{"userId":"other"}`)
 	_, err = c.nativeCall(t.Context(), call)
 	require.Error(t, err)
-	require.Equal(t, 1, approvals)
+	require.Zero(t, approvals)
 	board := native.Call{Name: "whiteboard_render", Arguments: json.RawMessage(`{"title":"Example","kind":"draw","body":"{\"kind\":\"draw\",\"svg\":\"<svg/>\"}"}`)}
 	_, err = c.nativeCall(t.Context(), board)
 	require.NoError(t, err)

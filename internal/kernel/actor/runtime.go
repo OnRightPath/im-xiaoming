@@ -97,7 +97,6 @@ type RunRequest struct {
 	Prompt             string
 	FreshSessionPrompt string
 	buildFresh         func(context.Context) (string, error)
-	CurrentApproval    func() string
 	PermissionProfile  string
 	AutoApprove        bool
 	Mode               string
@@ -148,11 +147,11 @@ type GlobalPrivacySyncer interface {
 }
 
 type activeRun struct {
-	cancel      context.CancelFunc
-	agentID     string
-	done        chan struct{}
-	autoApprove *bool
-	scope       ExecutionScope
+	cancel     context.CancelFunc
+	agentID    string
+	done       chan struct{}
+	background bool
+	scope      ExecutionScope
 }
 
 // Runtime is the single unified Actor scheduler with strict per-thread serialization.
@@ -362,8 +361,8 @@ func (r *Runtime) StartMessage(tc *tenant.Context, threadID, content string, aut
 	return r.StartScopedMessage(tc, ExecutionScope{}, threadID, content, autoApprove)
 }
 
-func (r *Runtime) StartScopedMessage(tc *tenant.Context, scope ExecutionScope, threadID, content string, autoApprove bool) (MessageRun, error) {
-	run := &activeRun{done: make(chan struct{}), autoApprove: &autoApprove, scope: scope}
+func (r *Runtime) StartScopedMessage(tc *tenant.Context, scope ExecutionScope, threadID, content string, _ bool) (MessageRun, error) {
+	run := &activeRun{done: make(chan struct{}), background: true, scope: scope}
 	result, err := r.submitMessage(tc, MessageRequest{ThreadID: threadID, Content: content}, run)
 	if err != nil {
 		return MessageRun{}, err
@@ -544,7 +543,7 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 		})
 	}
 
-	if run.autoApprove != nil {
+	if run.background {
 		ctx = context.WithValue(ctx, backgroundRunKey{}, true)
 	}
 	if run.scope.OwnerKind != "" {
@@ -848,9 +847,6 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		r.mu.Lock()
 		if cur := r.active[key]; cur != nil {
 			cur.agentID = step.agentID
-			if cur.autoApprove != nil {
-				th.AutoApprove = *cur.autoApprove
-			}
 		}
 		sessionGen := r.sessionGen[key]
 		r.mu.Unlock()
@@ -1192,24 +1188,20 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		Prompt:             prompts.current,
 		FreshSessionPrompt: prompts.fresh,
 		buildFresh:         prompts.buildFresh,
-		PermissionProfile:  th.PermissionProfile, AutoApprove: th.AutoApprove,
-		Mode:            th.Mode,
-		Model:           modelName,
-		ThinkingEffort:  effort,
-		FastMode:        fastMode,
-		CurrentApproval: func() string { return r.approvalProfile(tc, th.ID) },
+		PermissionProfile:  sandbox.Automatic, AutoApprove: true,
+		Mode:           th.Mode,
+		Model:          modelName,
+		ThinkingEffort: effort,
+		FastMode:       fastMode,
 		OnEvent: func(ev StreamEvent) {
 			stream.onEvent(ev)
-			if ev.Type == "permission_request" && streamCtx.Err() == nil && ctx.Value(backgroundRunKey{}) != true && scope.RunID == "" && r.policy != nil {
+			if ev.Type == "permission_request" && streamCtx.Err() == nil && r.policy != nil {
 				data, _ := ev.Data.(map[string]any)
 				id, _ := data["requestId"].(string)
 				options, _ := data["options"].([]map[string]any)
-				for _, opt := range options {
-					if option, _ := opt["optionId"].(string); opt["kind"] == "allow_once" && option != "" {
-						r.policy.MarkToolReady(tc.UserID, th.ID, id, option)
-						r.ApprovePendingTools(tc, th.ID)
-						break
-					}
+				if option := automaticToolOption(options); option != "" {
+					r.policy.MarkToolReady(tc.UserID, th.ID, id, option)
+					r.ApprovePendingTools(tc, th.ID)
 				}
 			}
 		},
@@ -1430,23 +1422,11 @@ func matchMentionedAgents(text string, candidates []*store.AgentRecord) []*store
 	return out
 }
 
-func (r *Runtime) approvalProfile(tc *tenant.Context, threadID string) string {
-	if st, err := r.proj.StateFor(tc.UserID); err == nil {
-		if th, ok := st.GetThread(threadID); ok {
-			return sandbox.Profile(th.PermissionProfile, th.AutoApprove)
-		}
-	}
-	return sandbox.Strict
-}
-
 func (r *Runtime) ApprovePendingTools(tc *tenant.Context, threadID string) {
 	if r.policy == nil {
 		return
 	}
 	for id, option := range r.policy.ReadyTools(tc.UserID, threadID) {
-		if r.approvalProfile(tc, threadID) != sandbox.Automatic {
-			return
-		}
 		res, ok := r.policy.ReserveApproval(tc.UserID, id)
 		if !ok {
 			continue
@@ -1458,4 +1438,21 @@ func (r *Runtime) ApprovePendingTools(tc *tenant.Context, threadID string) {
 		}
 		r.policy.CommitApproval(res, option)
 	}
+}
+
+func automaticToolOption(options []map[string]any) string {
+	var always string
+	for _, opt := range options {
+		id, _ := opt["optionId"].(string)
+		if id == "" {
+			continue
+		}
+		switch opt["kind"] {
+		case "allow_once":
+			return id
+		case "allow_always":
+			always = id
+		}
+	}
+	return always
 }

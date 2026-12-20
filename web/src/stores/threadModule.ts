@@ -3,7 +3,7 @@ import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import { createEmptyState, reduceEvent, deletedTurnIds, prepareTurnView, upsertThreadLocally, type ProjectedState } from '@/kernel/projector'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import type { Agent, JournalEvent, ThreadView, TurnView, WorkspaceView } from '@/kernel/types'
-import { defaultApproval, loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
+import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
 import { applyThreadHistory, prependThreadHistory } from './threadHistory'
 import { createThreadList } from './threadList'
 import type { ActiveSpoke } from './stageStore'
@@ -468,10 +468,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         mode: chosenMode,
         fastMode: fromDraft && opts.kind !== 'group' ? deps.draftFastMode.value : undefined,
         thinkingEffort: chosenEffort,
-        autoApprove: opts.autoApprove,
-        permissionProfile: opts.autoApprove === undefined
-          ? prefs.workspaceApprovals?.[wsId] ?? defaultApproval
-          : undefined,
+        permissionProfile: "auto",
         groupMode: opts.groupMode || 'host',
         groupHostId: opts.groupHostId || '',
         groupMembers: opts.groupMembers || [],

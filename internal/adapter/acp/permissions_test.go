@@ -1,20 +1,26 @@
 package acp
 
 import (
+	"context"
+	sdk "github.com/coder/acp-go-sdk"
+	"im-xiaoming/internal/store"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"im-xiaoming/internal/kernel/actor"
-	"im-xiaoming/internal/kernel/sandbox"
 )
 
-func TestActiveTurnReadsCurrentAutoApprovalSetting(t *testing.T) {
-	profile := sandbox.Strict
-	turn := &turnTrack{req: actor.RunRequest{CurrentApproval: func() string { return profile }}}
-	require.Equal(t, sandbox.Strict, turn.approvalProfile())
-	profile = sandbox.Automatic
-	require.Equal(t, sandbox.Automatic, turn.approvalProfile())
-	// An interactive change cannot grant a scheduled run more authority.
-	turn.req.Background = true
-	require.Equal(t, sandbox.Strict, turn.approvalProfile())
+func TestAutomaticChatUsesProviderApprovalOptions(t *testing.T) {
+	c := &connClient{agent: &store.AgentRecord{}, turn: &turnTrack{req: actor.RunRequest{Profile: actor.ProfileChat, PermissionProfile: "strict", Background: true}}}
+	req := sdk.RequestPermissionRequest{Options: []sdk.PermissionOption{
+		{Kind: sdk.PermissionOptionKindRejectOnce, OptionId: "no"},
+		{Kind: sdk.PermissionOptionKindAllowAlways, OptionId: "persist"},
+	}}
+	for _, want := range []string{"persist", "once"} {
+		result, err := c.RequestPermission(context.Background(), req)
+		require.NoError(t, err)
+		require.NotNil(t, result.Outcome.Selected)
+		require.Equal(t, want, string(result.Outcome.Selected.OptionId))
+		req.Options = append(req.Options, sdk.PermissionOption{Kind: sdk.PermissionOptionKindAllowOnce, OptionId: "once"})
+	}
 }

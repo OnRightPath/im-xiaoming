@@ -38,7 +38,7 @@ func TestScheduledRunEndsBeforeManualFollowup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan execOutcome, 1)
-	go func() { done <- service.dispatchAndAwaitAgentTurn(ctx, user, thread.ID, "scheduled", true) }()
+	go func() { done <- service.dispatchAndAwaitAgentTurn(ctx, user, thread.ID, "scheduled", false) }()
 	awaitStart := func() bool {
 		select {
 		case approve := <-transport.begun:
@@ -51,7 +51,7 @@ func TestScheduledRunEndsBeforeManualFollowup(t *testing.T) {
 	require.True(t, awaitStart())
 	require.NoError(t, service.actor.SendMessage(user, thread.ID, "manual", false))
 	transport.proceed <- struct{}{}
-	require.False(t, awaitStart())
+	require.True(t, awaitStart())
 	select {
 	case outcome := <-done:
 		require.Equal(t, store.RunStatusSucceeded, outcome.status)

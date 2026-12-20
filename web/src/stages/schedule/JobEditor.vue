@@ -137,7 +137,6 @@ watch(() => [action.value.scheduleKind, action.value.runAt, action.value.interva
           <label v-if="agent.sessionMode !== 'reuse'">{{ tr('保留最近运行上下文数（0 不归档）') }}
             <input v-model.number="agent.keepRecentThreads" type="number" min="0" max="49" placeholder="0" />
           </label>
-          <label class="check"><input v-model="agent.autoApprove" type="checkbox" />{{ tr('自动批准工具请求，关闭时等待审批') }}</label>
         </template>
         <label v-if="kind !== 'reminder'">{{ tr('超时秒数') }}<input v-model.number="action.timeoutSec" type="number" min="30" max="3600" required /></label>
         <label v-if="kind !== 'reminder' && !action.watch && agent.sessionMode !== 'reuse'" class="check">

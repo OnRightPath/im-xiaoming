@@ -49,18 +49,17 @@ it('expands the compact composer for file drags and attaches dropped files', asy
   }
 })
 
-it('previews an explicit agenda request without creating a dialogue or running an agent', async () => {
+it('sends explicit agenda requests through the dialogue', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const studio = useStudioStore()
   const wrapper = shallowMount(ComposerBar, { global: { plugins: [pinia] } })
   try {
-    vi.mocked(dispatchCommand).mockClear()
+    const send = vi.spyOn(studio, 'sendMessage').mockResolvedValue()
     await wrapper.get('textarea').setValue('/日程 明天下午三点提醒我开会')
     await wrapper.get('.send-btn').trigger('click')
-    expect(useStageStore().scheduleSeed?.text).toBe('明天下午三点提醒我开会')
-    expect(useStageStore().activeSpoke).toBe('schedule')
-    expect(dispatchCommand).not.toHaveBeenCalled()
+    expect(send.mock.calls[0][0]).toContain('请安排日程\n明天下午三点提醒我开会')
+    expect(useStageStore().activeSpoke).toBe('none')
   } finally {
     wrapper.unmount()
     studio.shutdown()
@@ -335,6 +334,8 @@ it.each([true, false])('stashes in one click, preserves input on failure and mer
   const { chat, wrapper, click, cmd, close } = setupDraft(mobile)
   try {
     await chat.setValue('待办')
+    expect(wrapper.get('.stash-chat').text()).toBe('记入随记')
+    expect(wrapper.find('.compact-tools .pick-idea').exists()).toBe(false)
     cmd.mockRejectedValueOnce(new Error('offline'))
     await click('.stash-chat')
     await flushPromises()
@@ -971,12 +972,12 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     await flushPromises()
     const menu = wrapper.get('.mobile-tools-menu')
     expect(menu.findAll('.mobile-act-tile').map(tile => tile.text())).toEqual([
-      '上传文件', '插入随记1', '学习练习', '协作点名',
+      '上传文件', '插入随记1', '协作点名',
     ])
     expect(menu.get('.mobile-draft-tile').text()).toContain('插入随记')
     expect(menu.get('.mobile-draft-tile').text()).toContain('1')
     const menuRows = menu.findAll('.popover-item').map((b) => b.text())
-    expect(menuRows).toEqual(['会话上下文', '执行模式与审批策略'])
+    expect(menuRows).toEqual(['会话上下文'])
     expect(menu.text().match(/上传文件/g)).toHaveLength(1)
 
     // Drill into '会话上下文' and return to the unified menu.
@@ -990,12 +991,6 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
     await menu.get('.mobile-draft-tile').trigger('click')
     await flushPromises()
     expect(wrapper.find('.draft-preview').exists()).toBe(true)
-
-    await wrapper.get('.mobile-plus-btn').trigger('click')
-    await flushPromises()
-    await wrapper.findAll('.mobile-act-tile').find(tile => tile.text() === '学习练习')!.trigger('click')
-    expect(useStageStore().practiceSeed).toEqual({ graphView: 'auto', workspaceId: 'ws1', threadId: 't-direct' })
-    useStageStore().practiceSeed = null
 
     // Group member chips remain inside the tools menu.
     studio.activeThreadId = 't-group'
@@ -1022,11 +1017,11 @@ it('keeps the mobile composer footer minimal and consolidates tools, group menti
   }
 })
 
-it('reloads reasoning levels when switching the current thread to a relay model', async () => {
+it.each([false, true])('reloads reasoning levels when switching to a relay model, mobile=%s', async mobile => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const studio = useStudioStore()
-  studio.isMobile = false
+  studio.isMobile = mobile
   studio.agents = [{ id: 'relay', name: 'Relay', backend: 'codex', enabled: true, defaultModel: 'model-a' }]
   studio.projected.threads = [{
     id: 'thread', workspaceId: 'ws', kind: 'direct', title: 'Relay', agentId: 'relay',
@@ -1049,7 +1044,7 @@ it('reloads reasoning levels when switching the current thread to a relay model'
   const cmd = vi.mocked(dispatchCommand).mockReset().mockResolvedValue({ ok: true })
   const wrapper = mount(ComposerBar, { global: { plugins: [pinia], stubs: { AccountQuotaStatus: true, UsageMenu: true, QuickTools: true } } })
   try {
-    await wrapper.get('.model-trigger').trigger('click')
+    await wrapper.get(mobile ? '.mobile-model-trigger' : '.model-trigger').trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
     expect(wrapper.find('.effort-section').exists()).toBe(false)
@@ -1057,6 +1052,7 @@ it('reloads reasoning levels when switching the current thread to a relay model'
     await flushPromises()
     expect(get).toHaveBeenLastCalledWith(expect.stringContaining('&model=model-b'))
     expect(wrapper.findAll('.solar-tick')).toHaveLength(7)
+    expect(wrapper.find('.effort-quick').exists()).toBe(!mobile)
     await wrapper.findAll('.solar-tick')[3]!.trigger('click')
     expect(cmd).toHaveBeenLastCalledWith('thread.update', { threadId: 'thread', thinkingEffort: 'xhigh' })
   } finally {

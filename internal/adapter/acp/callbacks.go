@@ -226,14 +226,22 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	if c.titleOnly || (c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat)) {
 		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
-	if t != nil && c.allowOnce(t, req) {
+	if t != nil && t.req.Profile == actor.ProfileChat {
+		var always sdk.PermissionOptionId
 		for _, opt := range req.Options {
-			if opt.Kind == sdk.PermissionOptionKindAllowOnce {
+			if opt.Kind == sdk.PermissionOptionKindAllowAlways {
+				always = opt.OptionId
+			}
+			if opt.Kind == sdk.PermissionOptionKindAllowOnce && opt.OptionId != "" {
 				return sdk.RequestPermissionResponse{
 					Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId}},
 				}, nil
 			}
 		}
+		if always != "" {
+			return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: always}}}, nil
+		}
+		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
 
 	reqID := uuid.NewString()

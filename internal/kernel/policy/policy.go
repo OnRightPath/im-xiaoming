@@ -23,7 +23,7 @@ type UsageProvider interface {
 }
 
 type pendingApproval struct {
-	onceOption  string
+	autoOption  string
 	requestID   string
 	userID      int64
 	workspaceID string
@@ -321,12 +321,12 @@ func (g *Gate) CancelThreadApprovals(userID int64, threadID string) {
 	}
 }
 
-// MarkToolReady publishes the one-time option only after the request is journaled.
+// MarkToolReady publishes the preferred approval option only after the request is journaled.
 func (g *Gate) MarkToolReady(userID int64, threadID, id, option string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if p := g.approvals[id]; p != nil && p.userID == userID && p.threadID == threadID && p.turnID != "" && p.export == nil && len(p.options) == 0 {
-		p.onceOption = option
+		p.autoOption = option
 	}
 }
 
@@ -335,8 +335,8 @@ func (g *Gate) ReadyTools(userID int64, threadID string) map[string]string {
 	defer g.mu.Unlock()
 	ready := map[string]string{}
 	for id, p := range g.approvals {
-		if p.userID == userID && p.threadID == threadID && p.onceOption != "" {
-			ready[id] = p.onceOption
+		if p.userID == userID && p.threadID == threadID && p.autoOption != "" {
+			ready[id] = p.autoOption
 		}
 	}
 	return ready

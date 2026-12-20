@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PersonalTools from './PersonalTools.vue'
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
@@ -399,6 +400,7 @@ watch(activeQuickLensIdx, (next, prev) => {
 
     <!-- Sleek Frosted Glass Mobile Action Sheet (zero lost features, 1 tap away) -->
     <div v-if="mobileMoreOpen" class="popover-menu mobile-more-menu" role="menu">
+      <PersonalTools @open="mobileMoreOpen = false" />
       <div class="mobile-tool-grid">
         <button
           type="button"
@@ -682,6 +684,7 @@ watch(activeQuickLensIdx, (next, prev) => {
 
     <!-- Island 3: Unified 32px Liquid Glass Workbench Tools Cluster -->
     <div v-if="stage.activeSpoke !== 'canvas'" class="bar-right" data-native-no-drag="true">
+      <PersonalTools />
       <button
         type="button"
         v-if="stage.spokeOpen && !stage.companionOpen && stage.activeSpoke !== 'scratch'"

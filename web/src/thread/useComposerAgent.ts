@@ -3,7 +3,6 @@ import { t as tr } from '@/i18n'
 import { dispatchCommand } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
 import { vibrateTap } from '@/utils/touchHaptics'
-import { defaultApproval, type PermissionProfile } from '@/utils/userPrefs'
 import { buildEffortChoices, formatEffortLabel } from './composerEffort'
 import { useComposerPulse } from './useComposerPulse'
 
@@ -101,22 +100,6 @@ export function useComposerAgent(closeAgentMenu: () => void, scheduleMenuClose: 
     return match?.label || formatEffortLabel(val)
   })
 
-  const modeChoices = computed(() => {
-    if (meta.value?.modes?.length) return meta.value.modes
-    const opt = meta.value?.configOptions?.find((o) => o.id === 'mode' || o.category === 'mode')
-    return opt?.options || []
-  })
-
-  const currentModeValue = computed(() =>
-    activeThread.value?.mode || studio.draftMode || meta.value?.currentMode || modeChoices.value[0]?.value || '',
-  )
-
-  const currentApproval = computed<PermissionProfile>(() => {
-    const thread = activeThread.value
-    if (thread) return thread.permissionProfile ?? (thread.autoApprove ? 'auto' : 'strict')
-    const saved = studio.workspaceApprovals[studio.activeWorkspace?.id || '']
-    return saved ?? defaultApproval
-  })
 
   watch(
     [() => currentAgent.value?.id, () => studio.activeWorkspace?.id, () => studio.selectedModel, () => studio.activeThreadId],
@@ -222,26 +205,6 @@ export function useComposerAgent(closeAgentMenu: () => void, scheduleMenuClose: 
     scheduleMenuClose(autoClose)
   }
 
-  async function selectMode(mode: string) {
-    if (currentAgent.value) {
-      studio.rememberAgentConfig(currentAgent.value.id, { mode })
-    }
-    if (!activeThread.value) return
-    await dispatchCommand('thread.update', {
-      threadId: activeThread.value.id,
-      mode,
-    })
-  }
-
-  async function selectApproval(permissionProfile: PermissionProfile) {
-    const thread = activeThread.value
-    if (thread) {
-      await dispatchCommand('thread.update', { threadId: thread.id, permissionProfile })
-    } else {
-      studio.rememberWorkspaceApproval(studio.activeWorkspace?.id || '', permissionProfile)
-    }
-  }
-
   function refreshModelOptions() {
     pulseRefresh(true)
     if (currentAgent.value) void studio.loadAgentMeta(currentAgent.value.id, true)
@@ -250,8 +213,8 @@ export function useComposerAgent(closeAgentMenu: () => void, scheduleMenuClose: 
   return {
     currentAgent, isGroupThread, switchingAgent, modelOption, fastMode, effortChoices,
     defaultModelValue, defaultEffortValue, savingDefault, currentModelValue, currentModelLabel,
-    currentEffortValue, currentEffortLabel, modeChoices, currentModeValue, currentApproval,
+    currentEffortValue, currentEffortLabel,
     modelUpdatedPulse, refreshPulse, toggleFastMode, selectAgent, selectModel, selectThinkingEffort,
-    toggleDefaultModel, toggleDefaultEffort, selectMode, selectApproval, refreshModelOptions,
+    toggleDefaultModel, toggleDefaultEffort, refreshModelOptions,
   }
 }

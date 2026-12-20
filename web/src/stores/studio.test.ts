@@ -659,11 +659,11 @@ describe('useStudioStore + useUiStore decomposition', () => {
       permissionProfile: 'auto',
     }))
 
-    studio.rememberWorkspaceApproval('ws-1', 'strict')
+    saveUserPrefs("default", { workspaceApprovals: { "ws-1": "strict" } })
     dispatchCommandMock.mockResolvedValueOnce({ seq: 3 })
     await studio.createThread({ workspaceId: 'ws-1', agentId: 'codex' })
     expect(dispatchCommandMock).toHaveBeenLastCalledWith('thread.create', expect.objectContaining({
-      permissionProfile: 'strict',
+      permissionProfile: 'auto',
     }))
 
     studio.shutdown()
@@ -843,7 +843,6 @@ describe('useStudioStore + useUiStore decomposition', () => {
     scratch.composerDraft = 'secret'
     studio.agentAuthNeeded.a = true
     studio.settingsAgentAuthId = 'a'
-    studio.draftAutoApprove = true
     studio.draftModel = 'model-a'
     let resolveOld!: (v: unknown) => void
     apiGetMock.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
@@ -866,7 +865,6 @@ describe('useStudioStore + useUiStore decomposition', () => {
     expect(studio.settingsAgentAuthId).toBe('')
     expect(studio.quoteInsert).toBe('')
     expect(studio.draftModel).toBe('')
-    expect(studio.draftAutoApprove).toBe(false)
     expect(studio.getAgentPref('a')).toEqual({})
     expect(studio.projected.threads).toEqual([])
     expect(auth.user?.privacyEnabled).toBeUndefined()

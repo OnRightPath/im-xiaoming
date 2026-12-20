@@ -11,7 +11,6 @@ import {
   ArchiveRestore,
   Check,
   CheckCheck,
-  CalendarClock,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
@@ -47,9 +46,6 @@ const auth = useAuthStore()
 const { t: tr, locale } = useI18n()
 const stage = useStageStore()
 const studio = useStudioStore()
-const waitingAgenda = computed(() => Object.entries(studio.projected.agenda.runs)
-  .filter(([id, history]) => !studio.projected.agenda.items[id]?.deleted && history.some(run =>
-    run.status === 'uncertain' || (run.status === 'running' && Object.keys(run.approvals || {}).length))).length)
 const railEl = ref<HTMLElement | null>(null)
 const wsSearchInputEl = ref<HTMLInputElement | null>(null)
 
@@ -688,11 +684,6 @@ onBeforeUnmount(() => {
     </button>
 
     <!-- Layer 3: Unified Flat-First Capped Session Stream -->
-    <button type="button" class="schedule-entry" :aria-pressed="stage.activeSpoke === 'schedule'"
-      @click="stage.openSchedule(waitingAgenda ? { pending: true } : undefined, studio.isMobile); closeRailOnMobile()">
-      <CalendarClock :size="15" /> {{ tr('日程') }}
-      <span v-if="waitingAgenda" class="stream-sec-count">{{ waitingAgenda }}</span>
-    </button>
     <div class="rail-body">
       <nav class="thread-list">
         <!-- Attention Section (auto-surfaces ONLY when running or unreviewed tasks exist; zero duplicate rows) -->
@@ -1349,21 +1340,6 @@ onBeforeUnmount(() => {
 }
 
 /* Scrollable Flat-First Session Stream */
-.schedule-entry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 11px;
-  margin: 0 8px 4px;
-  border-radius: var(--radius-sm);
-  color: var(--ink-secondary);
-  font-size: var(--ui-font-menu);
-  font-weight: 550;
-}
-.schedule-entry:hover, .schedule-entry[aria-pressed=true] {
-  color: var(--accent-color);
-  background: var(--accent-soft);
-}
 .rail-body {
   flex: 1;
   min-height: 0;

@@ -1,21 +1,12 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
-import { AtSign, Brain, BookmarkPlus, Check, Loader2, Paperclip, RefreshCw, Shield, Star, Zap } from 'lucide-vue-next'
+import { AtSign, BookmarkPlus, Check, Loader2, Paperclip, RefreshCw, Star, Zap } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import UsageMenu from './UsageMenu.vue'
 import SolarEffortSlider, { type EffortChoice } from '@/components/SolarEffortSlider.vue'
-import type { Agent, ConfigOption, OptionChoice } from '@/kernel/types'
+import type { Agent, ConfigOption } from '@/kernel/types'
 import { effortColorFor } from './composerEffort'
-
-import type { PermissionProfile } from '@/utils/userPrefs'
-
-const profiles = [
-  { id: 'auto', name: '自动审批', detail: '自动允许本次工具请求，包括命令、删除和小明内置操作，立即生效' },
-  { id: 'strict', name: '严格', detail: '逐次确认 Agent 的审批请求' },
-  { id: 'daily', name: '日常', detail: '放行工作区内明确路径的读取和搜索' },
-  { id: 'trusted', name: '信任', detail: '额外放行普通文件编辑，命令和删除仍需确认' },
-] as const
 
 export type ComposerOpenMenu = null | 'agent' | 'model' | 'usage' | 'quota' | 'mobile-tools'
 
@@ -36,10 +27,6 @@ const props = defineProps<{
   currentEffortValue: string
   defaultEffortValue: string
   savingDefault: boolean
-  modeChoices: OptionChoice[]
-  currentModeValue: string
-  currentApproval: PermissionProfile
-  draftApproval: boolean
   probingAgent: boolean
   refreshPulse: boolean
   modelMenuStyle: Record<string, string>
@@ -54,12 +41,9 @@ const emit = defineEmits<{
   toggleFastMode: []
   selectEffort: [value: string, opts: { autoClose?: boolean }]
   toggleDefaultEffort: [value: string]
-  selectMode: [mode: string]
-  selectApproval: [profile: PermissionProfile]
   refreshModels: []
   triggerUpload: []
   openDraft: []
-  practice: []
   triggerMention: []
   mentionMember: [agentId: string]
 }>()
@@ -240,7 +224,7 @@ const isEffortVisualDefault = computed(
         </div>
       </div>
 
-      <div class="effort-quick">
+      <div v-if="!isMobile" class="effort-quick">
         <button v-for="choice in effortChoices" :key="choice.value" type="button" :aria-pressed="choice.value === currentEffortValue"
           @click="emit('selectEffort', choice.value, { autoClose: true })">{{ choice.label }}</button>
       </div>
@@ -291,9 +275,6 @@ const isEffortVisualDefault = computed(
           </span>
         </button>
 
-        <button type="button" v-if="!isGroupThread" class="mobile-act-tile" @click="emit('practice')">
-          <Brain :size="15" /><span>{{ tr('学习练习') }}</span>
-        </button>
         <button
           v-if="showMobileMentionTile"
           type="button"
@@ -323,35 +304,6 @@ const isEffortVisualDefault = computed(
       </template>
     </template>
 
-    <template #default>
-    <template v-if="modeChoices.length">
-      <div class="popover-label">{{ tr("执行模式") }}</div>
-      <button
-        v-for="m in modeChoices"
-        :key="m.value"
-        type="button"
-        class="popover-item"
-        :class="{ selected: m.value === currentModeValue }"
-        @click="emit('selectMode', m.value)"
-      >
-        <span class="item-grow">{{ m.name }}</span>
-        <Check v-if="m.value === currentModeValue" :size="13" class="check-ic" />
-      </button>
-      <div class="popover-sep" />
-    </template>
-
-    <div class="popover-label">{{ draftApproval ? tr("本工作区新对话审批") : tr("本对话审批") }}</div>
-    <button v-for="profile in profiles" :key="profile.id" type="button"
-      class="popover-item approve-row" :aria-pressed="profile.id === currentApproval"
-      @click="emit('selectApproval', profile.id)">
-      <Shield :size="13" class="ic-muted" />
-      <div class="agent-opt-text">
-        <div class="agent-opt-name">{{ tr(profile.name) }}</div>
-        <div class="agent-opt-sub">{{ tr(profile.detail) }}</div>
-      </div>
-      <Check v-if="profile.id === currentApproval" :size="13" class="check-ic" />
-    </button>
-    </template>
   </UsageMenu>
 </template>
 
@@ -599,9 +551,6 @@ const isEffortVisualDefault = computed(
   to { transform: rotate(360deg); }
 }
 .fast-mode,
-.approve-row {
-  padding: 7px 9px;
-}
 .ic-ok {
   color: var(--success);
   flex-shrink: 0;

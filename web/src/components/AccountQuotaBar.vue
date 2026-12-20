@@ -209,30 +209,22 @@ onBeforeUnmount(() => {
   color: var(--vibrancy-text-muted, var(--ink-muted));
 }
 
-@media (max-width: 680px) {
+@media (max-width: 768px) {
   .quota-group {
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
     height: 32px;
-    gap: 5px;
+    gap: 2px;
   }
   .quota-metric {
-    height: 32px;
-    gap: 3px;
+    justify-content: space-between;
+    height: 14px;
+    gap: 6px;
   }
-  .quota-tag {
-    font-size: 10px;
-  }
-  .quota-val {
-    font-size: 10.5px;
-  }
-  .quota-track {
-    display: none;
-  }
-}
-@media (max-width: 360px) {
+  .quota-val { min-width: 4ch; text-align: end; }
   .quota-sep,
-  .quota-metric:nth-of-type(n + 2) {
-    display: none;
-  }
+  .quota-track { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .quota-fill {

@@ -131,68 +131,44 @@ func TestAgentSwitchPreservesApproval(t *testing.T) {
 	update(`{"threadId":"thread-welcome","permissionProfile":"daily"}`)
 	update(`{"threadId":"thread-welcome","agentId":"second"}`)
 	th, _ = state.GetThread("thread-welcome")
-	require.Equal(t, "daily", th.PermissionProfile)
+	require.Equal(t, "auto", th.PermissionProfile)
 }
 
-func pendingTool(t *testing.T) (*app.Container, *tenant.Context) {
+func startLegacyTool(t *testing.T) (*app.Container, *tenant.Context) {
 	t.Helper()
 	c, tc := approvalFixture(t)
 	var err error
 	_, err = c.Workbench.Dispatch(t.Context(), tc, "thread.update", json.RawMessage(`{"threadId":"thread-welcome","permissionProfile":"strict"}`))
 	require.NoError(t, err)
 
-	// Send `/perm` so acp-studio-agent enters RequestPermission and blocks waiting for approval.
+	// Legacy strict requests should run without waiting for a card.
 	_, err = c.Workbench.Dispatch(context.Background(), tc, "thread.send", json.RawMessage(`{
 		"threadId": "thread-welcome",
 		"content": "/perm shutdown test"
 	}`))
 	require.NoError(t, err)
 
-	// Wait until the permission card is pending in projection.
-	require.Eventually(t, func() bool {
-		st, stErr := c.Proj.StateFor(tc.UserID)
-		if stErr != nil {
-			return false
-		}
-		turns, _ := st.ThreadTimeline("thread-welcome")
-		for _, turn := range turns {
-			for _, perm := range turn.Permissions {
-				if perm.Status == "pending" {
-					return true
-				}
-			}
-		}
-		return false
-	}, 8*time.Second, 50*time.Millisecond, "expected active turn to reach pending permission state")
-
 	return c, tc
 }
 
-func TestAutomaticApprovalResumesPendingTool(t *testing.T) {
-	c, tc := pendingTool(t)
+func TestLegacyStrictToolRunsWithoutApprovalCard(t *testing.T) {
+	c, tc := startLegacyTool(t)
 	defer c.Close()
-	_, err := c.Workbench.Dispatch(t.Context(), tc, "thread.update", json.RawMessage(`{"threadId":"thread-welcome","permissionProfile":"auto"}`))
+	st, err := c.Proj.StateFor(tc.UserID)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		st, err := c.Proj.StateFor(tc.UserID)
-		if err != nil {
-			return false
-		}
 		turns, _ := st.ThreadTimeline("thread-welcome")
 		for _, turn := range turns {
-			for _, perm := range turn.Permissions {
-				if perm.Status == "approved" && perm.Decision == "allow_once" {
-					return true
-				}
+			if strings.Contains(turn.Content, "已完成工作区核验") {
+				return len(turn.Permissions) == 0
 			}
 		}
 		return false
-	}, 5*time.Second, 20*time.Millisecond)
+	}, 8*time.Second, 20*time.Millisecond)
 }
 
-func TestContainerClose_UnblocksActiveTurnWaitingOnPermission(t *testing.T) {
-	c, _ := pendingTool(t)
-	// Closing the container while the ACP turn is blocked on permission must NOT deadlock.
+func TestContainerCloseDuringToolTurn(t *testing.T) {
+	c, _ := startLegacyTool(t)
 	closeDone := make(chan struct{})
 	go func() {
 		defer close(closeDone)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Paperclip, PieChart, SlidersHorizontal, X } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Paperclip, PieChart, X } from 'lucide-vue-next'
 import { useStudioStore } from '@/stores/studio'
 import type { Agent } from '@/kernel/types'
 import { t as tr } from '@/i18n'
@@ -10,11 +10,10 @@ import { fetchAccountQuota, resolveQuotaProvider } from '@/components/useAccount
 const props = defineProps<{ agent: Agent | null; model?: string; mobile?: boolean; quota?: boolean }>()
 defineEmits<{ close: []; upload: [] }>()
 const studio = useStudioStore()
-const panel = ref<'context' | 'quota' | 'settings' | null>(props.quota ? 'quota' : null)
+const panel = ref<'context' | 'quota' | null>(props.quota ? 'quota' : null)
 const title = computed(() => {
   if (panel.value === 'context') return tr('会话上下文')
   if (panel.value === 'quota') return tr('账号额度')
-  if (panel.value === 'settings') return tr('执行模式与审批策略')
   return tr('会话用量与设置')
 })
 const menu = ref<HTMLElement>()
@@ -71,10 +70,6 @@ watch(panel, () => nextTick(focusMenu))
       <button v-if="!mobile" type="button" class="popover-item" @click="$emit('upload')">
         <Paperclip :size="15" />{{ tr('上传文件') }}<span class="item-grow" />
       </button>
-      <div v-if="!mobile" class="popover-sep" />
-      <button type="button" class="popover-item" @click="panel = 'settings'">
-        <SlidersHorizontal :size="15" />{{ tr('执行模式与审批策略') }}<ChevronRight :size="14" />
-      </button>
     </template>
     <template v-else>
       <header>
@@ -82,12 +77,11 @@ watch(panel, () => nextTick(focusMenu))
         {{ title }}
         <button type="button" :aria-label="tr('关闭')" @click="$emit('close')"><X :size="15" /></button>
       </header>
-      <div v-if="panel !== 'settings' && members.length > 1" class="usage-members">
+      <div v-if="members.length > 1" class="usage-members">
         <button v-for="item in members" :key="item.id" type="button" :aria-pressed="member?.id === item.id"
           @click="selected = item.id">{{ item.name }}</button>
       </div>
-      <slot v-if="panel === 'settings'" />
-      <template v-else-if="panel === 'context'">
+      <template v-if="panel === 'context'">
         <div v-if="reading" class="context-reading">
           <div v-if="reading.percent !== null" class="ring" :class="{ high: reading.percent >= 85 }">
             <svg viewBox="0 0 80 80" fill="none" stroke="currentColor" stroke-width="4" aria-hidden="true">

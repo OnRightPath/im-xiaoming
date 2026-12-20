@@ -9,7 +9,6 @@ export interface AgentPref {
 
 export type PermissionProfile = 'strict' | 'daily' | 'trusted' | 'auto'
 
-export const defaultApproval: PermissionProfile = "auto"
 
 export interface UserPrefs {
   workspaceApprovals?: Record<string, PermissionProfile>

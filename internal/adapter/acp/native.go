@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/native"
 	"im-xiaoming/internal/kernel/privacyexec"
@@ -59,7 +58,7 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 		}
 	}
 	if tool.Write {
-		if err := c.approveNative(ctx, t, call); err != nil {
+		if err := c.checkActiveChat(ctx, t); err != nil {
 			return "", err
 		}
 	}
@@ -77,7 +76,7 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 			"privacyFS":       c.privacyMount != nil,
 			"nativeMCP":       true,
 			"agentNetwork":    "unknown",
-			"approvalProfile": t.approvalProfile(),
+			"approvalProfile": sandbox.Automatic,
 			"isolation":       c.adapter.sandbox.Posture(c.tc),
 			"privacyWarning":  c.privacyWarning,
 		}
@@ -106,58 +105,24 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 	return string(b), nil
 }
 
-func (c *connClient) approveNative(ctx context.Context, t *turnTrack, call native.Call) error {
-	if t.req.Profile == actor.ProfileChat && !t.req.Background && t.approvalProfile() == sandbox.Automatic {
-		c.stateMu.RLock()
-		defer c.stateMu.RUnlock()
-		if c.turn != t {
-			return errors.New("turn ended")
-		}
-		return ctx.Err()
+func (c *connClient) checkActiveChat(ctx context.Context, t *turnTrack) error {
+	if t.req.Profile != actor.ProfileChat {
+		return errors.New("no active chat")
 	}
-	gate := c.adapter.policy
-	if gate == nil {
-		return errors.New("approval unavailable")
-	}
-	id := uuid.NewString()
-	ch := gate.RegisterApproval(id, c.tc.UserID, c.threadID)
-	defer gate.UnregisterApproval(id)
-	t.req.OnEvent(actor.StreamEvent{Type: "permission_request", Data: map[string]any{"requestId": id, "toolCallId": id, "title": "小明 · " + call.Name, "rawInput": call.Arguments, "options": []map[string]any{
-		{"optionId": "allow_once", "name": "允许本次", "kind": "allow_once"}, {"optionId": "reject_once", "name": "拒绝", "kind": "reject_once"},
-	}}})
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.done:
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	if c.turn != t {
 		return errors.New("turn ended")
-	case decision := <-ch:
-		c.stateMu.RLock()
-		active := c.turn == t
-		c.stateMu.RUnlock()
-		if !active || decision != "allow_once" {
-			return errors.New("native action denied")
-		}
-		return nil
 	}
+	return ctx.Err()
 }
 
-// privacy_exec can run arbitrary shell code. File approval profiles never authorize it.
-func (c *connClient) approvePrivacyExec(ctx context.Context, req privacyexec.ExecRequest) error {
+func (c *connClient) approvePrivacyExec(ctx context.Context, _ privacyexec.ExecRequest) error {
 	c.stateMu.RLock()
 	t := c.turn
 	c.stateMu.RUnlock()
 	if t == nil || t.req.Profile != actor.ProfileChat || t.req.OnEvent == nil {
 		return errors.New("no active chat")
 	}
-	if t.req.Background {
-		if t.req.AutoApprove {
-			return nil
-		}
-		return errors.New("scheduled command not authorized")
-	}
-	raw, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	return c.approveNative(ctx, t, native.Call{Name: "privacy_exec", Arguments: raw})
+	return c.checkActiveChat(ctx, t)
 }

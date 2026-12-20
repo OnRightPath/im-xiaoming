@@ -55,9 +55,9 @@ const {
 const {
   currentAgent, isGroupThread, switchingAgent, modelOption, fastMode, effortChoices,
   defaultModelValue, defaultEffortValue, savingDefault, currentModelValue, currentModelLabel,
-  currentEffortValue, currentEffortLabel, modeChoices, currentModeValue, currentApproval,
+  currentEffortValue, currentEffortLabel,
   modelUpdatedPulse, refreshPulse, toggleFastMode, selectAgent, selectModel, selectThinkingEffort,
-  toggleDefaultModel, toggleDefaultEffort, selectMode, selectApproval, refreshModelOptions,
+  toggleDefaultModel, toggleDefaultEffort, refreshModelOptions,
 } = useComposerAgent(closeAgentMenu, scheduleMenuClose)
 const {
   queueItems, queueExpanded, queueCatchPulse, zapPulseId, triggerQueueCatch, pendingDirectory,
@@ -136,7 +136,7 @@ const agendaCommand = computed(() => {
   if (match && !slashCommands.value.some(command => command.name.toLowerCase() === match[1].toLowerCase())) return match[2].trim()
 })
 const slashInputHint = computed(() => {
-  if (agendaCommand.value !== undefined) return tr('回车预览日程，保存后生效')
+  if (agendaCommand.value !== undefined) return tr('回车交给小明安排')
   if (slashOpen.value && draft.value === '/' && !slashCommands.value.length) {
     return studio.probingAgent ? tr('正在获取命令…') : tr('未获取到命令列表，仍可直接输入 /命令')
   }
@@ -497,20 +497,13 @@ async function submit(interrupt = false) {
   const originalDraft = liveRaw || draft.value
   const key = composerKey.value
   const included = quotes.value
-  const text = (included.map(q => q.text).join('') + originalDraft).trim()
+  const text = agendaCommand.value !== undefined && draft.value === originalDraft
+    ? [tr("请安排日程"), agendaCommand.value, Intl.DateTimeFormat().resolvedOptions().timeZone].join("\n")
+    : (included.map(q => q.text).join('') + originalDraft).trim()
   const workspace = studio.activeWorkspace?.id
   const epoch = studio.sessionEpoch
   const files = uploadedFiles.value.slice()
   if ((!text && files.length === 0) || sending.value || uploading.value || switchingAgent.value) return
-  if (agendaCommand.value !== undefined && draft.value === originalDraft) {
-    stage.openSchedule({
-      text: agendaCommand.value,
-      source: { kind: 'thread', ref: studio.activeThreadId, workspaceId: workspace },
-    }, studio.isMobile)
-    applyTextareaSnapshot(el, '', 0)
-    resetHeight()
-    return
-  }
   const wasRunning = Boolean(activeThread.value?.running)
   sending.value = true
   if (hadUncommittedIme) {
@@ -844,9 +837,6 @@ function restoreQueuedDraft(threadId: string, restored: string) {
           :current-effort-value="currentEffortValue"
           :default-effort-value="defaultEffortValue"
           :saving-default="savingDefault"
-          :mode-choices="modeChoices"
-          :current-mode-value="currentModeValue"
-          :current-approval="currentApproval" :draft-approval="!activeThread"
           :probing-agent="studio.probingAgent"
           :refresh-pulse="refreshPulse"
           :model-menu-style="modelMenuStyle"
@@ -856,14 +846,9 @@ function restoreQueuedDraft(threadId: string, restored: string) {
           @toggle-default-model="toggleDefaultModel"
           @select-effort="selectThinkingEffort"
           @toggle-default-effort="toggleDefaultEffort"
-          @select-mode="selectMode"
-          @select-approval="selectApproval"
           @refresh-models="refreshModelOptions"
           @trigger-upload="triggerUploadPicker"
           @open-draft="toggleDrawer()"
-          @practice="openMenu = null; stage.practiceSeed = { graphView: 'auto',
-            workspaceId: activeThread?.workspaceId || studio.activeWorkspaceId, threadId: activeThread?.id
-          }"
           @trigger-mention="triggerMentionFromMenu"
           @mention-member="openMenu = null; insertMention($event)"
           @close="openMenu = null; (studio.isMobile ? mobilePlusTrigger : usageTrigger)?.focus({ preventScroll: true })"
@@ -932,7 +917,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
           <div class="composer-foot" :class="{ 'mobile-foot': studio.isMobile }">
             <div
               v-memo="[
-                activeThread?.id, hasDraftText, composerImpulse, stashing, drawerOpen,
+                activeThread?.id, stage.activeSpoke, hasDraftText, composerImpulse, stashing, drawerOpen,
                 locale,
                 studio.isMobile,
                 openMenu,
@@ -947,11 +932,18 @@ function restoreQueuedDraft(threadId: string, restored: string) {
               ]"
               class="foot-left"
             >
-              <button v-if="hasDraftText" type="button" class="icon-btn stash-chat" :disabled="stashing"
-                :title="shortcutTitle('composer.stash', tr('存入随记'))" :aria-label="shortcutTitle('composer.stash', tr('存入随记'))" @click="stashDraftToScratch">
-                <BookmarkPlus :size="15" /><span>{{ tr('存入随记') }}</span>
-              </button>
-              <QuickTools v-if="!studio.isMobile" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
+              <div v-if="hasDraftText" class="stash-group">
+                <button type="button" class="icon-btn stash-chat" :disabled="stashing"
+                  :title="shortcutTitle('composer.stash', tr('记入随记'))" @click="stashDraftToScratch">
+                  <BookmarkPlus :size="15" /><span>{{ tr('记入随记') }}</span>
+                </button>
+                <button v-if="!studio.isMobile && stage.activeSpoke !== 'scratch'" type="button"
+                  class="icon-btn pick-idea" :aria-expanded="drawerOpen" :aria-label="tr('插入随记')"
+                  :title="tr('插入随记')" @click="toggleDrawer()">
+                  <ChevronDown :size="13" />
+                </button>
+              </div>
+              <QuickTools v-if="!studio.isMobile" :has-draft="hasDraftText" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
                 @draft="toggleDrawer()" @open="openMenu = null" />
               <!-- Mobile: Single '+' tools button + quiet unified AgentIcon+Model trigger -->
               <template v-if="studio.isMobile">
@@ -989,10 +981,6 @@ function restoreQueuedDraft(threadId: string, restored: string) {
                     <AgentIcon :backend="currentAgent.backend || currentAgent.id" :name="currentAgent.name" :size="13" />
                     <span class="trigger-label model-label mobile-model-label">
                       <span class="model-name-txt">{{ currentModelLabel }}</span>
-                      <template v-if="currentEffortLabel">
-                        <span class="model-effort-dot">·</span>
-                        <span class="model-effort-tag" :style="{ color: effortColorFor(currentEffortValue) }">{{ currentEffortLabel }}</span>
-                      </template>
                     </span>
                     <Loader2 v-if="studio.probingAgent" :size="11" class="spin probe-ic" />
                     <ChevronDown v-else :size="11" class="trigger-chev" />
@@ -1124,11 +1112,17 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 .quote-chip button { padding:8px; color:var(--ink-secondary); }
 .quote-chip button:first-child { flex:1; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
-.stash-chat {
+.stash-group {
+  display: flex;
+  align-items: center;
+  background: var(--accent-soft);
+  border-radius: var(--radius-pill);
+}
+.stash-group .pick-idea { color: var(--accent-color); width: 24px; }
+.composer-foot .stash-chat {
   width: auto; min-width: var(--ui-control-h-sm); padding: 0 7px; gap: 4px; flex-shrink: 0;
   font-size: var(--ui-font-sub); color: var(--accent-color); border-radius: var(--radius-pill);
 }
-@media (max-width: 420px) { .stash-chat svg { display: none; } }
 .composer-agent-login { margin-bottom: 6px; padding: 6px 10px; }
 .composer-shell {
   position: absolute;
