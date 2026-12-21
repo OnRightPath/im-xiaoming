@@ -275,3 +275,25 @@ func TestSharedAuthFailedRenewal(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), "host-only")
 }
+
+func TestSharedAgyHeadlessConsumer(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	const file = ".gemini/antigravity-cli/antigravity-oauth-token"
+	writeLogin(t, home, file+"-unified", `{"auth_method":"consumer","unified":true,"token":{"access_token":"access","refresh_token":"host-only"}}`)
+	s, err := hostSnapshot(LookupProviderByID("antigravity"), &store.AgentRecord{Backend: "antigravity"}, time.Now())
+	require.NoError(t, err)
+	for _, suffix := range []string{"", "-unified"} {
+		raw := s.files[filepath.Join("home", file+suffix)]
+		require.NotContains(t, string(raw), "host-only")
+		var doc struct {
+			Unified bool
+			Token   struct {
+				Access string `json:"access_token"`
+			}
+		}
+		require.NoError(t, json.Unmarshal(raw, &doc))
+		require.Equal(t, suffix != "", doc.Unified)
+		require.Equal(t, "access", doc.Token.Access)
+	}
+}

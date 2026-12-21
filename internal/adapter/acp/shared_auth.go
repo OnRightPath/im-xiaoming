@@ -200,6 +200,24 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 			}
 		}
 	}
+	// agy acp oauth-personal reads the legacy consumer token in headless
+	// sessions. Derive it only from the already redacted shared snapshot.
+	if d.ID == "antigravity" && (ag.Env["IM_XIAOMING_ACP_AUTH_METHOD"] == "" || ag.Env["IM_XIAOMING_ACP_AUTH_METHOD"] == "oauth-personal") {
+		legacy := filepath.Join("home", ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		if raw := s.files[legacy+"-unified"]; len(raw) > 0 && len(s.files[legacy]) == 0 {
+			var doc map[string]any
+			if json.Unmarshal(raw, &doc) == nil && doc["auth_method"] == "consumer" && doc["unified"] == true {
+				token, _ := doc["token"].(map[string]any)
+				if access, _ := token["access_token"].(string); access != "" {
+					doc["unified"] = false
+					s.files[legacy], err = json.Marshal(doc)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
 	return s, nil
 }
 
