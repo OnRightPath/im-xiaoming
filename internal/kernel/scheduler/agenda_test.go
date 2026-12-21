@@ -343,3 +343,47 @@ func TestAgendaInterruptedNeedsVerification(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "verified", agendaState(t, service, user.UserID).FindRun(item.ID, run.ID).Status)
 }
+
+func TestAgendaNonWatchAgentMarksChangedAndUsesActionTimezoneTitle(t *testing.T) {
+	transport := &fakeActorTransport{reply: "今日暂未发布公示"}
+	service, _, proj, user, ws := setupTestScheduler(t, transport)
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	input := agenda.Command{RequestID: "non-watch", Item: agenda.Item{
+		Title: "公示检查",
+		Actions: []agenda.Action{{
+			Name:         "公示检查",
+			ExecutorKind: store.ExecutorKindAgentTurn,
+			WorkspaceID:  ws,
+			ScheduleKind: store.ScheduleKindCron,
+			CronExpr:     "0 17 * * *",
+			Timezone:     "Asia/Shanghai",
+			Enabled:      true,
+			Watch:        false,
+			Payload:      json.RawMessage(`{"prompt":"检查官网","sessionMode":"new_thread"}`),
+		}},
+	}}
+	receipt, err := service.AgendaCommand(user, "agenda.save", input)
+	require.NoError(t, err)
+	action := agendaState(t, service, user.UserID).Items[receipt.ItemID].Actions[0]
+	accepted, err := service.AgendaCommand(user, "agenda.run", agenda.Command{
+		ItemID:    receipt.ItemID,
+		Version:   1,
+		ActionID:  action.ID,
+		RequestID: "run-1",
+	})
+	require.NoError(t, err)
+	var finished *agenda.Run
+	require.Eventually(t, func() bool {
+		finished = agendaState(t, service, user.UserID).FindRun(receipt.ItemID, accepted.RunID)
+		return finished != nil && finished.Status != "running"
+	}, 4*time.Second, 10*time.Millisecond)
+	require.Equal(t, store.RunStatusSucceeded, finished.Status)
+	require.True(t, finished.Changed)
+	require.NotEmpty(t, finished.ThreadID)
+	st, err := proj.StateFor(user.UserID)
+	require.NoError(t, err)
+	th, ok := st.GetThread(finished.ThreadID)
+	require.True(t, ok)
+	require.Contains(t, th.Title, finished.StartedAt.In(loc).Format("01-02 15:04"))
+}

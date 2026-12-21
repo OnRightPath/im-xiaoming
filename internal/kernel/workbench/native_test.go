@@ -2,6 +2,9 @@ package workbench_test
 
 import (
 	"encoding/json"
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/require"
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
@@ -17,7 +20,6 @@ import (
 	"im-xiaoming/internal/kernel/workbench"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
-	"testing"
 )
 
 func TestNativeToolsWorkspace(t *testing.T) {
@@ -151,6 +153,35 @@ func TestNativeToolsWorkspace(t *testing.T) {
 	require.Equal(t, false, jobs.([]map[string]any)[0]["enabled"])
 	_, err = svc.NativeTool(ctx, r, "schedule_delete", a)
 	require.NoError(t, err)
+
+	// Migrated schedules owned by Agenda must remain readable, updatable, and deletable via MCP.
+	migratedJob, err := svc.NativeTool(ctx, r, "schedule_create", map[string]string{
+		"name": "daily-check", "prompt": "check site", "cron": "0 17 * * *", "timezone": "Asia/Shanghai",
+	})
+	require.NoError(t, err)
+	migratedRec := migratedJob.(*store.ScheduledJobRecord)
+	sched.Start(time.Hour)
+	require.True(t, ctrl.AgendaOwns(tc.UserID, migratedRec.ID))
+	listedJobs, err := svc.NativeTool(ctx, r, "schedule_list", nil)
+	require.NoError(t, err)
+	require.Len(t, listedJobs, 1)
+	require.Equal(t, migratedRec.ID, listedJobs.([]map[string]any)[0]["jobId"])
+	require.Equal(t, "0 17 * * *", listedJobs.([]map[string]any)[0]["cron"])
+	_, err = svc.NativeTool(ctx, r, "schedule_update", map[string]string{
+		"jobId": migratedRec.ID, "name": "daily-check-v2", "prompt": "check site v2", "cron": "0 18 * * *", "timezone": "Asia/Shanghai", "enabled": "false",
+	})
+	require.NoError(t, err)
+	listedJobs, err = svc.NativeTool(ctx, r, "schedule_list", nil)
+	require.NoError(t, err)
+	require.Len(t, listedJobs, 1)
+	require.Equal(t, "daily-check-v2", listedJobs.([]map[string]any)[0]["name"])
+	require.Equal(t, "0 18 * * *", listedJobs.([]map[string]any)[0]["cron"])
+	require.Equal(t, false, listedJobs.([]map[string]any)[0]["enabled"])
+	_, err = svc.NativeTool(ctx, r, "schedule_delete", map[string]string{"jobId": migratedRec.ID})
+	require.NoError(t, err)
+	listedJobs, err = svc.NativeTool(ctx, r, "schedule_list", nil)
+	require.NoError(t, err)
+	require.Empty(t, listedJobs)
 }
 
 func TestNativeKnowledge(t *testing.T) {

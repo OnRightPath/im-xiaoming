@@ -150,7 +150,11 @@ func (state State) Snapshot(internal bool) State {
 }
 
 func (item Item) Copy() Item {
-	item.Actions = slices.Clone(item.Actions)
+	if item.Actions == nil {
+		item.Actions = []Action{}
+	} else {
+		item.Actions = slices.Clone(item.Actions)
+	}
 	item.Exceptions = maps.Clone(item.Exceptions)
 	item.Changes = maps.Clone(item.Changes)
 	return item

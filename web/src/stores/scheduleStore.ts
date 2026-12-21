@@ -19,7 +19,7 @@ function editableFields(item: AgendaItem) {
 export const useScheduleStore = defineStore('schedule', () => {
   const studio = useStudioStore()
   const agenda = computed(() => studio.projected.agenda)
-  const items = computed(() => Object.values(agenda.value.items).filter(item => !item.deleted))
+  const items = computed(() => Object.values(agenda.value?.items || {}).filter(item => !item.deleted))
   const entries = ref<AgendaEntry[]>([])
   type Transfer = { id: string, name: string, phase: string, enabled: boolean }
   const transfers = ref<Transfer[]>([])
@@ -51,7 +51,13 @@ export const useScheduleStore = defineStore('schedule', () => {
         '/api/query/agenda?' + windowQuery + (snapshot ? '&snapshot=1' : ''),
       )
       if (request !== serial || data.seq < agenda.value.seq) return
-      if (data.agenda && data.agenda.seq > agenda.value.seq) studio.projected.agenda = data.agenda
+      if (data.agenda && data.agenda.seq > agenda.value.seq) {
+        studio.projected.agenda = {
+          seq: data.agenda.seq,
+          items: data.agenda.items || {},
+          runs: data.agenda.runs || {},
+        }
+      }
       entries.value = data.entries || []
       transfers.value = data.transfers || []
       error.value = ''

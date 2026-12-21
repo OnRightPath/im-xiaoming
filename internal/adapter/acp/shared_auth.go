@@ -148,7 +148,7 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 		if err != nil {
 			return err
 		}
-		if filepath.Ext(src) == ".json" || filepath.Base(src) == "antigravity-oauth-token" {
+		if filepath.Ext(src) == ".json" || filepath.Base(src) == "antigravity-oauth-token" || filepath.Base(src) == "antigravity-oauth-token-unified" {
 			if len(bytes.TrimSpace(raw)) == 0 {
 				return nil
 			}

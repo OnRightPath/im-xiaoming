@@ -120,3 +120,33 @@ it('hands scheduling requests to dialogue without saving or opening a form', asy
   expect(dispatchCommand).not.toHaveBeenCalled()
   view.unmount()
 })
+
+it('handles items with null actions safely and clears unread agenda indicators on open', async () => {
+  const studio = useStudioStore()
+  const item = {
+    ...newItem({ text: '定时检查' }),
+    id: 'item-null-actions',
+    owner: 'assistant',
+    version: 1,
+    actions: null as unknown as [],
+  }
+  studio.projected.agenda.items[item.id] = item
+  studio.projected.agenda.runs[item.id] = [{
+    id: 'run-unread',
+    itemId: item.id,
+    actionId: 'act-1',
+    name: '定时检查',
+    status: 'succeeded',
+    changed: true,
+    summary: '检查完成',
+    version: 1,
+    startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+  } as AgendaRun]
+  expect(studio.unreadAgendaItemIds.has(item.id)).toBe(true)
+  const view = mount(ScheduleStage)
+  await flushPromises()
+  expect(view.text()).toContain('定时检查')
+  expect(studio.unreadAgendaItemIds.has(item.id)).toBe(false)
+  view.unmount()
+})

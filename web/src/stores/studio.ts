@@ -7,7 +7,7 @@ import { apiGet, dispatchCommand, SeqEventStream } from '@/kernel/protocol'
 import type { Agent, BootstrapPayload, KernelInfo } from '@/kernel/types'
 import { buildThreadPulse, isSameThreadPulse, type ThreadPulseSummary } from '@/utils/threadPulse'
 import { consumePendingReloadTarget } from '@/utils/assetRecovery'
-import { loadUserPrefs, saveAgentPref, type AgentPref } from '@/utils/userPrefs'
+import { loadUserPrefs, saveAgentPref, saveUserPrefs, type AgentPref } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
 import { useStageStore } from './stageStore'
 import { createWhiteboardActions } from './whiteboardActions'
@@ -19,6 +19,15 @@ import { createWorkspaceModule } from './workspaceModule'
 import { resetAccountQuotaStore } from '@/components/useAccountQuota'
 
 export type { SelectionDraft }
+
+export interface AgendaNotice {
+  itemId: string
+  runId: string
+  approval?: boolean
+  failed?: boolean
+  title: string
+  detail?: string
+}
 
 export interface TurnCompletedSignal {
   seq: number
@@ -42,9 +51,9 @@ export const useStudioStore = defineStore('studio', () => {
   const wsConnected = ref(false)
   const kernelInfo = shallowRef<KernelInfo>({})
   const lastTurnCompleted = shallowRef<TurnCompletedSignal | null>(null)
-  type AgendaNotice = { itemId: string, runId: string, approval?: boolean, title: string }
   const agendaNotices = shallowRef<AgendaNotice[]>([])
   const agendaNotice = computed(() => agendaNotices.value[0])
+  const agendaReviewedAt = ref('')
   function queueAgendaNotice(notice: AgendaNotice) {
     if (!agendaNotices.value.some(entry => entry.runId === notice.runId && entry.approval === notice.approval)) {
       agendaNotices.value = [...agendaNotices.value, notice]
@@ -53,6 +62,37 @@ export const useStudioStore = defineStore('studio', () => {
   function dismissAgendaNotice() {
     agendaNotices.value = agendaNotices.value.slice(1)
   }
+  function isNotifyingAgendaRun(
+    item: { actions?: { id: string; watch?: boolean }[] } | undefined,
+    run: { actionId?: string; status?: string; changed?: boolean } | undefined,
+  ): boolean {
+    if (!run) return false
+    if (run.status === 'failed' || run.status === 'uncertain') return true
+    if (run.status !== 'succeeded') return false
+    const action = (item?.actions || []).find(a => a.id === run.actionId)
+    return Boolean(run.changed || !action?.watch)
+  }
+  function markAgendaReviewed(ts = new Date().toISOString()) {
+    if (agendaReviewedAt.value && ts <= agendaReviewedAt.value) return
+    agendaReviewedAt.value = ts
+    saveUserPrefs(prefUsername(), { agendaReviewedAt: ts })
+  }
+  const unreadAgendaItemIds = computed(() => {
+    const items = projected.agenda?.items || {}
+    const runsByItem = projected.agenda?.runs || {}
+    const parsedReviewed = agendaReviewedAt.value ? Date.parse(agendaReviewedAt.value) : NaN
+    const cutoff = Number.isFinite(parsedReviewed) ? parsedReviewed : Date.now() - 24 * 60 * 60 * 1000
+    const unread = new Set<string>()
+    for (const [id, history] of Object.entries(runsByItem)) {
+      const item = items[id]
+      if (!item || item.deleted) continue
+      const latest = history?.[0]
+      if (!isNotifyingAgendaRun(item, latest)) continue
+      const ts = Date.parse(latest.finishedAt || latest.startedAt || '')
+      if (Number.isFinite(ts) && ts > cutoff) unread.add(id)
+    }
+    return unread
+  })
 
   const draftAgentId = ref('')
   const draftModel = ref('')
@@ -285,7 +325,11 @@ export const useStudioStore = defineStore('studio', () => {
     }
     projected.lastSeq = nextSeq
     projected.workspaces = b.workspaces || []
-    projected.agenda = b.agenda || createEmptyState().agenda
+    projected.agenda = {
+      seq: b.agenda?.seq || 0,
+      items: b.agenda?.items || {},
+      runs: b.agenda?.runs || {},
+    }
     projected.scheduledThreads = new Set([...(b.scheduledThreads || []), ...(b.threads || []).filter(t => t.scheduledJobId).map(t => t.id)])
     projected.threads = (b.threads || []).filter(t => !t.scheduledJobId)
     projected.artifacts = (b.artifacts || []).map((a) => markRaw(a))
@@ -300,6 +344,7 @@ export const useStudioStore = defineStore('studio', () => {
 
     const prefs = loadUserPrefs(prefUsername())
     thMod.restoreReview(prefs)
+    agendaReviewedAt.value = typeof prefs.agendaReviewedAt === 'string' ? prefs.agendaReviewedAt : ''
 
     ui.hydrateLayoutPrefs(prefs)
     if (typeof prefs.railFilterWorkspaceId === 'string') {
@@ -404,8 +449,20 @@ export const useStudioStore = defineStore('studio', () => {
           void triggerResync()
         } else if (result === 'applied' && ev.kind === 'agenda.run.finished') {
           const run = ev.payload.run
-          if (run?.changed && run.status === 'succeeded') {
-            queueAgendaNotice({ itemId: run.itemId, runId: run.id, title: run.summary || run.name })
+          if (run) {
+            const item = projected.agenda.items[run.itemId]
+            if (isNotifyingAgendaRun(item, run)) {
+              const failed = run.status === 'failed' || run.status === 'uncertain'
+              const rawDetail = (failed ? (run.error || run.summary) : run.summary) || ''
+              const firstLine = rawDetail.split('\n').map(line => line.trim()).find(Boolean) || ''
+              queueAgendaNotice({
+                itemId: run.itemId,
+                runId: run.id,
+                failed,
+                title: item?.title || run.name,
+                detail: firstLine && firstLine !== (item?.title || run.name) ? firstLine.slice(0, 140) : undefined,
+              })
+            }
           }
         } else if (result === 'applied' && ev.kind === 'turn.permission.requested' && ev.threadId && projected.scheduledThreads.has(ev.threadId)) {
           const run = Object.values(projected.agenda.runs).flat().find(entry => entry.threadId === ev.threadId && entry.status === 'running')
@@ -511,6 +568,7 @@ export const useStudioStore = defineStore('studio', () => {
     kernelInfo.value = {}
     lastTurnCompleted.value = null
     agendaNotices.value = []
+    agendaReviewedAt.value = ''
     lastStablePulse = null
     wsMod.resetWorkspaces()
     thMod.resetThreads()
@@ -579,6 +637,8 @@ export const useStudioStore = defineStore('studio', () => {
     activeThreadPulse,
     lastTurnCompleted,
     agendaNotice,
+    unreadAgendaItemIds,
+    markAgendaReviewed,
     dismissAgendaNotice,
     probingAgent,
     wsConnected,

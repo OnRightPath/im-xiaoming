@@ -41,6 +41,12 @@ export interface InShellWhiteboardSeed {
   nonce: number
 }
 
+export const COMPACT_SPOKE_BREAKPOINT = 960
+
+function isCompactViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= COMPACT_SPOKE_BREAKPOINT
+}
+
 /**
  * Hub-and-Spokes Stage Store (V4 Architecture).
  *
@@ -75,7 +81,17 @@ export const useStageStore = defineStore('stage', () => {
     () => spokeOpen.value && (dialogueExpanded.value || dialoguePinned.value || autoSlideApproval.value),
   )
 
+  function collapseCompanionIfCompact(fullScreen = false) {
+    // At <= 960px, .dialogue-pane.companion becomes a full-screen fixed overlay (z-index: 47)
+    // that would completely cover any opened spoke unless cleared.
+    if (fullScreen || isCompactViewport()) {
+      dialoguePinned.value = false
+      autoSlideApproval.value = false
+    }
+  }
+
   function openCanvas(lens: CanvasLens = 'files') {
+    collapseCompanionIfCompact()
     canvasLens.value = lens
     activeSpoke.value = 'canvas'
     // When opening a file/canvas directly, keep canvas generous unless user pinned dialogue.
@@ -85,6 +101,7 @@ export const useStageStore = defineStore('stage', () => {
   }
 
   function openWhiteboard(seed?: Omit<InShellWhiteboardSeed, 'nonce'>) {
+    collapseCompanionIfCompact()
     if (seed) {
       whiteboardSeed.value = { ...seed, nonce: Date.now() + Math.random() }
     }
@@ -96,11 +113,7 @@ export const useStageStore = defineStore('stage', () => {
 
   function openScratch(fullScreen = false, focusId = '') {
     scratchFocusId.value = focusId
-    // On phones the companion covers the entire stage, including its close button.
-    if (fullScreen) {
-      dialoguePinned.value = false
-      autoSlideApproval.value = false
-    }
+    collapseCompanionIfCompact(fullScreen)
     activeSpoke.value = 'scratch'
     if (!dialoguePinned.value) {
       dialogueExpanded.value = false
@@ -129,10 +142,7 @@ export const useStageStore = defineStore('stage', () => {
 
   function openSchedule(seed?: ScheduleSeed, fullScreen = false) {
     scheduleSeed.value = seed || null
-    if (fullScreen) {
-      dialoguePinned.value = false
-      autoSlideApproval.value = false
-    }
+    collapseCompanionIfCompact(fullScreen)
     activeSpoke.value = 'schedule'
     if (!dialoguePinned.value) {
       dialogueExpanded.value = false

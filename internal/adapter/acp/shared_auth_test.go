@@ -141,6 +141,7 @@ func TestSharedAuthProviderFormats(t *testing.T) {
 	for _, test := range []struct{ provider, file, content string }{
 		{"codex", ".codex/auth.json", `{"tokens":{"access_token":"` + jwt + `","refresh_token":"host-only"}}`},
 		{"claude", ".claude/.credentials.json", `{"claudeAiOauth":{"accessToken":"access","refreshToken":"host-only","expiresAt":1234567890000}}`},
+		{"antigravity", ".gemini/antigravity-cli/antigravity-oauth-token-unified", `{"token":{"access_token":"access","refresh_token":"host-only","expiry":"2009-02-13T23:31:30Z"}}`},
 		{"antigravity", ".gemini/antigravity-cli/antigravity-oauth-token", `{"token":{"access_token":"access","refresh_token":"host-only","expiry":"2009-02-13T23:31:30Z"}}`},
 		{"gemini", ".gemini/oauth_creds.json", `{"access_token":"access","refresh_token":"host-only","expiry_date":1234567890000}`},
 		{"opencode", ".local/share/opencode/auth.json", `{"provider":{"access":"access","refresh":"host-only","expires":1234567890000}}`},

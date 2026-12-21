@@ -25,6 +25,7 @@ export interface UserPrefs {
   activeLens?: CanvasLens
   reviewBaselineSeq?: number
   threadReviewedSeq?: Record<string, number>
+  agendaReviewedAt?: string
   completionSound?: boolean
   completionNotifications?: boolean
 }

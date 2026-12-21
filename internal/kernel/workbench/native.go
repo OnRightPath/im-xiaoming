@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/google/uuid"
+
 	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/kernel/learning"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
@@ -101,16 +104,18 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 		state, _ := st.AgendaSnapshot()
 		return s.nativeAgenda(r, state, name, a)
 	case "schedule_list", "schedule_run", "schedule_delete", "schedule_create", "schedule_update":
-		return s.nativeSchedule(r, name, a)
+		state, _ := st.AgendaSnapshot()
+		return s.nativeSchedule(r, state, name, a)
 	}
 	return nil, policy.ErrInvalidInput
 }
 
-func (s *Service) nativeSchedule(r actor.RunRequest, name string, a map[string]string) (any, error) {
+func (s *Service) nativeSchedule(r actor.RunRequest, state agenda.State, name string, a map[string]string) (any, error) {
 	if s.scheduler == nil {
 		return nil, errors.New("scheduler unavailable")
 	}
 	id := a["jobId"]
+	var migratedTarget *agenda.Item
 	if name != "schedule_create" {
 		jobs, err := s.scheduler.ListJobs(r.Tenant)
 		if err != nil {
@@ -119,6 +124,36 @@ func (s *Service) nativeSchedule(r actor.RunRequest, name string, a map[string]s
 		allowed := false
 		visible := []map[string]any{}
 		for _, j := range jobs {
+			if s.control != nil && s.control.AgendaOwns(r.Tenant.UserID, j.ID) {
+				item := state.Items["item-"+j.ID]
+				if item == nil || item.Deleted || len(item.Actions) != 1 {
+					continue
+				}
+				act := item.Actions[0]
+				var p store.AgentTurnPayload
+				if act.WorkspaceID != r.WorkspaceID || act.ExecutorKind != store.ExecutorKindAgentTurn || json.Unmarshal(act.Payload, &p) != nil || p.AgentID != r.Agent.ID || p.AutoApprove || p.SessionMode == store.SessionModeReuse {
+					continue
+				}
+				entry := map[string]any{
+					"jobId":     j.ID,
+					"name":      item.Title,
+					"prompt":    p.Prompt,
+					"cron":      act.CronExpr,
+					"timezone":  act.Timezone,
+					"enabled":   act.Enabled && !item.Done,
+					"nextRunAt": act.NextAt,
+				}
+				if runs := state.Runs[item.ID]; len(runs) > 0 {
+					entry["lastRunAt"] = runs[0].StartedAt
+					entry["lastStatus"] = runs[0].Status
+				}
+				visible = append(visible, entry)
+				if j.ID == id {
+					allowed = true
+					migratedTarget = item
+				}
+				continue
+			}
 			var p store.AgentTurnPayload
 			if j.WorkspaceID != r.WorkspaceID || j.ExecutorKind != store.ExecutorKindAgentTurn || json.Unmarshal(j.PayloadJSON, &p) != nil || p.AgentID != r.Agent.ID || p.AutoApprove || p.SessionMode == store.SessionModeReuse {
 				continue
@@ -133,6 +168,45 @@ func (s *Service) nativeSchedule(r actor.RunRequest, name string, a map[string]s
 		}
 		if !allowed {
 			return nil, policy.ErrNotFound
+		}
+		if migratedTarget != nil {
+			act := migratedTarget.Actions[0]
+			switch name {
+			case "schedule_run":
+				return s.scheduler.AgendaCommand(r.Tenant, "agenda.run", agenda.Command{
+					RequestID: uuid.NewString(),
+					ItemID:    migratedTarget.ID,
+					Version:   migratedTarget.Version,
+					ActionID:  act.ID,
+				})
+			case "schedule_delete":
+				_, err := s.scheduler.AgendaCommand(r.Tenant, "agenda.delete", agenda.Command{
+					RequestID: uuid.NewString(),
+					ItemID:    migratedTarget.ID,
+					Version:   migratedTarget.Version,
+				})
+				return "deleted", err
+			case "schedule_update":
+				if v := a["enabled"]; v != "" && v != "true" && v != "false" {
+					return nil, policy.ErrInvalidInput
+				}
+				payload, _ := json.Marshal(store.AgentTurnPayload{AgentID: r.Agent.ID, Prompt: a["prompt"]})
+				updated := migratedTarget.Copy()
+				updated.Title = a["name"]
+				updated.Schedule.Timezone = a["timezone"]
+				updated.Actions[0].Name = a["name"]
+				updated.Actions[0].Enabled = a["enabled"] != "false"
+				updated.Actions[0].ScheduleKind = store.ScheduleKindCron
+				updated.Actions[0].CronExpr = a["cron"]
+				updated.Actions[0].Timezone = a["timezone"]
+				updated.Actions[0].Payload = payload
+				return s.scheduler.AgendaCommand(r.Tenant, "agenda.save", agenda.Command{
+					RequestID: uuid.NewString(),
+					ItemID:    migratedTarget.ID,
+					Version:   migratedTarget.Version,
+					Item:      updated,
+				})
+			}
 		}
 		switch name {
 		case "schedule_run":

@@ -8,9 +8,18 @@ import { useStudioStore } from '@/stores/studio'
 const emit = defineEmits<{ open: [] }>()
 const studio = useStudioStore()
 const stage = useStageStore()
-const waitingAgenda = computed(() => Object.entries(studio.projected.agenda.runs)
-  .filter(([id, history]) => !studio.projected.agenda.items[id]?.deleted && history.some(run =>
-    run.status === 'uncertain' || (run.status === 'running' && Object.keys(run.approvals || {}).length))).length)
+const waitingAgendaIds = computed(() => new Set(
+  Object.entries(studio.projected.agenda?.runs || {})
+    .filter(([id, history]) => !studio.projected.agenda?.items?.[id]?.deleted && (history || []).some(run =>
+      run.status === 'uncertain' || (run.status === 'running' && Object.keys(run.approvals || {}).length)))
+    .map(([id]) => id),
+))
+const waitingAgenda = computed(() => waitingAgendaIds.value.size)
+const agendaBadgeCount = computed(() => {
+  const ids = new Set(waitingAgendaIds.value)
+  for (const id of studio.unreadAgendaItemIds) ids.add(id)
+  return ids.size
+})
 
 function learn() {
   const thread = studio.activeThread
@@ -18,6 +27,15 @@ function learn() {
     graphView: 'auto',
     workspaceId: thread?.workspaceId || studio.activeWorkspaceId,
     threadId: thread?.kind === 'group' ? undefined : thread?.id,
+  }
+  emit('open')
+}
+
+function openAgenda() {
+  if (stage.activeSpoke === 'schedule' && !stage.companionOpen && !waitingAgenda.value) {
+    stage.closeSchedule()
+  } else {
+    stage.openSchedule(waitingAgenda.value ? { pending: true } : undefined, studio.isMobile)
   }
   emit('open')
 }
@@ -29,9 +47,9 @@ function learn() {
       <Brain :size="15" /><span>{{ t('学习') }}</span>
     </button>
     <button type="button" :aria-pressed="stage.activeSpoke === 'schedule'" :title="t('日程')"
-      @click="stage.openSchedule(waitingAgenda ? { pending: true } : undefined, studio.isMobile); emit('open')">
+      @click="openAgenda">
       <CalendarClock :size="15" /><span>{{ t('日程') }}</span>
-      <strong v-if="waitingAgenda">{{ waitingAgenda }}</strong>
+      <strong v-if="agendaBadgeCount">{{ agendaBadgeCount }}</strong>
     </button>
   </div>
 </template>

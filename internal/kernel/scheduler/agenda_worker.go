@@ -99,8 +99,12 @@ func (s *Service) runAgendaAgent(ctx context.Context, tc *tenant.Context, job *s
 	if err := s.policy.AuthorizeTurn(tc, agent, model); err != nil {
 		return fail(err)
 	}
+	loc, _, _ := LoadTimezone(job.Timezone)
+	if loc == nil {
+		loc = time.UTC
+	}
 	payload.ThreadID = action.ContextID
-	thread, err := s.ensureScheduledThread(tc, job, &payload, workspace, agent, model, effort, payload.SessionMode, run.StartedAt)
+	thread, err := s.ensureScheduledThread(tc, job, &payload, workspace, agent, model, effort, payload.SessionMode, run.StartedAt.In(loc))
 	if err != nil {
 		return fail(err)
 	}
@@ -215,14 +219,18 @@ func (s *Service) finishAgenda(userID int64, run agenda.Run, outcome execOutcome
 		if state.Items[run.ItemID].CurrentRun(&run) {
 			item := state.Items[run.ItemID].Copy()
 			action := item.Action(run.ActionID)
-			if action.Watch && run.Status == "succeeded" {
-				applyWatch(action, &completed, outcome.bodyMarkdown)
-			}
-			if completed.Status == "succeeded" {
-				action.LastSuccess = &now
-			}
-			if completed.ThreadID != "" && action.ExecutorKind == store.ExecutorKindAgentTurn {
-				action.ContextID = completed.ThreadID
+			if action != nil {
+				if action.Watch && run.Status == store.RunStatusSucceeded {
+					applyWatch(action, &completed, outcome.bodyMarkdown)
+				} else if !action.Watch && completed.Status == store.RunStatusSucceeded {
+					completed.Changed = true
+				}
+				if completed.Status == store.RunStatusSucceeded {
+					action.LastSuccess = &now
+				}
+				if completed.ThreadID != "" && action.ExecutorKind == store.ExecutorKindAgentTurn {
+					action.ContextID = completed.ThreadID
+				}
 			}
 			fact.Item = &item
 		}

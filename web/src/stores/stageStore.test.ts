@@ -93,4 +93,23 @@ describe('stageStore (Hub-and-Spokes + 1.B Auto-Slide Approval)', () => {
     stage.closeWhiteboard()
     expect(stage.activeSpoke).toBe('scratch')
   })
+
+  it('collapses pinned companion overlay when opening schedule on compact desktop viewports (<= 960px)', () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 900 })
+    try {
+      const stage = useStageStore()
+      stage.openCanvas('files')
+      stage.toggleCompanion()
+      expect(stage.dialoguePinned).toBe(true)
+      expect(stage.companionOpen).toBe(true)
+
+      stage.openSchedule(undefined, false)
+      expect(stage.activeSpoke).toBe('schedule')
+      expect(stage.dialoguePinned).toBe(false)
+      expect(stage.companionOpen).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth })
+    }
+  })
 })

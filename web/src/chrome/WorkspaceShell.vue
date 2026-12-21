@@ -22,6 +22,7 @@ import { executeCommand, onGlobalKeydown as dispatchGlobalKeydown, registerComma
 import type { CommandId } from '@/shortcuts/bindings'
 import { dispatchCommand } from '@/kernel/protocol'
 import TaskReview from '@/learning/TaskReview.vue'
+import ScheduleStage from '@/stages/ScheduleStage.vue'
 import ScratchStage from '@/stages/ScratchStage.vue'
 import { discard } from '@/learning/episode'
 import AgendaNotice from './AgendaNotice.vue'
@@ -34,7 +35,6 @@ const CreateGroupModal = defineAsyncComponent(() => import('@/modals/CreateGroup
 const SearchPaletteModal = defineAsyncComponent(() => import('@/modals/SearchPaletteModal.vue'))
 const SettingsModal = defineAsyncComponent(() => import('@/modals/SettingsModal.vue'))
 const WorkspaceManagerModal = defineAsyncComponent(() => import('@/modals/WorkspaceManagerModal.vue'))
-const ScheduleStage = defineAsyncComponent(() => import('@/stages/ScheduleStage.vue'))
 const WhiteboardStage = defineAsyncComponent(() => import('@/stages/WhiteboardStage.vue'))
 const SurfaceHost = defineAsyncComponent(() => import('@/surfaces/SurfaceHost.vue'))
 

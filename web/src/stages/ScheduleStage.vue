@@ -1,19 +1,37 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { CalendarClock, ChevronLeft, ChevronRight, X } from 'lucide-vue-next'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Bell, CalendarClock, ChevronLeft, ChevronRight, X } from 'lucide-vue-next'
 import { t as tr, useI18n } from '@/i18n'
 import type { AgendaEntry, AgendaItem } from '@/kernel/journal.generated'
+import { useAuthStore } from '@/stores/auth'
 import { useScheduleStore } from '@/stores/scheduleStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
+import { saveUserPrefs } from '@/utils/userPrefs'
 import ItemDetail from './schedule/ItemDetail.vue'
 import { conflicts, covers, dayOf, entryDay, localZone, shiftDay } from './schedule/planning'
 import './schedule/schedule.css'
 
+const auth = useAuthStore()
 const schedule = useScheduleStore()
 const stage = useStageStore()
 const studio = useStudioStore()
 const { locale } = useI18n()
+const notifState = ref<NotificationPermission | 'unsupported'>(
+  typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+)
+const canEnableNotif = computed(() => notifState.value === 'default')
+
+async function enableDesktopNotif() {
+  if (typeof Notification === 'undefined') return
+  try {
+    const permission = await Notification.requestPermission()
+    notifState.value = permission
+    saveUserPrefs(auth.user?.username || 'default', { completionNotifications: permission === 'granted' })
+  } catch {
+    notifState.value = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  }
+}
 const now = ref(new Date())
 const today = computed(() => dayOf(now.value))
 const selected = ref(today.value)
@@ -22,29 +40,29 @@ const scroller = ref<HTMLElement>()
 const tab = ref('today')
 const tabs = { today: '今日', inbox: '收集箱', week: '最近七天', calendar: '日历', tracking: '跟进', pending: '待确认', done: '已完成', all: '全部' }
 const owners: Record<string, string> = { me: '我', shared: '共同完成', assistant: '小明' }
-const pending = (id: string) => schedule.agenda.runs[id]?.some(run => run.status === 'uncertain' || (run.status === 'running' && Object.keys(run.approvals || {}).length))
+const pending = (id: string) => schedule.agenda.runs?.[id]?.some(run => run.status === 'uncertain' || (run.status === 'running' && Object.keys(run.approvals || {}).length))
 const pendingCount = computed(() => schedule.items.filter(item => pending(item.id)).length)
 const date = computed(() => new Date(selected.value + 'T00:00'))
 const month = computed(() => new Date(date.value.getFullYear(), date.value.getMonth(), 1))
 const calendarDays = computed(() => Array.from({ length: 42 }, (_, index) => shiftDay(month.value, index - (month.value.getDay() + 6) % 7)))
 const activeEntries = computed(() => schedule.entries.filter(entry => {
-  const item = schedule.agenda.items[entry.itemId]
+  const item = schedule.agenda.items?.[entry.itemId]
   return item && !item.done && !item.deleted && !entry.status
 }))
 const conflictsSet = computed(() => conflicts(activeEntries.value))
 const dates = computed(() => new Set(calendarDays.value.filter(date =>
   activeEntries.value.some(entry => covers(entry, dayOf(date), dayOf(shiftDay(date, 1))))).map(dayOf)))
 const overdue = computed(() => new Set(schedule.items.filter(item => {
-  const due = item.schedule.slot.due
-  if (item.done || item.schedule.repeat || !due) return false
+  const due = item.schedule?.slot?.due
+  if (item.done || item.schedule?.repeat || !due) return false
   if (due.length === 10) return due < today.value
   const entry = activeEntries.value.find(entry => entry.itemId === item.id)
   if (entry?.due) return new Date(entry.due) < now.value
-  if (item.schedule.timezone === localZone) return new Date(due) < now.value
+  if (item.schedule?.timezone === localZone) return new Date(due) < now.value
   return due.slice(0, 10) < dayOf(shiftDay(now.value, -1))
 }).map(item => item.id)))
 const failedToday = computed(() => schedule.items.filter(item => {
-  const latest = schedule.agenda.runs[item.id]?.[0]
+  const latest = schedule.agenda.runs?.[item.id]?.[0]
   return !item.done && latest?.status === 'failed' && dayOf(new Date(latest.finishedAt || latest.startedAt)) === today.value
 }).length)
 const progress = computed(() => {
@@ -78,8 +96,8 @@ const rows = computed(() => {
     if (tab.value === 'today') {
       for (const item of schedule.items) {
         if (item.done || result.some(row => row.item.id === item.id)) continue
-        const latest = schedule.agenda.runs[item.id]?.[0]
-        const next = item.actions.some(action => action.nextAt && dayOf(new Date(action.nextAt)) === today.value)
+        const latest = schedule.agenda.runs?.[item.id]?.[0]
+        const next = (item.actions || []).some(action => action.nextAt && dayOf(new Date(action.nextAt)) === today.value)
         if (pending(item.id) || overdue.value.has(item.id) || next || (latest && dayOf(new Date(latest.startedAt)) === today.value)) add(item)
       }
     }
@@ -94,8 +112,9 @@ const rows = computed(() => {
       continue
     }
     if (item.done && !(tab.value === 'pending' && pending(item.id))) continue
-    if (tab.value === 'inbox' && (item.schedule.slot.start || item.schedule.slot.due || item.actions.length)) continue
-    if (tab.value === 'tracking' && !item.actions.length && item.owner === 'me' && !progress.value[item.id]) continue
+    const actionsLen = (item.actions || []).length
+    if (tab.value === 'inbox' && (item.schedule?.slot?.start || item.schedule?.slot?.due || actionsLen)) continue
+    if (tab.value === 'tracking' && !actionsLen && item.owner === 'me' && !progress.value[item.id]) continue
     if (tab.value === 'pending' && !pending(item.id)) continue
     add(item)
   }
@@ -141,7 +160,12 @@ watch([today, () => tab.value === 'calendar' ? dayOf(month.value) : '', () => sc
   const from = tab.value === 'calendar' ? shiftDay(calendarDays.value[0], -1) : shiftDay(now.value, -31)
   const until = tab.value === 'calendar' ? shiftDay(calendarDays.value[41], 2) : shiftDay(now.value, 15)
   void schedule.loadWindow(from, until, !studio.wsConnected)
+  if (typeof document === 'undefined' || !document.hidden) studio.markAgendaReviewed()
 }, { immediate: true })
+
+onMounted(() => {
+  studio.markAgendaReviewed()
+})
 
 const timer = setInterval(() => {
   now.value = new Date()
@@ -154,6 +178,7 @@ onUnmounted(() => clearInterval(timer))
   <section class="schedule-ui schedule-stage">
     <header class="row">
       <h2><CalendarClock :size="18" />{{ tr('日程') }}</h2>
+      <button v-if="canEnableNotif" type="button" @click="enableDesktopNotif"><Bell :size="15" />{{ tr('开启桌面通知') }}</button>
       <button :aria-label="tr('关闭日程')" @click="stage.closeSchedule()"><X :size="17" /></button>
     </header>
     <nav :aria-label="tr('日程视图')">
