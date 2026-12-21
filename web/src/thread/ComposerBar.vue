@@ -15,6 +15,7 @@ import { scratchText, useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { isImeComposingEvent } from '@/utils/imeGuard'
+import { registerDirtyGuard } from '@/utils/assetRecovery'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { vibrateTap } from '@/utils/touchHaptics'
 import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
@@ -322,7 +323,12 @@ onMounted(() => {
   })
 })
 
+const unregisterComposerDirtyGuard = registerDirtyGuard(() =>
+  Boolean(draft.value.trim() || uploadedFiles.value.length || uploading.value || sending.value),
+)
+
 onBeforeUnmount(() => {
+  unregisterComposerDirtyGuard()
   unregisterShortcuts.forEach(unregister => unregister())
   unregisterShortcuts = []
   unregisterOverlayCloser?.()

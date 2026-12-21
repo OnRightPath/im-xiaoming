@@ -6,6 +6,7 @@ import { createEmptyState, reduceEvent } from '@/kernel/projector'
 import { apiGet, dispatchCommand, SeqEventStream } from '@/kernel/protocol'
 import type { Agent, BootstrapPayload, KernelInfo } from '@/kernel/types'
 import { buildThreadPulse, isSameThreadPulse, type ThreadPulseSummary } from '@/utils/threadPulse'
+import { consumePendingReloadTarget } from '@/utils/assetRecovery'
 import { loadUserPrefs, saveAgentPref, type AgentPref } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
 import { useStageStore } from './stageStore'
@@ -357,6 +358,21 @@ export const useStudioStore = defineStore('studio', () => {
         await thMod.selectThread(thMod.workspaceThreads.value[0].id, { force: true }).catch(() => {})
       }
       if (seq !== bootSeq) return
+      const pendingReload = consumePendingReloadTarget(auth.user?.id)
+      if (pendingReload) {
+        if (pendingReload.workspaceId && wsMod.workspaceById.value[pendingReload.workspaceId]) {
+          wsMod.activeWorkspaceId.value = pendingReload.workspaceId
+        }
+        if (pendingReload.path) {
+          wsMod.openFile(pendingReload.path, pendingReload.line)
+        } else if (pendingReload.spoke === 'schedule') {
+          stage.openSchedule(undefined, ui.isMobile)
+        } else if (pendingReload.spoke === 'whiteboard') {
+          stage.openWhiteboard()
+        } else if (pendingReload.spoke === 'scratch') {
+          stage.openScratch(ui.isMobile)
+        }
+      }
     }
 
     const firstAgent = thMod.activeThread.value?.agentId || prefs.lastAgentId || agents.value[0]?.id || ''

@@ -6,6 +6,7 @@ import '@/styles/fonts.css'
 import '@/styles/tokens.css'
 import '@/styles/base.css'
 import '@/styles/prose.css'
+import { installAssetRecovery, recoverFromAssetLoadError } from '@/utils/assetRecovery'
 import { installImeGuard } from '@/utils/imeGuard'
 import { installNativeBridge } from '@/utils/nativeBridge'
 import { installKatexCopyHandler } from '@/utils/selectionText'
@@ -15,6 +16,7 @@ import '@/styles/dialogue.css'
 import '@/styles/ambient.css'
 import '@/styles/still.css'
 
+installAssetRecovery()
 installNativeBridge()
 installImeGuard()
 installKatexCopyHandler()
@@ -23,6 +25,7 @@ const app = createApp(App)
 app.config.errorHandler = (err, _instance, info) => {
   // Prevent uncaught component exceptions from wedging the entire workbench.
   console.error('[im-xiaoming] unhandled component error:', info, err)
+  void recoverFromAssetLoadError(err)
 }
 app.use(createPinia())
 app.mount('#app')

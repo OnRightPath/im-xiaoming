@@ -40,15 +40,16 @@ import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { handleEnterKey } from '@/utils/imeGuard'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
-import { fileDownloadUrl } from '@/utils/fileRenderers'
+import { registerDirtyGuard } from '@/utils/assetRecovery'
+import { appendDownloadParam, fileDownloadUrl } from '@/utils/fileRenderers'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import ArchiveSurface from './ArchiveSurface.vue'
 import CanvasMore from './CanvasMore.vue'
 import { deleteDirectTextTarget } from './directDelete'
 import { useCanvasDirectory } from './useCanvasDirectory'
 import { useCanvasFile } from './useCanvasFile'
 import { queryFile } from './useFilePreview'
 
-const ArchiveSurface = defineAsyncComponent(() => import('./ArchiveSurface.vue'))
 const PatchSurface = defineAsyncComponent(() => import('./PatchSurface.vue'))
 const DiffSurface = defineAsyncComponent(() => import('./DiffSurface.vue'))
 const DocSurface = defineAsyncComponent(() => import('./DocSurface.vue'))
@@ -100,6 +101,10 @@ const activeFileName = computed(() => {
 })
 const quickFiles = computed(() => entries.value.filter((e) => !e.isDir).slice(0, 4))
 const fileDownloadHref = (path: string) => fileDownloadUrl(studio.activeWorkspace?.id || '', path)
+const activeDownloadHref = computed(() => appendDownloadParam(fileRawUrl.value))
+const unregisterSurfaceDirtyGuard = registerDirtyGuard(() =>
+  draftDirty.value || creating.value || uploading.value,
+)
 
 const pointing = usePointing(
   () => studio.activeFilePath,
@@ -330,6 +335,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unregisterSurfaceDirtyGuard()
   workspaceVersion++
   unregisterApplyShortcut?.()
   unregisterApplyShortcut = null
@@ -385,7 +391,7 @@ onBeforeUnmount(() => {
           {{ before ? tr('改前效果') : tr('指点') }}
         </button>
         <CanvasMore :web="isWebArtifact" :spreadsheet="isTextSpreadsheet" :source="preferSource"
-          :compare="pointing.beforeContent.value !== null" :before="before"
+          :compare="pointing.beforeContent.value !== null" :before="before" :download-href="activeDownloadHref"
           @files="stage.canvasLens === 'files' ? dirOpen = true : stage.canvasLens = 'files'"
           @source="preferSource = !preferSource" @compare="compareWeb" @reload="webPreview?.reloadPreview()"
           @external="studio.openFileInNewTab(studio.activeFilePath, targetLine || undefined)" />
@@ -523,7 +529,19 @@ onBeforeUnmount(() => {
         </aside>
 
         <div class="active-surface">
-          <div v-if="fileError" class="surface-msg err">{{ fileError }} <button v-if="canReload" type="button" @click="reloadPage">{{ tr("刷新") }}</button></div>
+          <div v-if="fileError" class="surface-msg err">
+            <span>{{ fileError }}</span>
+            <div v-if="activeDownloadHref || canReload" class="surface-msg-actions">
+              <a v-if="activeDownloadHref" :href="activeDownloadHref" class="btn btn-primary btn-sm" download>
+                <Download :size="13" />
+                <span>{{ fileKind === 'archive' ? tr("下载压缩包") : tr("下载文件") }}</span>
+              </a>
+              <button v-if="canReload" type="button" class="btn btn-outline btn-sm" @click="reloadPage">
+                <RefreshCw :size="13" />
+                <span>{{ tr("刷新") }}</span>
+              </button>
+            </div>
+          </div>
           <div v-else-if="loadingFile" class="surface-msg">
             <Loader2 :size="15" class="spin" />
             <span>{{ tr("正在打开…") }}</span>
@@ -1084,6 +1102,16 @@ onBeforeUnmount(() => {
 }
 .surface-msg.err {
   color: var(--danger);
+  flex-direction: column;
+  text-align: center;
+  gap: 12px;
+}
+.surface-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* Dialogue-aligned Frosted Glass Empty Welcome Card */
@@ -1322,7 +1350,8 @@ onBeforeUnmount(() => {
   }
 }
 @media (hover: none) {
-  .entry-del {
+  .entry-del,
+  .entry-download {
     opacity: 0.72;
   }
   .quick-file-chip:hover {

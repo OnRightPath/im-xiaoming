@@ -32,7 +32,8 @@ const (
 	maxPreviewSourceBytes       = 32 * 1024 * 1024  // 32 MiB source cap for Office conversion
 	maxPreviewPDFBytes          = 64 * 1024 * 1024  // 64 MiB generated PDF output cap
 	maxConverterOutputBytes     = 64 * 1024         // 64 KiB cap for converter stdout/stderr diagnostics
-	maxArchiveInspectBytes      = 64 * 1024 * 1024  // 64 MiB cap for archive listing
+	maxArchiveInspectBytes      = 64 * 1024 * 1024  // 64 MiB cap for sequential tar/tar.gz inspection
+	maxZipInspectBytes          = 1 << 30           // 1 GiB cap for random-access ZIP central directory inspection
 	maxArchiveDecompressedBytes = 256 * 1024 * 1024 // 256 MiB cap for decompressed tar.gz stream
 	maxArchiveEntries           = 2000
 	convertTimeout              = 45 * time.Second
@@ -505,25 +506,48 @@ type ArchiveListing struct {
 
 // InspectArchiveRoot safely lists entries inside a ZIP/TAR/TGZ archive without extracting to disk.
 func InspectArchiveRoot(safeRoot, relInside string) (*ArchiveListing, error) {
-	raw, _, err := tenant.ReadRegularFileInRoot(safeRoot, relInside, maxArchiveInspectBytes)
+	root, err := os.OpenRoot(safeRoot)
 	if err != nil {
 		return nil, err
 	}
+	defer root.Close()
+
+	f, err := root.OpenFile(relInside, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+
 	lower := strings.ToLower(relInside)
 	if strings.HasSuffix(lower, ".zip") {
-		return inspectZip(raw)
+		if info.Size() > maxZipInspectBytes {
+			return nil, fmt.Errorf("archive exceeds %d MB inspect limit", maxZipInspectBytes/(1024*1024))
+		}
+		return inspectZipReader(io.NewSectionReader(f, 0, info.Size()), info.Size())
 	}
+	if info.Size() > maxArchiveInspectBytes {
+		return nil, fmt.Errorf("archive exceeds %d MB inspect limit", maxArchiveInspectBytes/(1024*1024))
+	}
+	limited := io.LimitReader(f, maxArchiveInspectBytes)
 	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
-		return inspectTarGz(raw)
+		return inspectTarGzReader(limited)
 	}
 	if strings.HasSuffix(lower, ".tar") {
-		return inspectTar(bytes.NewReader(raw), "tar")
+		return inspectTar(limited, "tar")
 	}
 	return nil, ErrUnsupportedFormat
 }
 
-func inspectZip(raw []byte) (*ArchiveListing, error) {
-	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+func inspectZipReader(r io.ReaderAt, size int64) (*ArchiveListing, error) {
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, err
 	}
@@ -552,8 +576,8 @@ func inspectZip(raw []byte) (*ArchiveListing, error) {
 	return out, nil
 }
 
-func inspectTarGz(raw []byte) (*ArchiveListing, error) {
-	gr, err := gzip.NewReader(bytes.NewReader(raw))
+func inspectTarGzReader(r io.Reader) (*ArchiveListing, error) {
+	gr, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, err
 	}

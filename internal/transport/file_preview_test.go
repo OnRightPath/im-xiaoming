@@ -139,12 +139,24 @@ func TestTransport_UniversalFileRenderingEndpoints(t *testing.T) {
 	require.Equal(t, "text", svgMeta["kind"])
 	require.Contains(t, svgMeta["content"], "<svg")
 
-	// 6. Archive ZIP inspected safely.
+	// 6. Archive ZIP inspected safely and downloadable as attachment.
 	zipMeta := queryFile("bundle.zip")
 	require.Equal(t, "archive", zipMeta["kind"])
 	arcObj := zipMeta["archive"].(map[string]any)
 	require.Equal(t, "zip", arcObj["format"])
 	require.Equal(t, float64(1), arcObj["total"])
+
+	zipDlReq, _ := http.NewRequest(http.MethodGet, srv.URL+zipMeta["rawUrl"].(string)+"&download=1", nil)
+	zipDlReq.Header.Set("Authorization", "Bearer "+loginRes.Token)
+	zipDlResp, err := http.DefaultClient.Do(zipDlReq)
+	require.NoError(t, err)
+	zipDlBytes, err := io.ReadAll(zipDlResp.Body)
+	_ = zipDlResp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, zipDlResp.StatusCode)
+	require.Contains(t, zipDlResp.Header.Get("Content-Disposition"), "attachment")
+	require.Contains(t, zipDlResp.Header.Get("Content-Disposition"), "bundle.zip")
+	require.Equal(t, zipBuf.Bytes(), zipDlBytes)
 
 	// 7. Unknown binary file detected via NUL-byte sniffing (never dumped as garbled text).
 	binMeta := queryFile("opaque.custom")

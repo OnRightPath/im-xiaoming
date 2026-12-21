@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useStageStore } from '@/stores/stageStore'
 import { t as tr } from '@/i18n'
+import { registerDirtyGuard } from '@/utils/assetRecovery'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUp,
@@ -414,7 +415,10 @@ onMounted(async () => {
   }
 })
 
+const unregisterDirtyGuard = registerDirtyGuard(() => Boolean(draft.value.trim() || sending.value))
+
 onBeforeUnmount(() => {
+  unregisterDirtyGuard()
   disposed = true
   selectionCapture.cancel()
   clearTimeout(selectionTimer)

@@ -2,7 +2,7 @@
 import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
 import { Download, FileText, Folder, Package, Search } from 'lucide-vue-next'
-import { formatFileBytes } from '@/utils/fileRenderers'
+import { appendDownloadParam, formatFileBytes } from '@/utils/fileRenderers'
 import type { ArchiveListing } from './useFilePreview'
 
 const props = defineProps<{
@@ -20,10 +20,7 @@ const filteredEntries = computed(() => {
   return list.filter((e) => e.name.toLowerCase().includes(q))
 })
 
-const downloadHref = computed(() => {
-  if (!props.rawUrl) return ''
-  return `${props.rawUrl}${props.rawUrl.includes('?') ? '&' : '?'}download=1`
-})
+const downloadHref = computed(() => appendDownloadParam(props.rawUrl))
 </script>
 
 <template>

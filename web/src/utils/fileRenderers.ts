@@ -1,5 +1,10 @@
 export { formatFileBytes } from './formatters'
 
+export function appendDownloadParam(rawUrl: string): string {
+  if (!rawUrl) return ''
+  return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}download=1`
+}
+
 export function fileDownloadUrl(workspaceId: string, path: string): string {
   const params = new URLSearchParams({ workspaceId, path, download: '1' })
   return `/api/query/file/raw?${params.toString()}`

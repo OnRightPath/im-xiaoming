@@ -667,4 +667,61 @@ describe('SurfaceHost safety & concurrency guards', () => {
     expect(apiGetMock.mock.calls.some(([url]) => String(url).includes('/api/query/files?workspaceId=ws-2'))).toBe(false)
     wrapper.unmount()
   })
+
+  it('keeps direct archive download available in CanvasMore and when a preview component fails to load', async () => {
+    const rawUrl = '/api/query/file/raw?workspaceId=ws-1&path=lifeworld_weights_v2.zip'
+    apiGetMock.mockImplementation((path: string) =>
+      path.includes('/file?')
+        ? Promise.resolve({
+            path: 'lifeworld_weights_v2.zip',
+            kind: 'archive',
+            format: 'zip',
+            size: 4096,
+            rawUrl,
+            archive: { format: 'zip', total: 1, entries: [{ name: 'README.md', size: 120, isDir: false }] },
+          })
+        : Promise.resolve({ entries: [] }),
+    )
+    const BrokenArchive = defineComponent({
+      setup() {
+        throw new TypeError('Importing a module script failed.')
+      },
+      render: () => null,
+    })
+    const studio = useStudioStore()
+    const stage = useStageStore()
+    studio.projected.workspaces = [{ id: 'ws-1', name: 'One', path: '/tmp/1', createdAt: '' }]
+    studio.activeWorkspaceId = 'ws-1'
+    stage.openCanvas('files')
+
+    const wrapper = mount(SurfaceHost, {
+      global: {
+        stubs: {
+          ArchiveSurface: BrokenArchive,
+          SpreadsheetSurface: true,
+          DocSurface: true,
+          SymbolActionBar: true,
+          ExecutionDock: true,
+          WebSurface: true,
+          DocxSurface: true,
+          MediaSurface: true,
+          DiffSurface: true,
+          TerminalSurface: true,
+          MonitorSurface: true,
+          UploadProgressBar: true,
+        },
+      },
+    })
+    studio.openFile('lifeworld_weights_v2.zip')
+    await flushPromises()
+
+    expect(wrapper.get('.surface-msg.err').text()).toContain('预览资源加载失败')
+    const dl = wrapper.get('.surface-msg-actions a[download]')
+    expect(dl.attributes('href')).toBe(rawUrl + '&download=1')
+    expect(wrapper.get('.surface-msg-actions button').text()).toContain('刷新')
+
+    await wrapper.get('.canvas-more-trigger').trigger('click')
+    expect(wrapper.get('.canvas-menu a[download]').attributes('href')).toBe(rawUrl + '&download=1')
+    wrapper.unmount()
+  })
 })

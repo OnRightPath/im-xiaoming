@@ -1472,6 +1472,7 @@
   "变更": "Changes",
   "未知渲染错误": "Unknown rendering error",
   "预览资源加载失败，请保存未提交的修改后刷新页面。": "Preview resources failed to load. Save your changes before refreshing the page.",
+  "页面资源已更新，请保存未提交的修改后刷新页面。": "Page resources have been updated. Save your changes before refreshing the page.",
   "预览组件异常：{0}": "Preview error: {0}",
   "目标为目录：{0}": "Target is a directory: {0}",
   "无法打开 {0}：{1}": "Cannot open {0}: {1}",

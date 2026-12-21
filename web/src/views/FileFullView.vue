@@ -21,13 +21,14 @@ import { renderMarkdown } from '@/kernel/markdown'
 import type { FileNode } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { extractErrorMessage } from '@/utils/errorMessage'
-import { fileDownloadUrl, formatFileBytes } from '@/utils/fileRenderers'
+import { registerDirtyGuard } from '@/utils/assetRecovery'
+import { appendDownloadParam, fileDownloadUrl, formatFileBytes } from '@/utils/fileRenderers'
 import { useCopyFeedback } from '@/utils/useCopyFeedback'
+import ArchiveSurface from '@/surfaces/ArchiveSurface.vue'
 import { queryFile, useCodeLines, useFilePreview } from '@/surfaces/useFilePreview'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 import { useShortcutPreferences } from '@/shortcuts/preferences'
 
-const ArchiveSurface = defineAsyncComponent(() => import('@/surfaces/ArchiveSurface.vue'))
 const DocxSurface = defineAsyncComponent(() => import('@/surfaces/DocxSurface.vue'))
 const MediaSurface = defineAsyncComponent(() => import('@/surfaces/MediaSurface.vue'))
 const SpreadsheetSurface = defineAsyncComponent(() => import('@/surfaces/SpreadsheetSurface.vue'))
@@ -67,10 +68,8 @@ let loadSeq = 0
 const saveError = ref('')
 let loadAbortCtrl: AbortController | null = null
 
-const downloadHref = computed(() => {
-  if (!rawUrl.value) return ''
-  return `${rawUrl.value}${rawUrl.value.includes('?') ? '&' : '?'}download=1`
-})
+const downloadHref = computed(() => appendDownloadParam(rawUrl.value))
+const unregisterFileDirtyGuard = registerDirtyGuard(() => dirty.value || saving.value)
 const renderedMarkdown = computed(() => (isMarkdown.value ? renderMarkdown(content.value) : ''))
 const isFullHeightSurface = computed(
   () =>
@@ -234,6 +233,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unregisterFileDirtyGuard()
   loadSeq++
   loadAbortCtrl?.abort()
   unregisterSaveShortcut?.()
@@ -319,7 +319,19 @@ onBeforeUnmount(() => {
 
     <main class="ff-body" :class="{ 'is-surface': isFullHeightSurface && !loading && !error }">
       <div v-if="loading" class="ff-state">{{ tr("正在加载文件…") }}</div>
-      <div v-else-if="error" class="ff-state ff-error">{{ error }} <button v-if="canReload" type="button" @click="reloadPage">{{ tr("刷新") }}</button></div>
+      <div v-else-if="error" class="ff-state ff-error">
+        <span>{{ error }}</span>
+        <div v-if="(downloadHref && kind !== 'dir') || canReload" class="ff-error-actions">
+          <a v-if="downloadHref && kind !== 'dir'" :href="downloadHref" class="btn btn-primary btn-sm" download>
+            <Download :size="13" />
+            <span>{{ kind === 'archive' ? tr("下载压缩包") : tr("下载文件") }}</span>
+          </a>
+          <button v-if="canReload" type="button" class="btn btn-outline btn-sm" @click="reloadPage">
+            <RefreshCw :size="13" />
+            <span>{{ tr("刷新") }}</span>
+          </button>
+        </div>
+      </div>
 
       <div v-else-if="kind === 'dir'" class="ff-dir-wrap">
         <div
@@ -506,6 +518,19 @@ onBeforeUnmount(() => {
 }
 .ff-error {
   color: var(--danger);
+}
+.ff-state.ff-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.ff-error-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .ff-doc-wrap {
   max-width: 880px;

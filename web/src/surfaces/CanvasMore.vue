@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { lastFileChange } from '@/kernel/workspaceEvents'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Brain, CalendarPlus, Activity, Code2, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
+import { Brain, CalendarPlus, Activity, Code2, Download, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
 import { apiGet } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
@@ -14,6 +14,7 @@ defineProps<{
   source: boolean
   compare: boolean
   before: boolean
+  downloadHref?: string
 }>()
 defineEmits<{ files: []; source: []; compare: []; reload: []; external: [] }>()
 
@@ -103,6 +104,9 @@ watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, re
         }, studio.isMobile)">
           <CalendarPlus />{{ tr('加入日程') }}
         </button>
+        <a v-if="downloadHref" :href="downloadHref" class="popover-item" download>
+          <Download />{{ tr('下载文件') }}
+        </a>
         <button type="button" class="popover-item" @click="$emit('external')">
           <ExternalLink />{{ tr('在新标签页全屏打开') }}
         </button>
@@ -144,5 +148,5 @@ watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, re
   overflow: auto;
   overscroll-behavior: contain;
 }
-.canvas-menu button { min-height: max(var(--canvas-hit), var(--ui-menu-item-h)); }
+.canvas-menu :is(button, a) { min-height: max(var(--canvas-hit), var(--ui-menu-item-h)); }
 </style>

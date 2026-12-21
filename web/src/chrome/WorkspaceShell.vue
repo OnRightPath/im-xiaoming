@@ -3,10 +3,19 @@ import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { Loader2, MessageSquare, ShieldAlert } from 'lucide-vue-next'
 import { useScratchStore } from '@/stores/scratchStore'
+import { useCanvasDrafts } from '@/stores/canvasDrafts'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { useUiStore } from '@/stores/uiStore'
 import { useAuthStore } from '@/stores/auth'
+import {
+  dismissStaleAssetsNotice,
+  registerBeforeAssetReload,
+  registerDirtyGuard,
+  reloadForAssetUpdate,
+  savePendingReloadTarget,
+  staleAssetsDetected,
+} from '@/utils/assetRecovery'
 import { closeRegisteredOverlay, registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { useShortcutPreferences } from '@/shortcuts/preferences'
 import { executeCommand, onGlobalKeydown as dispatchGlobalKeydown, registerCommand } from '@/shortcuts/registry'
@@ -50,6 +59,27 @@ watch(() => studio.settingsOpen, (open) => {
 const ui = useUiStore()
 const stage = useStageStore()
 const scratch = useScratchStore()
+const canvasDrafts = useCanvasDrafts()
+const unregisterShellDirtyGuard = registerDirtyGuard(() =>
+  canvasDrafts.drafts.size > 0 || canvasDrafts.pendingWrites.size > 0 || Boolean(scratch.composerDraft.trim()),
+)
+const unregisterBeforeReload = registerBeforeAssetReload(() => {
+  const userId = auth.user?.id
+  if (userId === undefined) return
+  if (stage.activeSpoke === 'canvas' && stage.canvasLens === 'files' && studio.activeFilePath) {
+    savePendingReloadTarget({
+      userId,
+      workspaceId: studio.activeWorkspace?.id,
+      path: studio.activeFilePath,
+    })
+  } else if (stage.activeSpoke === 'schedule' || stage.activeSpoke === 'whiteboard' || stage.activeSpoke === 'scratch') {
+    savePendingReloadTarget({
+      userId,
+      workspaceId: studio.activeWorkspace?.id,
+      spoke: stage.activeSpoke,
+    })
+  }
+})
 watch(() => studio.activeWorkspaceId, id => {
   if (stage.taskSession && stage.taskSession.workspaceId !== id) {
     discard(stage.taskSession)
@@ -145,6 +175,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unregisterShellDirtyGuard()
+  unregisterBeforeReload()
   window.removeEventListener('keydown', onGlobalKeydown, true)
   stopShortcutPrefs()
   unregisterCommands.forEach(unregister => unregister())
@@ -221,6 +253,12 @@ onBeforeUnmount(() => {
     <div v-if="scratch.toast" class="scratch-toast" role="status">
       {{ scratch.toast }}
       <button v-if="scratch.canUndo" type="button" @click="scratch.undo">{{ tr('撤销') }}</button>
+    </div>
+
+    <div v-if="staleAssetsDetected" class="asset-update-toast" role="alert">
+      <span>{{ tr('页面资源已更新，请保存未提交的修改后刷新页面。') }}</span>
+      <button type="button" class="btn btn-primary btn-sm" @click="reloadForAssetUpdate">{{ tr('刷新') }}</button>
+      <button type="button" class="icon-btn" :aria-label="tr('关闭')" @click="dismissStaleAssetsNotice">×</button>
     </div>
 
     <AgendaNotice />
@@ -387,6 +425,27 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--success);
+  animation: popIn 150ms var(--ease-out);
+}
+.asset-update-toast {
+  position: fixed;
+  left: 50%;
+  translate: -50% 0;
+  top: calc(var(--safe-top) + 54px);
+  z-index: 97;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 7px 10px 7px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-dialog);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--glass-shadow-md);
+  backdrop-filter: var(--glass-blur-md);
+  -webkit-backdrop-filter: var(--glass-blur-md);
+  font-size: 12.5px;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
   animation: popIn 150ms var(--ease-out);
 }
 .rail-scrim {

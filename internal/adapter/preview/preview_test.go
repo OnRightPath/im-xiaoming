@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -60,6 +61,12 @@ func TestInspectArchiveRoot_ZipAndTarGz(t *testing.T) {
 	require.Equal(t, "tar.gz", tarList.Format)
 	require.Equal(t, 1, tarList.Total)
 	require.Equal(t, "a/b.txt", tarList.Entries[0].Name)
+
+	// Reject non-regular files (FIFO) without blocking.
+	fifoPath := filepath.Join(dir, "pipe.zip")
+	require.NoError(t, syscall.Mkfifo(fifoPath, 0o600))
+	_, err = preview.InspectArchiveRoot(dir, "pipe.zip")
+	require.Error(t, err)
 }
 
 func TestConverter_RenderPDFRoot(t *testing.T) {
