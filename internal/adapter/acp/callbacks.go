@@ -65,6 +65,14 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		if curTurn == nil {
 			return nil
 		}
+		// agy 1.6 can report a transport failure as a single text chunk
+		// followed by end_turn. Do not classify replies quoting the warning.
+		if curTurn.req.Agent != nil && curTurn.req.Agent.Backend == "antigravity" && strings.TrimSpace(txt) != "" {
+			curTurn.mu.Lock()
+			curTurn.agyDenied = !curTurn.agyHasText && strings.TrimSpace(txt) == "⚠ PERMISSION_DENIED (code 403): The caller does not have permission"
+			curTurn.agyHasText = true
+			curTurn.mu.Unlock()
+		}
 		if curTurn.codexPlan != nil {
 			var entries []sdk.PlanEntry
 			txt, entries = curTurn.codexPlan.consume(u.AgentMessageChunk)

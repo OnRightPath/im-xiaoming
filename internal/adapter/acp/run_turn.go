@@ -304,6 +304,13 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	}
 	stopPromptWatch()
 	c.flushStream()
+	if err == nil && stopReason == "end_turn" && req.Agent.Backend == "antigravity" && resp.Usage == nil {
+		turn.mu.Lock()
+		if turn.agyDenied {
+			err = errors.New("Antigravity 拒绝了模型请求（403 PERMISSION_DENIED），请检查账号授权和模型权限")
+		}
+		turn.mu.Unlock()
+	}
 	if err != nil {
 		c.endTurn()
 		// Always evict and close on error (including cancellation) so late notifications

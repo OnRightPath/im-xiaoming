@@ -308,6 +308,7 @@ func TestLiveNonAdminAgentTurnsInStrictBwrap(t *testing.T) {
 
 	agents, err := ctrl.ListAgents()
 	require.NoError(t, err)
+	tested := 0
 	for _, ag := range agents {
 		if !ag.Enabled || ag.AdminOnly {
 			continue
@@ -318,22 +319,27 @@ func TestLiveNonAdminAgentTurnsInStrictBwrap(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		var out strings.Builder
 		res, runErr := ad.RunTurn(ctx, actor.RunRequest{
-			Tenant:   tc,
-			ThreadID: "live-turn-" + ag.ID,
-			Agent:    ag,
-			CWD:      tc.WorkspaceRoot,
-			Profile:  actor.ProfileChat,
-			Prompt:   "Reply with exactly one word: PONG",
+			Tenant:         tc,
+			ThreadID:       "live-turn-" + ag.ID,
+			Agent:          ag,
+			CWD:            tc.WorkspaceRoot,
+			Profile:        actor.ProfileChat,
+			Model:          ag.DefaultModel,
+			ThinkingEffort: ag.DefaultEffort,
+			Prompt:         "Reply with exactly one word: PONG",
 			OnEvent: func(ev actor.StreamEvent) {
-				if ev.Type == "delta" || ev.Type == "chunk" || ev.Type == "text" {
-					if s, ok := ev.Data.(string); ok {
-						out.WriteString(s)
-					}
+				if ev.Type == "text_delta" {
+					data, _ := ev.Data.(map[string]string)
+					out.WriteString(data["text"])
 				}
 			},
 		})
 		cancel()
 		require.NoError(t, runErr, "agent %s (%s) failed live non-admin turn", ag.ID, ag.Name)
-		t.Logf("PASS %s (%s): stop=%s reply=%q", ag.ID, ag.Name, res.StopReason, strings.TrimSpace(out.String()))
+		require.Equal(t, "end_turn", res.StopReason)
+		require.True(t, strings.TrimSpace(out.String()) == "PONG", "agent %s did not return the test response", ag.ID)
+		tested++
+		t.Logf("PASS %s: model=%s effort=%s stop=%s", ag.ID, ag.DefaultModel, ag.DefaultEffort, res.StopReason)
 	}
+	require.Positive(t, tested, "no enabled member agent matched the requested filter")
 }

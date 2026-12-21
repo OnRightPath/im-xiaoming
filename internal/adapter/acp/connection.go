@@ -27,6 +27,8 @@ type turnTrack struct {
 	lifecycle        turnLifecycle
 	mu               sync.Mutex
 	req              actor.RunRequest
+	agyHasText       bool
+	agyDenied        bool
 	planToolCalls    map[string]string
 	lastPlan         []sdk.PlanEntry
 	codexPlan        *codexPlanStream

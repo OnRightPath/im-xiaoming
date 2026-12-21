@@ -211,7 +211,11 @@ func (c *connClient) initialize(ctx context.Context, req actor.RunRequest, caps 
 		}
 		for _, candidate := range initResp.AuthMethods {
 			if candidate.Agent != nil && candidate.Agent.Id == method {
-				_, _ = c.rpc.Authenticate(initCtx, sdk.AuthenticateRequest{MethodId: method})
+				_, authErr := c.rpc.Authenticate(initCtx, sdk.AuthenticateRequest{MethodId: method})
+				if authErr != nil && sharedProvider(req.Tenant, req.Agent, c.adapter.NonAdminAuthPolicy()) != nil {
+					c.close()
+					return nil, errSharedLogin
+				}
 				break
 			}
 		}

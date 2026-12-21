@@ -10,6 +10,11 @@ import (
 	"im-xiaoming/internal/store"
 )
 
+const (
+	agyUnifiedToken   = "antigravity-oauth-token-unified"
+	agyUnifiedSession = agyUnifiedToken + "-session"
+)
+
 var providerDescriptors = []ProviderDescriptor{
 	{
 		ID:             "antigravity",
@@ -38,7 +43,8 @@ var providerDescriptors = []ProviderDescriptor{
 			filepath.Join(".gemini", "antigravity-cli", "builtin"),
 		},
 		SharedHomeFiles: []string{
-			filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+			filepath.Join(".gemini", "antigravity-cli", agyUnifiedToken),
+			filepath.Join(".gemini", "antigravity-cli", agyUnifiedSession),
 			filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token"),
 			filepath.Join(".gemini", "antigravity-cli", "installation_id"),
 			filepath.Join(".gemini", "antigravity-acp", "acp_token.json"),
@@ -52,7 +58,7 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 		QuickAuthState: "connected",
 		QuickAuthHomeFiles: []string{
-			filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+			filepath.Join(".gemini", "antigravity-cli", agyUnifiedToken),
 			filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token"),
 			filepath.Join(".gemini", "antigravity-acp", "acp_token.json"),
 			filepath.Join(".gemini", "oauth_creds.json"),

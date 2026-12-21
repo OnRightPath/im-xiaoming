@@ -276,24 +276,69 @@ func TestSharedAuthFailedRenewal(t *testing.T) {
 	require.Contains(t, string(data), "host-only")
 }
 
-func TestSharedAgyHeadlessConsumer(t *testing.T) {
+func TestSharedAgyUnifiedSession(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	const file = ".gemini/antigravity-cli/antigravity-oauth-token"
-	writeLogin(t, home, file+"-unified", `{"auth_method":"consumer","unified":true,"token":{"access_token":"access","refresh_token":"host-only"}}`)
-	s, err := hostSnapshot(LookupProviderByID("antigravity"), &store.AgentRecord{Backend: "antigravity"}, time.Now())
+	const dir = ".gemini/antigravity-cli/"
+	const legacy = dir + "antigravity-oauth-token"
+	const unified = dir + agyUnifiedToken
+	const marker = dir + agyUnifiedSession
+	const body = `{"auth_method":"consumer","unified":true,"token":{"access_token":"%s","refresh_token":"host-only","expiry":%q}}`
+	writeLogin(t, home, unified, fmt.Sprintf(body, "old", time.Now().Add(time.Hour).Format(time.RFC3339)))
+	writeLogin(t, home, marker, "never-copy-marker-content")
+	a := NewAdapter(nil, nil)
+	defer a.CloseAll()
+	tc := sharedMember(t)
+	ag := &store.AgentRecord{ID: "antigravity", Backend: "antigravity"}
+	env := map[string]string{}
+	sharedEnv(tc, ag, AuthPolicySharedRO, env)
+	member := env["HOME"]
+	// Existing installations may have a synthesized non-unified credential.
+	writeLogin(t, member, legacy, `{"unified":false}`)
+	syncLogin := func() string {
+		t.Helper()
+		rev, err := a.syncSharedAuth(context.Background(), tc, ag, AuthPolicySharedRO)
+		require.NoError(t, err)
+		return rev
+	}
+	first := syncLogin()
+	require.NoFileExists(t, filepath.Join(member, legacy))
+	data, err := os.ReadFile(filepath.Join(member, marker))
 	require.NoError(t, err)
-	for _, suffix := range []string{"", "-unified"} {
-		raw := s.files[filepath.Join("home", file+suffix)]
-		require.NotContains(t, string(raw), "host-only")
+	require.Empty(t, data)
+	checkToken := func(access string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(member, unified))
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "host-only")
 		var doc struct {
 			Unified bool
 			Token   struct {
-				Access string `json:"access_token"`
+				Access  string `json:"access_token"`
+				Refresh string `json:"refresh_token"`
 			}
 		}
-		require.NoError(t, json.Unmarshal(raw, &doc))
-		require.Equal(t, suffix != "", doc.Unified)
-		require.Equal(t, "access", doc.Token.Access)
+		require.NoError(t, json.Unmarshal(data, &doc))
+		require.True(t, doc.Unified)
+		require.Equal(t, access, doc.Token.Access)
+		require.Equal(t, "managed-by-host", doc.Token.Refresh)
 	}
+	checkToken("old")
+	require.Equal(t, first, syncLogin())
+	writeLogin(t, home, unified, fmt.Sprintf(body, "old", time.Now().Add(-time.Minute).Format(time.RFC3339)))
+	a.refreshHost = func(context.Context, string, *store.AgentRecord) {
+		writeLogin(t, home, unified, fmt.Sprintf(body, "new", time.Now().Add(time.Hour).Format(time.RFC3339)))
+	}
+	require.NotEqual(t, first, syncLogin())
+	checkToken("new")
+	// Follow the host back to a real legacy login, clearing stale unified state.
+	require.NoError(t, os.Remove(filepath.Join(home, marker)))
+	require.NoError(t, os.Remove(filepath.Join(home, unified)))
+	writeLogin(t, home, legacy, `{"token":{"access_token":"legacy","refresh_token":"host-only"}}`)
+	syncLogin()
+	require.NoFileExists(t, filepath.Join(member, marker))
+	require.NoFileExists(t, filepath.Join(member, unified))
+	data, err = os.ReadFile(filepath.Join(member, legacy))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"token":{"access_token":"legacy","refresh_token":""}}`, string(data))
 }

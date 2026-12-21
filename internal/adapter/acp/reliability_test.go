@@ -300,6 +300,15 @@ func TestACPHelperProcess(t *testing.T) {
 			}
 
 			switch mode {
+			case "agy-denied":
+				for _, text := range []string{promptText, "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission\n"} {
+					if text != "denied" {
+						send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+							"sessionId": p.SessionID, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": text}},
+						}})
+					}
+				}
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
 			case "background":
 				update := func(data any) {
 					send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": p.SessionID, "update": data}})
@@ -1310,4 +1319,20 @@ func TestProbeDiscoversEffortForSelectedModel(t *testing.T) {
 	require.Same(t, selected, probe("model-b"))
 	require.Empty(t, findEffortConfigOptionID(probe("model-a")))
 	require.Empty(t, findEffortConfigOptionID(initial))
+}
+
+func TestAgyPermissionDeniedInEndTurn(t *testing.T) {
+	a := NewAdapter(policy.NewGate(nil), sandbox.NewEngine(sandbox.ModeDisabled, true))
+	defer a.CloseAll()
+	tc := testAdminTenant(t)
+	ag := helperAgentRecord("antigravity", "agy-denied")
+	ag.Backend = "antigravity"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req := actor.RunRequest{Tenant: tc, ThreadID: "agy", Agent: ag, CWD: tc.WorkspaceRoot, Profile: actor.ProfileChat, Prompt: "denied"}
+	_, err := a.RunTurn(ctx, req)
+	require.ErrorContains(t, err, "403 PERMISSION_DENIED")
+	req.Prompt = "The message you quoted is:"
+	_, err = a.RunTurn(ctx, req)
+	require.NoError(t, err)
 }

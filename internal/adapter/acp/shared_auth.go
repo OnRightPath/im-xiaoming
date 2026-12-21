@@ -144,11 +144,17 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 		if err != nil || !info.Mode().IsRegular() {
 			return ErrAuthUnsupported
 		}
-		raw, _, err := tenant.ReadRegularFileInRoot(filepath.Dir(src), filepath.Base(src), 4<<20)
+		name := filepath.Base(src)
+		if d.ID == "antigravity" && name == agyUnifiedSession {
+			// This is an existence marker. Never publish any file contents.
+			s.files[rel] = []byte{}
+			return nil
+		}
+		raw, _, err := tenant.ReadRegularFileInRoot(filepath.Dir(src), name, 4<<20)
 		if err != nil {
 			return err
 		}
-		if filepath.Ext(src) == ".json" || filepath.Base(src) == "antigravity-oauth-token" || filepath.Base(src) == "antigravity-oauth-token-unified" {
+		if filepath.Ext(src) == ".json" || name == "antigravity-oauth-token" || name == agyUnifiedToken {
 			if len(bytes.TrimSpace(raw)) == 0 {
 				return nil
 			}
@@ -158,13 +164,25 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 			if !json.Valid(raw) || dec.Decode(&doc) != nil {
 				return errSharedLogin
 			}
-			if d.ID == "kimi" && filepath.Base(src) == "kimi-code.json" {
+			if d.ID == "kimi" && name == "kimi-code.json" {
 				token, _ := doc.(map[string]any)
 				if access, _ := token["access_token"].(string); strings.TrimSpace(access) == "" {
 					return nil
 				}
 			}
-			s.project(doc, now, d.ID == "kimi")
+			if d.ID == "antigravity" && name == agyUnifiedToken {
+				// agy requires a nonempty refresh field to retain the host's
+				// unified plan. Only the host can renew the real access token.
+				root, _ := doc.(map[string]any)
+				token, _ := root["token"].(map[string]any)
+				refresh, _ := token["refresh_token"].(string)
+				s.project(doc, now, false)
+				if root["unified"] == true && refresh != "" {
+					token["refresh_token"] = "managed-by-host"
+				}
+			} else {
+				s.project(doc, now, d.ID == "kimi")
+			}
 			raw, err = json.Marshal(doc)
 			if err != nil {
 				return err
@@ -197,24 +215,6 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 		for _, name := range g.files {
 			if err := add(filepath.Join(home, g.src, name), filepath.Join(g.dst, name)); err != nil {
 				return nil, err
-			}
-		}
-	}
-	// agy acp oauth-personal reads the legacy consumer token in headless
-	// sessions. Derive it only from the already redacted shared snapshot.
-	if d.ID == "antigravity" && (ag.Env["IM_XIAOMING_ACP_AUTH_METHOD"] == "" || ag.Env["IM_XIAOMING_ACP_AUTH_METHOD"] == "oauth-personal") {
-		legacy := filepath.Join("home", ".gemini", "antigravity-cli", "antigravity-oauth-token")
-		if raw := s.files[legacy+"-unified"]; len(raw) > 0 && len(s.files[legacy]) == 0 {
-			var doc map[string]any
-			if json.Unmarshal(raw, &doc) == nil && doc["auth_method"] == "consumer" && doc["unified"] == true {
-				token, _ := doc["token"].(map[string]any)
-				if access, _ := token["access_token"].(string); access != "" {
-					doc["unified"] = false
-					s.files[legacy], err = json.Marshal(doc)
-					if err != nil {
-						return nil, err
-					}
-				}
 			}
 		}
 	}
