@@ -73,7 +73,7 @@ func (a *Adapter) recordAgentError(agentID string, err error) {
 	}
 	msg := strings.TrimSpace(err.Error())
 	if len(msg) > 400 {
-		msg = msg[:400] + "…"
+		msg = truncateUTF8Prefix(msg, 400) + "…"
 	}
 	a.mu.Lock()
 	if a.lastErrors == nil {
@@ -129,6 +129,7 @@ func (a *Adapter) EvictAgent(agentID string, includeInFlight bool) int {
 	}
 	target := strings.TrimSpace(agentID)
 	a.mu.Lock()
+	a.agentEpoch[target]++
 	if includeInFlight {
 		for run := range a.guestRuns {
 			if run.agentID == target {
@@ -136,24 +137,15 @@ func (a *Adapter) EvictAgent(agentID string, includeInFlight bool) int {
 			}
 		}
 	}
-	var evicted []*connClient
-	for k, c := range a.conns {
+	evicted := a.detachConnsLocked(func(k poolKey, c *connClient) bool {
 		if k.agentID != target {
-			continue
+			return false
 		}
-		if c == nil {
-			delete(a.conns, k)
-			continue
-		}
-		if !includeInFlight && c.inFlight.Load() > 0 {
-			continue
-		}
-		evicted = append(evicted, c)
-		delete(a.conns, k)
-	}
+		c.retired = true
+		return includeInFlight || c.inFlight.Load() == 0
+	})
 	for mk := range a.metaCache {
-		id, _, _ := strings.Cut(mk, "\x00")
-		if id == target {
+		if mk.agentID == target {
 			delete(a.metaCache, mk)
 		}
 	}
@@ -273,7 +265,7 @@ func (a *Adapter) TestAgent(ctx context.Context, tc *tenant.Context, ag *store.A
 		Agent:    ag,
 		CWD:      cwd,
 	}
-	c, err := a.spawnConn(probeCtx, req, false)
+	c, err := a.spawnConn(probeCtx, req)
 	if err != nil {
 		res.Error = err.Error()
 		res.LatencyMs = time.Since(start).Milliseconds()
@@ -305,10 +297,7 @@ func (a *Adapter) TestAgent(ctx context.Context, tc *tenant.Context, ag *store.A
 	_, _, sessErr := c.ensureSession(probeCtx, req)
 	if c.stderrBuf != nil {
 		if tail := strings.TrimSpace(c.stderrBuf.String()); tail != "" {
-			if len(tail) > 2048 {
-				tail = tail[len(tail)-2048:]
-			}
-			res.Stderr = tail
+			res.Stderr = truncateUTF8Tail(tail, 2048)
 		}
 	}
 	if sessErr != nil {

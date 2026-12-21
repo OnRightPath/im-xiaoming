@@ -4,6 +4,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, Check, ExternalLink, Link2, LogIn, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import type { RelayProfile } from '@/kernel/types'
 import { apiGet, apiPost, dispatchCommand } from '@/kernel/protocol'
+import { extractErrorMessage } from '@/utils/errorMessage'
+import { useConfirmAction } from '@/utils/useConfirmAction'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 
 const props = defineProps<{ agentId: string; name: string; isAdmin?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
@@ -59,7 +62,9 @@ const editingRelayId = ref('')
 const relayName = ref('')
 const relayBaseUrl = ref('')
 const relayApiKey = ref('')
-const confirmDeleteRelayId = ref('')
+const confirmDeleteRelay = useConfirmAction(3200)
+const confirmDeleteRelayId = confirmDeleteRelay.armedId
+const { copy: copyWithFeedback } = useCopyFeedback(1500)
 
 const interaction = computed(() => flow.value?.interaction)
 const isRunning = computed(() => running(flow.value))
@@ -88,7 +93,6 @@ const labels = computed<Record<string, string>>(() => ({
   needsReauth: tr("需要重新登录"),
 }))
 let timer: ReturnType<typeof setTimeout> | undefined
-let deleteRelayTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 
 function running(next?: Flow) {
@@ -125,7 +129,7 @@ function flowPath() {
 }
 
 function fail(reason: unknown) {
-  error.value = reason instanceof Error ? reason.message : tr("无法连接到登录服务")
+  error.value = extractErrorMessage(reason, tr("无法连接到登录服务"))
 }
 
 function applyStatus(next: Status) {
@@ -224,9 +228,8 @@ async function cancel() {
 }
 
 async function copyCode() {
-  try {
-    await navigator.clipboard.writeText(interaction.value?.userCode || '')
-  } catch {
+  const ok = await copyWithFeedback(interaction.value?.userCode || '')
+  if (!ok && !disposed) {
     error.value = tr("请手动复制页面显示的代码")
   }
 }
@@ -362,16 +365,7 @@ async function saveRelayPresetOnly() {
 
 async function deleteRelayPreset(id: string) {
   if (busy.value || !props.isAdmin) return
-  if (confirmDeleteRelayId.value !== id) {
-    confirmDeleteRelayId.value = id
-    clearTimeout(deleteRelayTimer)
-    deleteRelayTimer = setTimeout(() => {
-      confirmDeleteRelayId.value = ''
-    }, 3200)
-    return
-  }
-  confirmDeleteRelayId.value = ''
-  clearTimeout(deleteRelayTimer)
+  if (!confirmDeleteRelay.armOrConfirm(id)) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -394,7 +388,6 @@ onMounted(() => void refresh())
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(timer)
-  clearTimeout(deleteRelayTimer)
   values.value = {}
   terminalInput.value = ''
 })

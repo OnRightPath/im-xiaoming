@@ -128,7 +128,7 @@ func TestSharedAuthHostWinsAndRevocation(t *testing.T) {
 	writeLogin(t, home, kimiFile, `{"access_token":"","refresh_token":"","expires_at":0}`)
 	require.NotEqual(t, rev, syncLogin())
 	require.NoFileExists(t, staged)
-	a.metaCache[agentMetaKey(tc, ag.ID)] = cachedAgentMeta{meta: &actor.AgentMeta{}}
+	a.metaCache[catalogueKey{userID: tc.UserID, agentID: ag.ID}] = cachedAgentMeta{observed: time.Now(), meta: &actor.AgentMeta{}}
 	st, _, _ := auth.QuickState(tc, ag)
 	require.Equal(t, "signedOut", st)
 	raw, err := os.ReadFile(filepath.Join(tc.RuntimeRoot, "home", kimiFile))

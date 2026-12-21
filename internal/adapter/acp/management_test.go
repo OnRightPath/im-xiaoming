@@ -4,7 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -137,7 +140,7 @@ func TestAdapter_EvictAgentAndConfigHashAndMCPFiltering(t *testing.T) {
 	ad.mu.Lock()
 	ad.conns[poolKey{userID: 1, threadID: "t-idle", agentID: "a1"}] = idleConn
 	ad.conns[poolKey{userID: 1, threadID: "t-busy", agentID: "a1"}] = busyConn
-	ad.metaCache[agentMetaKey(tc, "a1")] = cachedAgentMeta{meta: &actor.AgentMeta{AgentID: "a1"}}
+	ad.metaCache[catalogueKey{userID: tc.UserID, agentID: "a1"}] = cachedAgentMeta{observed: time.Now(), meta: &actor.AgentMeta{AgentID: "a1"}}
 	ad.mu.Unlock()
 
 	stats := ad.AgentPoolStats()
@@ -200,4 +203,17 @@ func TestMiniMaxCustomLoginAndLegacyModel(t *testing.T) {
 	meta.ConfigOptions[0].Options = []actor.OptionChoice{{Value: legacy}}
 	require.Equal(t, legacy, resolveMiniMaxModel(ag, meta, legacy))
 	require.Equal(t, legacy, resolveMiniMaxModel(ag, nil, legacy))
+}
+
+func TestTruncateUTF8PreservesRuneBoundaries(t *testing.T) {
+	s := strings.Repeat("中", 200) // 600 bytes, 3 bytes per rune
+	tail := truncateUTF8Tail(s, 10)
+	require.True(t, utf8.ValidString(tail))
+	require.LessOrEqual(t, len(tail), 10)
+	require.Equal(t, "中中中", tail)
+
+	prefix := truncateUTF8Prefix(s, 10)
+	require.True(t, utf8.ValidString(prefix))
+	require.LessOrEqual(t, len(prefix), 10)
+	require.Equal(t, "中中中", prefix)
 }

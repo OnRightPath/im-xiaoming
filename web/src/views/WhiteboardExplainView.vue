@@ -34,10 +34,12 @@ import {
 } from '@/kernel/whiteboardSpec'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import { extractCleanSelectionText } from '@/utils/selectionText'
 import { createSelectionCapture, POPOVER_CLICK_GUARD_MS } from '@/utils/selectionCapture'
 import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 import { loadWhiteboardSeed, type WhiteboardSeed } from '@/utils/userPrefs'
 import { useThreadScroll } from '@/utils/useThreadScroll'
 
@@ -66,11 +68,11 @@ const modelMenuOpen = ref(false)
 
 // In-whiteboard recursive text selection floating toolbar
 const wbSel = ref<{ text: string; x: number; y: number; below: boolean; openedAt: number } | null>(null)
-const wbSelCopied = ref(false)
+const { copied: wbSelCopied, copy: copyWithFeedback } = useCopyFeedback(550)
 const selectionCapture = createSelectionCapture()
 let disposed = false
 let selectionTimer: ReturnType<typeof setTimeout> | undefined
-let copyTimer: ReturnType<typeof setTimeout> | undefined
+let dismissSelTimer: ReturnType<typeof setTimeout> | undefined
 
 const activeThread = computed(() => studio.activeThread)
 const activeAgent = computed(() => {
@@ -290,6 +292,7 @@ function captureStudioSelection() {
     below,
     openedAt: Date.now(),
   }
+  clearTimeout(dismissSelTimer)
   wbSelCopied.value = false
 }
 
@@ -310,13 +313,11 @@ function isWbSelClickGuarded() {
 async function copyWbSelection() {
   if (!wbSel.value?.text || isWbSelClickGuarded()) return
   const selection = wbSel.value
-  await navigator.clipboard?.writeText(selection.text).catch(() => {})
-  if (disposed || selection !== wbSel.value) return
-  wbSelCopied.value = true
-  clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => {
+  const ok = await copyWithFeedback(selection.text)
+  if (!ok || disposed || selection !== wbSel.value) return
+  clearTimeout(dismissSelTimer)
+  dismissSelTimer = setTimeout(() => {
     if (selection !== wbSel.value) return
-    wbSelCopied.value = false
     wbSel.value = null
   }, 550)
 }
@@ -407,8 +408,8 @@ onMounted(async () => {
       sourceTitle: seed.value.sourceTitle,
     })
     await studio.sendMessage(prompt, false)
-  } catch (e: any) {
-    initError.value = e?.message || tr("初始化白板讲解失败")
+  } catch (e: unknown) {
+    initError.value = extractErrorMessage(e, tr("初始化白板讲解失败"))
     ready.value = true
   }
 })
@@ -417,7 +418,7 @@ onBeforeUnmount(() => {
   disposed = true
   selectionCapture.cancel()
   clearTimeout(selectionTimer)
-  clearTimeout(copyTimer)
+  clearTimeout(dismissSelTimer)
   setDismissListener(false)
   studio.shutdown()
 })

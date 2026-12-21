@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { currentPlatform } from './bindings'
-import { onGlobalKeydown, registerCommand, runLocalShortcut } from './registry'
+import { executeCommand, onGlobalKeydown, registerCommand, runLocalShortcut } from './registry'
 import { shortcutPreferences } from './preferences'
 
 describe('shortcut dispatch', () => {
@@ -61,6 +61,18 @@ describe('shortcut dispatch', () => {
     } finally {
       unregister()
       input.remove()
+    }
+  })
+
+  it('swallows async promise rejections from registered command handlers', async () => {
+    const run = vi.fn().mockRejectedValue(new Error('async boom'))
+    const unregister = registerCommand('search.toggle', run)
+    try {
+      expect(executeCommand('search.toggle')).toBe(true)
+      expect(run).toHaveBeenCalledOnce()
+      await Promise.resolve()
+    } finally {
+      unregister()
     }
   })
 })

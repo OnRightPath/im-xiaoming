@@ -21,13 +21,30 @@ export class PartialUploadError extends Error {
   }
 }
 
-export function uploadError(status: number, data: any): Error {
-  const message = data?.error || `HTTP ${status}`
-  if (data?.partial === true && Array.isArray(data.uploaded)) {
-    const files: UploadedFile[] = data.uploaded.filter((f: UploadedFile) =>
-      f && typeof f.name === 'string' && typeof f.path === 'string' && f.path && Number.isFinite(f.size))
+function isUploadedFile(value: unknown): value is UploadedFile {
+  if (!value || typeof value !== 'object') return false
+  const f = value as Record<string, unknown>
+  return (
+    typeof f.name === 'string' &&
+    typeof f.path === 'string' &&
+    Boolean(f.path) &&
+    typeof f.size === 'number' &&
+    Number.isFinite(f.size)
+  )
+}
+
+export function uploadError(status: number, data: unknown): Error {
+  const rec = data && typeof data === 'object' ? (data as Record<string, unknown>) : null
+  const message =
+    rec && typeof rec.error === 'string' && rec.error ? rec.error : `HTTP ${status}`
+  if (rec?.partial === true && Array.isArray(rec.uploaded)) {
+    const files: UploadedFile[] = rec.uploaded.filter(isUploadedFile)
     if (files.length) {
-      return new PartialUploadError(message, files, data.journalFailed === true || files.some(f => f.journalFailed))
+      return new PartialUploadError(
+        message,
+        files,
+        rec.journalFailed === true || files.some((f) => f.journalFailed),
+      )
     }
   }
   return new Error(message)

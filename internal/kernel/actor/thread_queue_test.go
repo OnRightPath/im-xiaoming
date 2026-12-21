@@ -1030,3 +1030,115 @@ func TestFailedSessionWriteLeavesGuidesUnsent(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "new", th.ACPSessions["a1"])
 }
+
+func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
+	t.Run("idle_reset_leaves_no_map_entries", func(t *testing.T) {
+		r, _, _, tc, _ := newQueueTestEnv(t, &queueTestTransport{})
+		key := runKey(tc.UserID, "th-idle")
+		r.mu.Lock()
+		r.pendingAutoTitle[key] = "fallback"
+		r.mu.Unlock()
+
+		r.ResetThread(tc, "th-idle")
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		require.NotContains(t, r.sessionGen, key)
+		require.NotContains(t, r.pendingAutoTitle, key)
+	})
+
+	t.Run("active_reset_prunes_sessionGen_after_turn_retires", func(t *testing.T) {
+		inTurn := make(chan struct{})
+		releaseTurn := make(chan struct{})
+		tr := &queueTestTransport{
+			run: func(ctx context.Context, req RunRequest) (*RunResult, error) {
+				close(inTurn)
+				<-releaseTurn
+				return &RunResult{ACPSessionID: "stale", StopReason: "end_turn"}, nil
+			},
+		}
+		r, j, _, tc, _ := newQueueTestEnv(t, tr)
+		_, err := j.Append(tc, journal.EventThreadCreated, "ws", "th-active", "", "sys", projection.ThreadView{
+			ID: "th-active", WorkspaceID: "ws", Title: "新对话", Kind: "direct", AgentID: "a1",
+		})
+		require.NoError(t, err)
+		key := runKey(tc.UserID, "th-active")
+
+		require.NoError(t, r.SendMessage(tc, "th-active", "inspect server logs", false))
+		<-inTurn
+
+		r.ResetThread(tc, "th-active")
+		r.mu.Lock()
+		gen := r.sessionGen[key]
+		_, hasPending := r.pendingAutoTitle[key]
+		r.mu.Unlock()
+		require.EqualValues(t, 1, gen, "active reset must bump sessionGen while turn is in-flight")
+		require.False(t, hasPending, "reset must clear pendingAutoTitle immediately")
+
+		close(releaseTurn)
+		require.Eventually(t, func() bool {
+			return !r.IsThreadActive(tc.UserID, "th-active")
+		}, 3*time.Second, 10*time.Millisecond)
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		require.NotContains(t, r.sessionGen, key, "retiring active worker must prune sessionGen")
+		require.NotContains(t, r.pendingAutoTitle, key)
+	})
+
+	t.Run("failed_and_cancelled_turns_clear_pendingAutoTitle", func(t *testing.T) {
+		for _, tcCase := range []struct {
+			name string
+			run  func(context.Context, RunRequest) (*RunResult, error)
+		}{
+			{
+				name: "error",
+				run: func(context.Context, RunRequest) (*RunResult, error) {
+					return nil, fmt.Errorf("transport failure")
+				},
+			},
+			{
+				name: "cancelled",
+				run: func(context.Context, RunRequest) (*RunResult, error) {
+					return &RunResult{StopReason: "cancelled"}, nil
+				},
+			},
+		} {
+			t.Run(tcCase.name, func(t *testing.T) {
+				r, j, _, tc, _ := newQueueTestEnv(t, &queueTestTransport{run: tcCase.run})
+				tid := "th-" + tcCase.name
+				_, err := j.Append(tc, journal.EventThreadCreated, "ws", tid, "", "sys", projection.ThreadView{
+					ID: tid, WorkspaceID: "ws", Title: "新对话", Kind: "direct", AgentID: "a1",
+				})
+				require.NoError(t, err)
+
+				require.NoError(t, r.SendMessage(tc, tid, "some initial prompt", false))
+				require.Eventually(t, func() bool {
+					return !r.IsThreadActive(tc.UserID, tid)
+				}, 3*time.Second, 10*time.Millisecond)
+
+				key := runKey(tc.UserID, tid)
+				r.mu.Lock()
+				_, hasPending := r.pendingAutoTitle[key]
+				_, hasGen := r.sessionGen[key]
+				r.mu.Unlock()
+				require.False(t, hasPending, "pendingAutoTitle must be cleared when turn ends with %s", tcCase.name)
+				require.False(t, hasGen)
+			})
+		}
+	})
+}
+
+func TestRuntime_CallableAgentsForThreadPropagatesStoreError(t *testing.T) {
+	r, _, p, tc, _ := newQueueTestEnv(t, &queueTestTransport{})
+	st, err := p.StateFor(tc.UserID)
+	require.NoError(t, err)
+	th, ok := st.GetThread("th")
+	require.True(t, ok)
+
+	require.NoError(t, r.control.Close())
+
+	agents, err := r.callableAgentsForThread(tc, th)
+	require.Error(t, err)
+	require.Nil(t, agents)
+}

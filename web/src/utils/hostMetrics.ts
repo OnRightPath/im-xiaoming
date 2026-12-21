@@ -1,5 +1,6 @@
 import { t as tr } from '@/i18n'
 import type { HostMetrics } from '@/kernel/types'
+import { formatUnitScale } from './formatters'
 
 export const MONITOR_POLL_MS = 2000
 export const MONITOR_MAX_SAMPLES = 45
@@ -20,39 +21,12 @@ export function isHostMetricsCacheFresh(): boolean {
   return hostMetricsCache.metrics !== null && Date.now() - hostMetricsCache.updatedAt < MONITOR_CACHE_FRESH_MS
 }
 
-export function pushMetricSample(arr: number[], val: number, maxSamples = MONITOR_MAX_SAMPLES): void {
-  arr.push(Number.isFinite(val) ? Math.max(0, val) : 0)
-  if (arr.length > maxSamples) {
-    arr.splice(0, arr.length - maxSamples)
-  }
-}
-
 export function appendMetricSample(arr: number[], val: number, maxSamples = MONITOR_MAX_SAMPLES): number[] {
   const safeVal = Number.isFinite(val) ? Math.max(0, val) : 0
   if (arr.length < maxSamples) {
     return [...arr, safeVal]
   }
   return [...arr.slice(arr.length - maxSamples + 1), safeVal]
-}
-
-export function recordHostMetricsSample(
-  data: HostMetrics,
-  cpu: number[],
-  mem: number[],
-  netRx: number[],
-  netTx: number[],
-): void {
-  pushMetricSample(cpu, data.cpu?.totalPct ?? 0)
-  pushMetricSample(mem, data.memory?.usedPct ?? 0)
-  pushMetricSample(netRx, data.network?.rxBytesPerSec ?? 0)
-  pushMetricSample(netTx, data.network?.txBytesPerSec ?? 0)
-
-  hostMetricsCache.updatedAt = Date.now()
-  hostMetricsCache.metrics = data
-  hostMetricsCache.cpu = [...cpu]
-  hostMetricsCache.mem = [...mem]
-  hostMetricsCache.netRx = [...netRx]
-  hostMetricsCache.netTx = [...netTx]
 }
 
 export function recordHostMetricsSampleImmutable(
@@ -77,44 +51,23 @@ export function recordHostMetricsSampleImmutable(
   return { cpu: nextCpu, mem: nextMem, netRx: nextNetRx, netTx: nextNetTx }
 }
 
+const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const
+const RATE_UNITS = ['B/s', 'KB/s', 'MB/s', 'GB/s'] as const
+const BIT_RATE_UNITS = ['bps', 'Kbps', 'Mbps', 'Gbps'] as const
+
 export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
-  let v = bytes
-  let u = 0
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024
-    u++
-  }
-  const digits = u === 0 ? 0 : v >= 100 ? 0 : v >= 10 ? 1 : 2
-  return `${v.toFixed(digits)} ${units[u]}`
+  return formatUnitScale(bytes, BYTE_UNITS, 1024)
 }
 
 export function formatRate(bps: number): string {
   if (!Number.isFinite(bps) || bps < 1) return '0 B/s'
-  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s']
-  let v = bps
-  let u = 0
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024
-    u++
-  }
-  const digits = u === 0 ? 0 : v >= 100 ? 0 : v >= 10 ? 1 : 2
-  return `${v.toFixed(digits)} ${units[u]}`
+  return formatUnitScale(bps, RATE_UNITS, 1024)
 }
 
 export function formatBitsRate(bps: number): string {
   const bits = Math.max(0, (Number.isFinite(bps) ? bps : 0) * 8)
   if (bits < 1000) return `${Math.round(bits)} bps`
-  const units = ['bps', 'Kbps', 'Mbps', 'Gbps']
-  let v = bits
-  let u = 0
-  while (v >= 1000 && u < units.length - 1) {
-    v /= 1000
-    u++
-  }
-  const digits = v >= 100 ? 0 : v >= 10 ? 1 : 2
-  return `${v.toFixed(digits)} ${units[u]}`
+  return formatUnitScale(bits, BIT_RATE_UNITS, 1000)
 }
 
 export function formatUptime(sec: number): string {

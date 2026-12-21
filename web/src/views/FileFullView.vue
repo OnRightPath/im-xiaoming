@@ -20,7 +20,9 @@ import { apiGet, dispatchCommand, isAbortError } from '@/kernel/protocol'
 import { renderMarkdown } from '@/kernel/markdown'
 import type { FileNode } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { fileDownloadUrl, formatFileBytes } from '@/utils/fileRenderers'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 import { queryFile, useCodeLines, useFilePreview } from '@/surfaces/useFilePreview'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 import { useShortcutPreferences } from '@/shortcuts/preferences'
@@ -54,7 +56,7 @@ const showSource = ref(Boolean(targetLine.value))
 const editMode = ref(false)
 const dirty = ref(false)
 const saving = ref(false)
-const copied = ref(false)
+const { copied, copy: copyWithFeedback } = useCopyFeedback(1500)
 const readerEl = ref<HTMLElement | null>(null)
 
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(currentPath.value))
@@ -62,7 +64,6 @@ const { lineChunks, highlightedLines } = useCodeLines(
   () => content.value, () => currentPath.value, () => isMarkdown.value && !showSource.value,
 )
 let loadSeq = 0
-let copiedTimer: ReturnType<typeof setTimeout> | undefined
 const saveError = ref('')
 let loadAbortCtrl: AbortController | null = null
 
@@ -144,9 +145,9 @@ async function loadPath(pathToLoad = currentPath.value, lineToJump = targetLine.
         row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       })
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     if (isAbortError(e) || seq !== loadSeq) return
-    error.value = e?.message || tr("无法加载文件")
+    error.value = extractErrorMessage(e, tr("无法加载文件"))
   } finally {
     if (loadAbortCtrl === ctrl) loadAbortCtrl = null
     if (seq === loadSeq) {
@@ -173,8 +174,8 @@ async function saveFile() {
     if (seq !== loadSeq) return
     baseVersion.value = saved.version
     dirty.value = content.value !== submitted
-  } catch (e: any) {
-    if (seq === loadSeq) saveError.value = e?.message || tr("保存失败")
+  } catch (e: unknown) {
+    if (seq === loadSeq) saveError.value = extractErrorMessage(e, tr("保存失败"))
   } finally {
     saving.value = false
   }
@@ -182,12 +183,7 @@ async function saveFile() {
 
 async function copyPath() {
   const loc = targetLine.value ? `${currentPath.value}:${targetLine.value}` : currentPath.value
-  const seq = loadSeq
-  await navigator.clipboard?.writeText(loc).catch(() => {})
-  if (seq !== loadSeq) return
-  copied.value = true
-  clearTimeout(copiedTimer)
-  copiedTimer = setTimeout(() => { copied.value = false }, 1500)
+  await copyWithFeedback(loc)
 }
 
 function goUpDir() {
@@ -239,7 +235,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   loadSeq++
-  clearTimeout(copiedTimer)
   loadAbortCtrl?.abort()
   unregisterSaveShortcut?.()
   stopShortcutPrefs()
@@ -381,7 +376,6 @@ onBeforeUnmount(() => {
 
       <ArchiveSurface
         v-else-if="kind === 'archive'"
-        :file-path="currentPath"
         :file-size="fileSize"
         :raw-url="rawUrl"
         :archive="archiveListing"

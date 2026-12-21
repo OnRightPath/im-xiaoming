@@ -1,10 +1,4 @@
-export function formatFileBytes(n = 0): string {
-  if (!n || n < 0) return '0 B'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
+export { formatFileBytes } from './formatters'
 
 export function fileDownloadUrl(workspaceId: string, path: string): string {
   const params = new URLSearchParams({ workspaceId, path, download: '1' })

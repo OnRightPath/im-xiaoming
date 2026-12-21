@@ -60,17 +60,8 @@ func (req RunRequest) IsStandardChat() bool {
 }
 
 func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord, cwd, userTurnID, turnID, prompt string, callablePeers []*store.AgentRecord, relay *relayTurnContext) (turnPrompts, error) {
-	acpSID := ""
-	explicitAgentSession := false
-	if th.ACPSessions != nil {
-		if sid := th.ACPSessions[ag.ID]; sid != "" {
-			acpSID = sid
-			explicitAgentSession = true
-		}
-	}
-	if acpSID == "" && th.Kind != "group" && ag.ID == th.AgentID && th.ACPSessionID != "" {
-		acpSID = th.ACPSessionID
-	}
+	acpSID := th.SessionIDFor(ag.ID)
+	explicitAgentSession := th.ACPSessions[ag.ID] != ""
 
 	st, err := r.proj.StateFor(tc.UserID)
 	if err != nil {

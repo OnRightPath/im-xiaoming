@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { onBeforeUnmount, ref } from 'vue'
-import { Globe, Lock, Pencil, Plug, Terminal, Trash2 } from 'lucide-vue-next'
+import { Globe, Pencil, Plug, Terminal, Trash2 } from 'lucide-vue-next'
 import type { MCPServer } from '@/kernel/types'
+import { useConfirmAction } from '@/utils/useConfirmAction'
 import GlassSwitch from './GlassSwitch.vue'
 
 defineProps<{
@@ -16,51 +16,16 @@ const emit = defineEmits<{
   delete: [id: string]
 }>()
 
-const confirmDeleteId = ref('')
-let confirmTimer: ReturnType<typeof setTimeout> | null = null
+const confirmDelete = useConfirmAction(3200)
+const confirmDeleteId = confirmDelete.armedId
 
 function requestDelete(id: string) {
-  if (confirmDeleteId.value === id) {
-    confirmDeleteId.value = ''
-    if (confirmTimer) clearTimeout(confirmTimer)
-    emit('delete', id)
-    return
-  }
-  confirmDeleteId.value = id
-  if (confirmTimer) clearTimeout(confirmTimer)
-  confirmTimer = setTimeout(() => {
-    confirmDeleteId.value = ''
-    confirmTimer = null
-  }, 3200)
+  confirmDelete.armOrConfirm(id, () => emit('delete', id))
 }
-
-onBeforeUnmount(() => {
-  if (confirmTimer) clearTimeout(confirmTimer)
-})
 </script>
 
 <template>
   <div class="set-stack">
-    <!-- Kernel-managed privacy-exec info banner -->
-    <div class="set-group">
-      <div class="set-row">
-        <div class="set-row-left">
-          <span class="set-icon-plinth">
-            <Lock :size="16" />
-          </span>
-          <div class="set-row-body">
-            <div class="set-row-title-line">
-              <span class="set-row-title">privacy-exec</span>
-              <span class="set-tag accent">{{ tr('内核托管') }}</span>
-            </div>
-            <div class="set-row-sub">
-              {{ tr('隐私保护开启时由内核自动注入所有会话，用于在隔离进程内安全还原敏感占位符') }}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <div v-if="servers.length > 0" class="set-group">
       <div
         v-for="m in servers"

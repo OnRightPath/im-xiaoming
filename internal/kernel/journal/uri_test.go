@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"im-xiaoming/internal/pkg/sqliteutil"
 )
 
 func queryMainDBFile(t *testing.T, db *sql.DB) string {
@@ -56,8 +58,8 @@ func TestJournal_SpecialCharsPathIsolatesTenants(t *testing.T) {
 			file1 := queryMainDBFile(t, tl1.db)
 			file2 := queryMainDBFile(t, tl2.db)
 			require.NotEqual(t, file1, file2, "tenants must resolve to distinct SQLite database files")
-			require.True(t, sameCanonicalPath(file1, filepath.Join(dataDir, "tenants", "u1", "journal.db")), "unexpected u1 db path: %s", file1)
-			require.True(t, sameCanonicalPath(file2, filepath.Join(dataDir, "tenants", "u2", "journal.db")), "unexpected u2 db path: %s", file2)
+			require.True(t, sqliteutil.SameCanonicalPath(file1, filepath.Join(dataDir, "tenants", "u1", "journal.db")), "unexpected u1 db path: %s", file1)
+			require.True(t, sqliteutil.SameCanonicalPath(file2, filepath.Join(dataDir, "tenants", "u2", "journal.db")), "unexpected u2 db path: %s", file2)
 
 			// Verify pragmas were applied properly through the escaped URI.
 			var mode string

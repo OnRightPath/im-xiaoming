@@ -11,8 +11,6 @@ import (
 )
 
 func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
-	t.Setenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE", "false")
-	t.Setenv("IM_XIAOMING_PRIVACY_ENABLED", "true")
 
 	dataDir := t.TempDir()
 	buildCfg := func() config.Config {
@@ -22,7 +20,6 @@ func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
 		cfg.StudioAgentBin = "/bin/true"
 		cfg.BootstrapAdmin = "admin"
 		cfg.BootstrapPass = "secret123"
-		cfg.PrivacyEnabled = true
 		cfg.ACPIdleTTL = 10 * time.Minute
 		cfg.ThreadAutoArchiveDays = 15
 		cfg.NonAdminAuthPolicy = "isolated"
@@ -57,15 +54,12 @@ func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
 	}
 
 	// Non-admin must be rejected.
-	if _, err := c1.Workbench.Dispatch(context.Background(), memberTC, "admin.system.update", json.RawMessage(`{"privacyEnabled":false}`)); err == nil {
+	if _, err := c1.Workbench.Dispatch(context.Background(), memberTC, "admin.system.update", json.RawMessage(`{"acpIdleMinutes":5}`)); err == nil {
 		t.Fatalf("expected non-admin admin.system.update to fail")
 	}
 
 	// Admin updates all system settings.
 	res, err := c1.Workbench.Dispatch(context.Background(), adminTC, "admin.system.update", json.RawMessage(`{
-		"privacyEnabled": false,
-		"privacyFailClosed": true,
-		"privacyFUSENER": true,
 		"acpIdleMinutes": 5,
 		"threadAutoArchiveDays": 7,
 		"nonAdminAuthPolicy": "shared-ro"
@@ -74,15 +68,6 @@ func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
 		t.Fatalf("admin.system.update failed: %v", err)
 	}
 
-	if c1.Privacy.Enabled() {
-		t.Fatalf("expected Privacy.Enabled() == false after hot update")
-	}
-	if !c1.Privacy.FailClosed() {
-		t.Fatalf("expected Privacy.FailClosed() == true after hot update")
-	}
-	if !c1.ACP.PrivacyFUSENER() {
-		t.Fatalf("expected ACP.PrivacyFUSENER() == true after hot update")
-	}
 	if c1.ACP.IdleTTL() != 5*time.Minute {
 		t.Fatalf("expected ACP.IdleTTL() == 5m, got %v", c1.ACP.IdleTTL())
 	}
@@ -94,7 +79,7 @@ func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
 	}
 
 	sysMap, _ := res["system"].(map[string]any)
-	if sysMap["privacyEnabled"] != false || sysMap["acpIdleMinutes"] != 5 || sysMap["threadAutoArchiveDays"] != 7 {
+	if sysMap["acpIdleMinutes"] != 5 || sysMap["threadAutoArchiveDays"] != 7 {
 		t.Fatalf("unexpected system snapshot: %+v", sysMap)
 	}
 
@@ -112,15 +97,6 @@ func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
 	}
 	defer c2.Close()
 
-	if c2.Privacy.Enabled() {
-		t.Fatalf("expected persisted privacyEnabled=false after restart")
-	}
-	if !c2.Privacy.FailClosed() {
-		t.Fatalf("expected persisted privacyFailClosed=true after restart")
-	}
-	if !c2.ACP.PrivacyFUSENER() {
-		t.Fatalf("expected persisted privacyFUSENER=true after restart")
-	}
 	if c2.ACP.IdleTTL() != 5*time.Minute {
 		t.Fatalf("expected persisted acpIdleTTL=5m after restart, got %v", c2.ACP.IdleTTL())
 	}
@@ -131,11 +107,4 @@ func TestAdminSystemSettings_HotUpdateAndPersistAcrossRestart(t *testing.T) {
 		t.Fatalf("expected persisted nonAdminAuthPolicy=shared-ro after restart, got %s", c2.ACP.NonAdminAuthPolicy())
 	}
 
-	// Re-enable global privacy live without restart.
-	if _, err := c2.Workbench.Dispatch(context.Background(), adminTC, "admin.system.update", json.RawMessage(`{"privacyEnabled":true}`)); err != nil {
-		t.Fatalf("re-enable privacy failed: %v", err)
-	}
-	if !c2.Privacy.Enabled() {
-		t.Fatalf("expected Privacy.Enabled() == true after re-enable")
-	}
 }

@@ -65,20 +65,6 @@ describe('SettingsModal dual-island workspace settings', () => {
           pricingSync: { source: 'llmapiprices.xyz', intervalHours: 6 },
           sandbox: { bwrapAvailable: true, mode: 'bwrap' },
           system: {
-            privacyEnabled: true,
-            privacyFailClosed: false,
-            privacyFUSENER: false,
-            privacyActiveUsers: 2,
-            privacyTotalUsers: 2,
-            privacyContainer: {
-              managed: true,
-              containerName: 'im-xiaoming-pasteguard',
-              exists: true,
-              running: true,
-              state: 'running',
-              restartPolicy: 'unless-stopped',
-              memoryUsage: '1.54GiB',
-            },
             acpIdleMinutes: 10,
             acpActiveConnections: 2,
             acpInFlightConnections: 0,
@@ -217,88 +203,6 @@ describe('SettingsModal dual-island workspace settings', () => {
     wrapper.unmount()
   })
 
-  it('toggles privacy protection from account pane and syncs with kernel diagnostic pane', async () => {
-    const auth = useAuthStore()
-    const studio = useStudioStore()
-    auth.user = {
-      id: 1,
-      username: 'alice',
-      displayName: 'Alice',
-      role: 'admin',
-      disabled: false,
-      workspaceRoot: '/home/alice/projects/alice',
-      skillsRoot: '/home/alice/.im-xiaoming/skills/alice',
-      allowedAgents: ['*'],
-      quotaLimit2h: 0,
-      quotaLimitDay: 20,
-      privacyEnabled: true,
-    }
-    studio.kernelInfo = {
-      privacy: {
-        enabled: true,
-        serverEnabled: true,
-        userEnabled: true,
-        healthy: true,
-      },
-    }
-
-    dispatchCommandMock.mockImplementation((type: string, payload: any) => {
-      if (type === 'user.privacy.set') {
-        const enabled = Boolean(payload?.enabled)
-        return Promise.resolve({
-          ok: true,
-          privacyEnabled: enabled,
-          privacy: {
-            enabled,
-            serverEnabled: true,
-            userEnabled: enabled,
-            healthy: enabled,
-          },
-        })
-      }
-      return Promise.resolve({})
-    })
-
-    const wrapper = mount(SettingsModal)
-    await flushPromises()
-
-    const privacySwitch = wrapper.find('button[aria-label="切换隐私保护"]')
-    expect(privacySwitch.exists()).toBe(true)
-    expect(privacySwitch.attributes('aria-checked')).toBe('true')
-    expect(wrapper.text()).toContain('PasteGuard 运行中')
-
-    // Turn privacy OFF from account pane
-    await privacySwitch.trigger('click')
-    await flushPromises()
-
-    expect(dispatchCommandMock).toHaveBeenCalledWith('user.privacy.set', { enabled: false })
-    expect(privacySwitch.attributes('aria-checked')).toBe('false')
-    expect(wrapper.text()).toContain('已关闭')
-    expect(auth.user?.privacyEnabled).toBe(false)
-
-    // Switch to kernel diagnostic pane and verify synced state, then turn ON again
-    const kernelBtn = wrapper.findAll('.set-nav-item').find((el) => el.text().includes('内核诊断'))
-    await kernelBtn!.trigger('click')
-    await vi.waitFor(() => {
-      expect(wrapper.find('button[aria-label="切换隐私保护"]').exists()).toBe(true)
-    })
-
-    const kernelSwitch = wrapper.find('button[aria-label="切换隐私保护"]')
-    expect(kernelSwitch.exists()).toBe(true)
-    expect(kernelSwitch.attributes('aria-checked')).toBe('false')
-    expect(wrapper.text()).toContain('已关闭')
-
-    await kernelSwitch.trigger('click')
-    await flushPromises()
-
-    expect(dispatchCommandMock).toHaveBeenCalledWith('user.privacy.set', { enabled: true })
-    expect(kernelSwitch.attributes('aria-checked')).toBe('true')
-    expect(wrapper.text()).toContain('PasteGuard 运行中')
-    expect(auth.user?.privacyEnabled).toBe(true)
-
-    wrapper.unmount()
-  })
-
   it('requires confirmation to delete an ordinary member and keeps the row on failure', async () => {
     const { users } = await apiGetMock('/api/query/admin/overview')
     useAuthStore().user = users[0]
@@ -308,7 +212,7 @@ describe('SettingsModal dual-island workspace settings', () => {
     const wrapper = mount(SettingsModal)
     await flushPromises()
     await wrapper.findAll('.set-nav-item').find(el => el.text().includes('系统管理'))!.trigger('click')
-    await vi.waitFor(() => expect(wrapper.text()).toContain('全局隐私引擎'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('资源与生命周期'))
     await wrapper.findAll('button[role="tab"]').find(el => el.text().includes('家庭组'))!.trigger('click')
 
     expect(wrapper.findAll('.user-item .set-del-btn')).toHaveLength(1)
@@ -339,9 +243,8 @@ describe('SettingsModal dual-island workspace settings', () => {
     wrapper.unmount()
   })
 
-  it('manages global privacy engine and family group inside admin system tab', async () => {
+  it('manages resource settings and family group inside admin system tab', async () => {
     const auth = useAuthStore()
-    const studio = useStudioStore()
     auth.user = {
       id: 1,
       username: 'alice',
@@ -353,60 +256,7 @@ describe('SettingsModal dual-island workspace settings', () => {
       allowedAgents: ['*'],
       quotaLimit2h: 0,
       quotaLimitDay: 20,
-      privacyEnabled: true,
     }
-    studio.kernelInfo = {
-      privacy: {
-        enabled: true,
-        serverEnabled: true,
-        userEnabled: true,
-        healthy: true,
-      },
-    }
-
-    dispatchCommandMock.mockImplementation((type: string, payload: any) => {
-      if (type === 'admin.system.update') {
-        const nextEnabled = Boolean(payload?.privacyEnabled)
-        return Promise.resolve({
-          ok: true,
-          system: {
-            privacyEnabled: nextEnabled,
-            privacyFailClosed: false,
-            privacyFUSENER: false,
-            privacyActiveUsers: 2,
-            privacyTotalUsers: 2,
-            privacyContainer: {
-              managed: true,
-              containerName: 'im-xiaoming-pasteguard',
-              exists: true,
-              running: nextEnabled,
-              state: nextEnabled ? 'running' : 'exited',
-              restartPolicy: nextEnabled ? 'unless-stopped' : 'no',
-            },
-            acpIdleMinutes: 10,
-            acpActiveConnections: 0,
-            acpInFlightConnections: 0,
-            threadAutoArchiveDays: 15,
-            nonAdminAuthPolicy: 'shared-ro',
-          },
-          privacy: {
-            enabled: nextEnabled,
-            serverEnabled: nextEnabled,
-            userEnabled: nextEnabled,
-            healthy: nextEnabled,
-          },
-        })
-      }
-      if (type === 'admin.system.reclaim') {
-        return Promise.resolve({
-          ok: true,
-          evictedConnections: 2,
-          evictedJournals: 1,
-        })
-      }
-      return Promise.resolve({})
-    })
-
     const wrapper = mount(SettingsModal)
     await flushPromises()
 
@@ -415,24 +265,11 @@ describe('SettingsModal dual-island workspace settings', () => {
     expect(sysBtn).toBeTruthy()
     await sysBtn!.trigger('click')
     await vi.waitFor(() => {
-      expect(wrapper.text()).toContain('全局隐私引擎')
+      expect(wrapper.text()).toContain('资源与生命周期')
     })
 
-    expect(wrapper.text()).toContain('全局隐私引擎')
-    expect(wrapper.text()).toContain('容器运行中 · 1.54GiB')
     expect(wrapper.text()).toContain('家庭组')
     expect(wrapper.text()).not.toContain('多租户')
-
-    // Toggle global privacy engine OFF
-    const globalSwitch = wrapper.find('button[aria-label="切换全局隐私引擎"]')
-    expect(globalSwitch.attributes('aria-checked')).toBe('true')
-    await globalSwitch.trigger('click')
-    await flushPromises()
-
-    expect(dispatchCommandMock).toHaveBeenCalledWith('admin.system.update', { privacyEnabled: false })
-    expect(globalSwitch.attributes('aria-checked')).toBe('false')
-    expect(wrapper.text()).toContain('容器已停止')
-    expect(studio.kernelInfo.privacy?.serverEnabled).toBe(false)
 
     // Switch to Family Group sub-tab inside System Management
     const familyTab = wrapper.findAll('button[role="tab"]').find((el) => el.text().includes('家庭组'))

@@ -18,8 +18,6 @@ import (
 
 	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/actor"
-	"im-xiaoming/internal/kernel/privacy"
-	"im-xiaoming/internal/kernel/privacyfs"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -42,8 +40,6 @@ type turnTrack struct {
 	tokenBaseOutput  int64
 	tokenBaseCached  int64
 	tokenBaseMissing bool
-	textUnmasker     *privacy.StreamUnmasker
-	thoughtUnmasker  *privacy.StreamUnmasker
 }
 
 func (t *turnTrack) snapshot() *actor.RunResult {
@@ -56,6 +52,19 @@ func (t *turnTrack) snapshot() *actor.RunResult {
 }
 
 type connClient struct {
+	// callbackMu pins the owner of host requests and stream events while an
+	// idle process changes threads. Never wait for callbacks under Adapter.mu.
+	callbackMu      sync.RWMutex
+	nativeMu        sync.Mutex
+	born            time.Time
+	pinned          bool // configuration rejected before prompt, keep only for same thread
+	retired         bool // protected by Adapter.mu
+	profile         actor.Profile
+	supportsClose   bool
+	previousSession string
+	owners          map[string]string // ACP session ID -> local thread, exclusive lease only
+	pendingCommands map[sdk.SessionId][]actor.SlashCommand
+
 	guest                 *isolated.Session
 	releaseGuest          func()
 	closeOnce             sync.Once
@@ -73,10 +82,6 @@ type connClient struct {
 	stderrBuf             *tailBuffer
 	pipeCloseOnce         sync.Once
 	rpc                   *sdk.ClientSideConnection
-	privacyWarning        string
-	privacyActive         bool
-	privacyMount          *privacyfs.Mount
-	privacyExecToken      string
 	nativeToken           string
 	sandboxed             bool
 	supportsLoad          bool
@@ -213,10 +218,6 @@ func (c *connClient) beginTurn(req actor.RunRequest) *turnTrack {
 	if useCodexPlan(req) {
 		t.codexPlan = &codexPlanStream{}
 	}
-	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-		t.textUnmasker = c.adapter.privacy.NewStreamUnmasker(req.Tenant.UserID, req.ThreadID)
-		t.thoughtUnmasker = c.adapter.privacy.NewStreamUnmasker(req.Tenant.UserID, req.ThreadID)
-	}
 	c.stateMu.Lock()
 	t.costBaseUSD = c.sessionCostUSD
 	t.costBaseMissing = c.sessionCostMissing
@@ -242,16 +243,6 @@ func (c *connClient) flushStream() {
 	if t.codexPlan != nil {
 		c.emitMessageText(t, t.codexPlan.flush())
 	}
-	if t.thoughtUnmasker != nil {
-		if tail := t.thoughtUnmasker.Flush(); tail != "" {
-			c.emit(actor.StreamEvent{Type: "thought_delta", Data: map[string]string{"text": tail}})
-		}
-	}
-	if t.textUnmasker != nil {
-		if tail := t.textUnmasker.Flush(); tail != "" {
-			c.emit(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": tail}})
-		}
-	}
 }
 
 func (c *connClient) endTurn() {
@@ -263,44 +254,17 @@ func (c *connClient) endTurn() {
 	c.stateMu.Unlock()
 }
 
-func (c *connClient) ensureSession(ctx context.Context, req actor.RunRequest) (string, bool, error) {
-	if existing := c.sessionIDValue(); existing != "" {
-		if req.ACPSessionID != "" && req.ACPSessionID == existing {
-			return existing, false, nil
-		}
-		c.stateMu.Lock()
-		c.meta.Commands = nil
-		c.stateMu.Unlock()
-	}
-	mcps := c.sessionMCPServers()
-
-	if req.ACPSessionID != "" && c.supportsLoad {
-		if resp, err := c.rpc.LoadSession(ctx, sdk.LoadSessionRequest{
-			SessionId:  sdk.SessionId(req.ACPSessionID),
-			Cwd:        c.cwd,
-			McpServers: mcps,
-		}); err == nil {
-			c.installSession(req.ACPSessionID, resp.Modes, resp.ConfigOptions, true)
-			return req.ACPSessionID, false, nil
-		}
-	}
-	resp, err := c.rpc.NewSession(ctx, sdk.NewSessionRequest{
-		Cwd:        c.cwd,
-		McpServers: mcps,
-	})
-	if err != nil {
-		return "", false, err
-	}
-	sid := string(resp.SessionId)
-	c.installSession(sid, resp.Modes, resp.ConfigOptions, false)
-	return sid, true, nil
-}
-
 // Both load and new return session-specific defaults. Never carry settings
 // from a previous session on the same subprocess into the new one.
 func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState, options []sdk.SessionConfigOption, resumed bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	c.meta.Commands = c.pendingCommands[sdk.SessionId(sid)]
+	c.pendingCommands = nil
+	if c.meta.Commands != nil && c.commandsReady != nil {
+		close(c.commandsReady)
+		c.commandsReady = nil
+	}
 	c.meta.Modes = nil
 	c.meta.CurrentMode = ""
 	c.meta.ConfigOptions = nil
@@ -329,16 +293,23 @@ func (c *connClient) installSession(sid string, modeState *sdk.SessionModeState,
 		c.meta.Modes = modes
 	}
 	if len(options) > 0 {
-		c.meta.ConfigOptions = extractConfigOptions(options)
-		if modelID := findModelConfigOptionID(c.meta); modelID != "" {
-			if liveModel := findConfigOptionCurrentValue(c.meta, modelID); liveModel != "" {
-				c.appliedModel = liveModel
-			}
+		c.applyConfigOptionsLocked(extractConfigOptions(options))
+	}
+}
+
+func (c *connClient) applyConfigOptionsLocked(options []actor.ConfigOption) {
+	if c.meta == nil {
+		return
+	}
+	c.meta.ConfigOptions = options
+	if modelID := findModelConfigOptionID(c.meta); modelID != "" {
+		if liveModel := findConfigOptionCurrentValue(c.meta, modelID); liveModel != "" {
+			c.appliedModel = liveModel
 		}
-		if effortID := findEffortConfigOptionID(c.meta); effortID != "" {
-			if liveEffort := findConfigOptionCurrentValue(c.meta, effortID); liveEffort != "" {
-				c.appliedEffort = liveEffort
-			}
+	}
+	if effortID := findEffortConfigOptionID(c.meta); effortID != "" {
+		if liveEffort := findConfigOptionCurrentValue(c.meta, effortID); liveEffort != "" {
+			c.appliedEffort = liveEffort
 		}
 	}
 }
@@ -395,6 +366,8 @@ func (c *connClient) hostToolsEnabled() bool {
 }
 
 func (c *connClient) sessionMCPServers() []sdk.McpServer {
+	c.nativeMu.Lock()
+	defer c.nativeMu.Unlock()
 	if !c.hostToolsEnabled() {
 		return []sdk.McpServer{}
 	}
@@ -407,7 +380,7 @@ func (c *connClient) sessionMCPServers() []sdk.McpServer {
 		if list, err := c.adapter.controlStore().ListMCPServersForAgent(agentID); err == nil {
 			servers = make([]sdk.McpServer, 0, len(list)+1)
 			for _, m := range list {
-				if m == nil || !m.Enabled || (c.nativeToken != "" && m.ID == "im-xiaoming") || (c.privacyExecToken != "" && m.ID == "privacy-exec") {
+				if m == nil || !m.Enabled || (c.nativeToken != "" && m.ID == "im-xiaoming") {
 					continue
 				}
 				switch strings.ToLower(strings.TrimSpace(m.Transport)) {
@@ -460,20 +433,13 @@ func (c *connClient) sessionMCPServers() []sdk.McpServer {
 	if servers == nil {
 		servers = []sdk.McpServer{}
 	}
-	if c.adapter != nil && c.adapter.privacyExec != nil && (c.nativeToken != "" || c.privacyExecToken != "") {
-		sock := c.adapter.privacyExec.SocketPath()
+	if c.nativeToken != "" && c.adapter != nil && c.adapter.nativeBroker != nil {
+		sock := c.adapter.nativeBroker.SocketPath()
 		if self, err := os.Executable(); err == nil && sock != "" {
-			add := func(name, subcommand, prefix, token string) {
-				if token == "" {
-					return
-				}
-				servers = append(servers, sdk.McpServer{Stdio: &sdk.McpServerStdio{
-					Name: name, Command: self, Args: []string{subcommand},
-					Env: []sdk.EnvVariable{{Name: prefix + "_SOCK", Value: sock}, {Name: prefix + "_TOKEN", Value: token}},
-				}})
-			}
-			add("im-xiaoming", "native-mcp", "IM_XIAOMING_NATIVE", c.nativeToken)
-			add("privacy-exec", "privacy-mcp", "IM_XIAOMING_PRIVACY_EXEC", c.privacyExecToken)
+			servers = append(servers, sdk.McpServer{Stdio: &sdk.McpServerStdio{
+				Name: "im-xiaoming", Command: self, Args: []string{"native-mcp"},
+				Env: []sdk.EnvVariable{{Name: "IM_XIAOMING_NATIVE_SOCK", Value: sock}, {Name: "IM_XIAOMING_NATIVE_TOKEN", Value: c.nativeToken}},
+			}})
 		}
 	}
 	return servers
@@ -629,13 +595,5 @@ func (c *connClient) shutdown() {
 		}
 	}
 
-	if c.privacyMount != nil {
-		_ = c.privacyMount.Close()
-	}
-	if c.privacyExecToken != "" && c.adapter != nil && c.adapter.privacyExec != nil {
-		c.adapter.privacyExec.RevokeSession(c.privacyExecToken)
-	}
-	if c.nativeToken != "" {
-		c.adapter.privacyExec.RevokeSession(c.nativeToken)
-	}
+	c.revokeNative()
 }

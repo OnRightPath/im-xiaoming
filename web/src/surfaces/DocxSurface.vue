@@ -16,7 +16,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-vue-next'
-import { dispatchCommand } from '@/kernel/protocol'
+import { dispatchCommand, isAbortError } from '@/kernel/protocol'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { extractCleanSelectionText } from '@/utils/selectionText'
 import { createSelectionCapture } from '@/utils/selectionCapture'
 import { groupDocxBlocks, type DocxBlock } from '@/utils/fileRenderers'
@@ -206,9 +207,9 @@ async function renderDocxLayout() {
     if (seq !== renderSeq) return
     measureViewport()
     measureNaturalPageWidth()
-  } catch (e: any) {
-    if (e?.name === 'AbortError' || seq !== renderSeq) return
-    renderError.value = e?.message || tr("Word 排版渲染失败")
+  } catch (e: unknown) {
+    if (isAbortError(e) || seq !== renderSeq) return
+    renderError.value = extractErrorMessage(e, tr("Word 排版渲染失败"))
   } finally {
     if (seq === renderSeq) {
       renderLoading.value = false

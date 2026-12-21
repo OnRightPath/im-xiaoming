@@ -4,30 +4,47 @@ import { dispatchCommand } from '@/kernel/protocol'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { t } from '@/i18n'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import TaskMetrics from './TaskMetrics.vue'
-import { attributionLabel, discard, episodeStep, resultLabel, returnToTask, type Episode } from './episode'
+import {
+  attributionLabel,
+  discard,
+  episodeMethodLabels,
+  episodeStep,
+  resultLabel,
+  returnToTask,
+  translateMapped,
+  type Episode,
+} from './episode'
 
 const props = defineProps<{ workspaceId: string; canAsk?: boolean; agendaId?: string; sourceId?: string }>()
 const emit = defineEmits<{ close: []; discuss: [text: string]; graph: [episode: Episode] }>()
 const stage = useStageStore()
 const studio = useStudioStore()
 const history = ref<Episode[]>([])
-const methods: Record<string, string> = { explain: '白板讲解', solve: '直接说结论', guide: '让我推一步', probe: '换条件试试', clarify: '核对前提', explore: '比较两种解释' }
 type Comparison = { method: string; trials: number; independent: number }
 const compared = ref('')
 const counts = ref<Comparison[]>([])
 async function compare(id: string) {
   if (compared.value === id) { compared.value = ''; return }
+  if (busy.value || disposed) return
+  const workspaceId = props.workspaceId
   busy.value = true
+  error.value = ''
   try {
     const res = await dispatchCommand<{ seq: number; comparisons: Comparison[] | null }>('learn.episode', {
-      action: 'compare', workspaceId: props.workspaceId, id,
+      action: 'compare', workspaceId, id,
     })
-    if (res.seq < latest) return
+    if (disposed || props.workspaceId !== workspaceId || res.seq < latest) return
     counts.value = res.comparisons || []
     compared.value = id
-  } catch (cause) { error.value = String(cause) }
-  finally { busy.value = false }
+  } catch (cause) {
+    if (!disposed && props.workspaceId === workspaceId) {
+      error.value = extractErrorMessage(cause, t('操作失败'))
+    }
+  } finally {
+    if (!disposed) busy.value = false
+  }
 }
 const before = ref<number>()
 const busy = ref(false)
@@ -49,19 +66,26 @@ watch(() => studio.projected.recentEvents.find(ev => ev.kind === 'learn.episode.
 
 async function load(older = false) {
   if (busy.value || disposed) return
+  const workspaceId = props.workspaceId
   busy.value = true
   error.value = ''
   try {
     const res = await dispatchCommand<{ history: Episode[]; seq: number; before?: number }>('learn.episode', {
-      workspaceId: props.workspaceId, action: props.agendaId ? 'review' : 'history', before: older ? before.value : undefined,
+      workspaceId, action: props.agendaId ? 'review' : 'history', before: older ? before.value : undefined,
       agendaId: props.agendaId, sourceId: props.sourceId,
     })
+    if (disposed || props.workspaceId !== workspaceId) return
     if (res.seq < latest) throw new Error(t('学习资料已变化，请重新核对。'))
     cursor.value = res.seq
     history.value = [...(older ? history.value : []), ...res.history]
     before.value = res.before
-  } catch (cause) { error.value = String(cause) }
-  finally { busy.value = false }
+  } catch (cause) {
+    if (!disposed && props.workspaceId === workspaceId) {
+      error.value = extractErrorMessage(cause, t('操作失败'))
+    }
+  } finally {
+    if (!disposed) busy.value = false
+  }
 }
 
 async function act(e: Episode, action: 'withdraw' | 'correct' | 'start' | 'back') {
@@ -86,7 +110,7 @@ async function act(e: Episode, action: 'withdraw' | 'correct' | 'start' | 'back'
     }
     await dispatchCommand('learn.episode', { action, workspaceId, id: e.id })
     history.value = []
-  } catch (cause) { error.value = String(cause); return }
+  } catch (cause) { error.value = extractErrorMessage(cause, t('操作失败')); return }
   finally { busy.value = false }
   await load()
 }
@@ -113,9 +137,9 @@ function toggle(event: Event) {
     <fieldset v-for="e in history" :key="e.id" :disabled="busy">
       <strong>{{ e.topic }} · {{ new Date(e.created).toLocaleDateString() }}</strong>
       <span v-if="e.origin.path">{{ e.origin.path }}{{ e.origin.line ? ' · ' + e.origin.line : '' }}</span>
-      <span v-if="e.first">{{ e.target?.path }} · {{ t(resultLabel[e.first.result]) }}</span>
+      <span v-if="e.first">{{ e.target?.path }} · {{ translateMapped(resultLabel, e.first.result) }}</span>
       <span v-if="e.rule">{{ t('第 {0} 行 · {1} · 将 {2} 改为 {3}', [e.target?.line, e.rule.order.join(' / '), e.rule.axis, e.rule.size]) }}</span>
-      <span>{{ t(attributionLabel[e.attribution]) }}{{ e.delayedChange ? ' · ' + t('间隔一天以上，换轴或换序后首次改对') : '' }}</span>
+      <span>{{ translateMapped(attributionLabel, e.attribution) }}{{ e.delayedChange ? ' · ' + t('间隔一天以上，换轴或换序后首次改对') : '' }}</span>
       <template v-if="e.hypothesis">
         <span>{{ t('待核对的推测') }} · {{ e.hypothesis.statement }}</span>
         <span>{{ e.hypothesis.probe }}</span>
@@ -128,7 +152,7 @@ function toggle(event: Event) {
       <button v-if="e.rule" @click="compare(e.id)">{{ t('查看隔日表现') }}</button>
       <template v-if="compared === e.id">
         <small v-if="!counts.length">{{ t('暂无可比较的记录') }}</small>
-        <small v-for="c in counts" :key="c.method">{{ t(methods[c.method]) }} · {{ t('首次改对 {0}/{1} 次', [c.independent, c.trials]) }}</small>
+        <small v-for="c in counts" :key="c.method">{{ translateMapped(episodeMethodLabels, c.method) }} · {{ t('首次改对 {0}/{1} 次', [c.independent, c.trials]) }}</small>
         <small>{{ t('只看本主题换轴或换序后 1 至 30 天内的独立尝试，不能据此确定教法效果。') }}</small>
       </template>
       <div>

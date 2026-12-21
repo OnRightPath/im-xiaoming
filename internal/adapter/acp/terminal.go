@@ -13,8 +13,6 @@ import (
 
 	sdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
-
-	"im-xiaoming/internal/kernel/sandbox"
 )
 
 const (
@@ -61,6 +59,26 @@ func trimUTF8End(b []byte) []byte {
 		}
 	}
 	return b
+}
+
+func truncateUTF8Tail(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	return string(trimUTF8Start([]byte(s[len(s)-maxBytes:])))
+}
+
+func truncateUTF8Prefix(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	return string(trimUTF8End([]byte(s[:maxBytes])))
 }
 
 func (b *tailBuffer) Write(p []byte) (int, error) {
@@ -194,36 +212,11 @@ func (c *connClient) CreateTerminal(_ context.Context, req sdk.CreateTerminalReq
 	cmdEnv := c.tc.SubprocessEnv(nil)
 	if c.adapter != nil && c.adapter.sandbox != nil {
 		if !c.tc.IsAdmin() {
-			var mounts []sandbox.MountSpec
-			if c.privacyMount != nil {
-				srcDir := c.privacyMount.SourceDir()
-				mounts = append(mounts, sandbox.MountSpec{
-					Src:      c.privacyMount.MountPoint(),
-					Dst:      srcDir,
-					ReadOnly: false,
-					Override: true,
-				})
-				if realSrc, err := filepath.EvalSymlinks(srcDir); err == nil && realSrc != "" && realSrc != srcDir {
-					mounts = append(mounts, sandbox.MountSpec{
-						Src:      c.privacyMount.MountPoint(),
-						Dst:      realSrc,
-						ReadOnly: false,
-						Override: true,
-					})
-				}
-			}
-			spec, err := c.adapter.sandbox.WrapCommandWithMounts(c.tc, dir, cmdBin, cmdArgs, nil, mounts)
+			spec, err := c.adapter.sandbox.WrapCommand(c.tc, dir, cmdBin, cmdArgs, nil)
 			if err != nil {
 				return sdk.CreateTerminalResponse{}, err
 			}
 			cmdBin, cmdArgs, cmdDir, cmdEnv = spec.Binary, spec.Args, spec.Dir, spec.Env
-		}
-		if c.privacyMount != nil && (c.tc.IsAdmin() || !c.adapter.sandbox.CanIsolate()) {
-			if overlaySpec, ok := c.adapter.sandbox.WrapOverlay(dir, c.privacyMount.MountPoint(), c.privacyMount.SourceDir(), cmdBin, cmdArgs, cmdEnv); ok {
-				cmdBin, cmdArgs, cmdDir, cmdEnv = overlaySpec.Binary, overlaySpec.Args, overlaySpec.Dir, overlaySpec.Env
-			} else {
-				return sdk.CreateTerminalResponse{}, errors.New("terminal PrivacyFS overlay unavailable")
-			}
 		}
 	}
 

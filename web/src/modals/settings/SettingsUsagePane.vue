@@ -3,6 +3,8 @@ import { t as tr } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChartColumn, ChevronDown, RefreshCw } from 'lucide-vue-next'
 import { apiGet } from '@/kernel/protocol'
+import { extractErrorMessage } from '@/utils/errorMessage'
+import { formatTokens, formatUsd as fmtUsd } from '@/utils/formatters'
 
 type Range = '24h' | '7d' | '30d' | 'all'
 
@@ -75,9 +77,9 @@ async function load() {
     const rep = await apiGet<Report>(`/api/query/admin/usage?range=${range.value}`)
     if (disposed || version !== loadVersion) return
     report.value = rep
-  } catch (e) {
+  } catch (e: unknown) {
     if (disposed || version !== loadVersion) return
-    error.value = e instanceof Error && e.message ? e.message : tr('用量统计加载失败')
+    error.value = extractErrorMessage(e, tr('用量统计加载失败'))
   } finally {
     if (!disposed && version === loadVersion) loading.value = false
   }
@@ -89,19 +91,6 @@ onBeforeUnmount(() => { disposed = true })
 
 function toggle(userId: number) {
   expanded.value = expanded.value === userId ? null : userId
-}
-
-function fmtUsd(v: number) {
-  if (!v) return '$0'
-  if (v < 0.01) return `$${v.toFixed(4)}`
-  if (v < 1) return `$${v.toFixed(3)}`
-  return `$${v.toFixed(2)}`
-}
-
-function formatTokens(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
-  return String(n)
 }
 
 function tokensOf(t: Totals) {

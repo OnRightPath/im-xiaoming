@@ -29,21 +29,26 @@ func (c *connClient) emit(ev actor.StreamEvent) {
 }
 
 func (c *connClient) emitMessageText(t *turnTrack, txt string) {
-	if t.textUnmasker != nil {
-		txt = t.textUnmasker.Write(txt)
-	}
-	if txt != "" {
-		c.emit(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": txt}})
+	if txt != "" && t != nil && t.req.OnEvent != nil {
+		t.req.OnEvent(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": txt}})
 	}
 }
 
 func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification) error {
+	c.callbackMu.RLock()
+	defer c.callbackMu.RUnlock()
 	u := n.Update
 	c.stateMu.RLock()
 	curTurn := c.turn
 	curSID := c.acpSessionID
 	c.stateMu.RUnlock()
-	if curSID != "" && n.SessionId != "" && string(n.SessionId) != curSID {
+	// An agent can send commands before the response to session/new.
+	// Stage only those lists, indexed by the as-yet unconfirmed session ID.
+	if curSID == "" {
+		if n.SessionId == "" || u.AvailableCommandsUpdate == nil {
+			return nil
+		}
+	} else if string(n.SessionId) != curSID {
 		return nil
 	}
 	switch {
@@ -70,9 +75,6 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		c.emitMessageText(curTurn, txt)
 	case u.AgentThoughtChunk != nil && u.AgentThoughtChunk.Content.Text != nil:
 		txt := u.AgentThoughtChunk.Content.Text.Text
-		if curTurn != nil && curTurn.thoughtUnmasker != nil {
-			txt = curTurn.thoughtUnmasker.Write(txt)
-		}
 		if txt != "" {
 			c.emit(actor.StreamEvent{Type: "thought_delta", Data: map[string]string{"text": txt}})
 		}
@@ -80,9 +82,6 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		c.flushStream()
 		tc := u.ToolCall
 		title := tc.Title
-		if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-			title = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, title)
-		}
 		c.emitToolPlan(curTurn, string(tc.ToolCallId), title, tc.RawInput)
 		c.emit(actor.StreamEvent{Type: "tool_call", Data: map[string]any{
 			"toolCallId": string(tc.ToolCallId), "title": title, "kind": string(tc.Kind),
@@ -100,9 +99,6 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		}
 		if tc.Title != nil {
 			title := *tc.Title
-			if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-				title = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, title)
-			}
 			m["title"] = title
 			c.emitToolPlan(curTurn, string(tc.ToolCallId), title, tc.RawInput)
 		} else {
@@ -146,6 +142,15 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 			cmds = append(cmds, command)
 		}
 		c.stateMu.Lock()
+		if c.acpSessionID == "" && c.pendingCommands != nil && len(c.pendingCommands) < 8 {
+			c.pendingCommands[n.SessionId] = cmds
+			c.stateMu.Unlock()
+			return nil
+		}
+		if string(n.SessionId) != c.acpSessionID || c.meta == nil {
+			c.stateMu.Unlock()
+			return nil
+		}
 		c.meta.Commands = cmds
 		if c.commandsReady != nil {
 			close(c.commandsReady)
@@ -155,17 +160,7 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 	case u.ConfigOptionUpdate != nil:
 		updated := extractConfigOptions(u.ConfigOptionUpdate.ConfigOptions)
 		c.stateMu.Lock()
-		c.meta.ConfigOptions = updated
-		if modelID := findModelConfigOptionID(c.meta); modelID != "" {
-			if liveModel := findConfigOptionCurrentValue(c.meta, modelID); liveModel != "" {
-				c.appliedModel = liveModel
-			}
-		}
-		if effortID := findEffortConfigOptionID(c.meta); effortID != "" {
-			if liveEffort := findConfigOptionCurrentValue(c.meta, effortID); liveEffort != "" {
-				c.appliedEffort = liveEffort
-			}
-		}
+		c.applyConfigOptionsLocked(updated)
 		c.stateMu.Unlock()
 	case u.CurrentModeUpdate != nil:
 		c.stateMu.Lock()
@@ -282,9 +277,6 @@ func (c *connClient) ReadTextFile(ctx context.Context, req sdk.ReadTextFileReque
 		return sdk.ReadTextFileResponse{}, tenant.ErrForbidden
 	}
 	target := req.Path
-	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-		target = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, target)
-	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(c.cwd, target)
 	}
@@ -304,19 +296,6 @@ func (c *connClient) ReadTextFile(ctx context.Context, req sdk.ReadTextFileReque
 	}
 	if err != nil {
 		return sdk.ReadTextFileResponse{}, err
-	}
-	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-		var masked string
-		var maskErr error
-		if c.adapter.PrivacyFUSENER() {
-			masked, _, maskErr = c.adapter.privacy.MaskText(ctx, c.tc.UserID, c.threadID, content)
-		} else {
-			masked, _, maskErr = c.adapter.privacy.MaskTextFast(ctx, c.tc.UserID, c.threadID, content)
-		}
-		if maskErr != nil {
-			return sdk.ReadTextFileResponse{}, maskErr
-		}
-		content = masked
 	}
 	return sdk.ReadTextFileResponse{Content: content}, nil
 }
@@ -475,10 +454,6 @@ func (c *connClient) WriteTextFile(_ context.Context, req sdk.WriteTextFileReque
 	}
 	target := req.Path
 	content := req.Content
-	if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-		target = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, target)
-		content = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, content)
-	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(c.cwd, target)
 	}

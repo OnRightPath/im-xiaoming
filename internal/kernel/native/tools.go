@@ -36,7 +36,7 @@ func tool(name, desc, fields string, write bool) Tool {
 
 var Tools = []Tool{
 	tool("workspace_context", "Get workspace and Git status, tracked files and recent task facts.", "", false),
-	tool("workspace_status", "Current workspace, host sandbox, approvals and privacy status.", "", false),
+	tool("workspace_status", "Current workspace, host sandbox and approval status.", "", false),
 	tool("knowledge_list", "Search personal knowledge points by id, name or content in this workspace. Returns revision for writes. Pass next as after for more.", "query? after?", false),
 	tool("knowledge_create", "Add a personal knowledge point using the revision from knowledge_list.", "revision name content source?", true),
 	tool("knowledge_update", "Patch a listed personal knowledge point at the listed revision.", "revision id name? content? source?", true),

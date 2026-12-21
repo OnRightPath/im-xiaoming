@@ -10,7 +10,6 @@ import (
 
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 )
 
@@ -25,27 +24,6 @@ type uploadedFileResult struct {
 	Path          string `json:"path"`
 	Size          int64  `json:"size"`
 	JournalFailed bool   `json:"journalFailed,omitempty"`
-}
-
-func domainErrStatus(err error) int {
-	switch {
-	case errors.Is(err, tenant.ErrUnauthenticated):
-		return http.StatusUnauthorized
-	case errors.Is(err, tenant.ErrForbidden),
-		errors.Is(err, tenant.ErrPathEscape),
-		errors.Is(err, policy.ErrAgentDenied),
-		errors.Is(err, policy.ErrModelDenied),
-		errors.Is(err, sandbox.ErrSandboxUnavailable):
-		return http.StatusForbidden
-	case errors.Is(err, policy.ErrQuotaExceeded):
-		return http.StatusTooManyRequests
-	case errors.Is(err, policy.ErrNotFound):
-		return http.StatusNotFound
-	case errors.Is(err, policy.ErrInvalidInput):
-		return http.StatusBadRequest
-	default:
-		return http.StatusInternalServerError
-	}
 }
 
 func writeUploadErr(w http.ResponseWriter, status int, msg string, committed []uploadedFileResult, journalFailed bool) {
@@ -140,11 +118,13 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 		var err error
 		rootDir, err = s.workbench.ResolveWorkspaceDir(tc, wsID)
 		if err != nil {
-			return domainErrStatus(err), err.Error(), err
+			status, msg := classifyDomainErr(err)
+			return status, msg, err
 		}
 		cleanDir, err = normalizeUploadSubDir(subDir)
 		if err != nil {
-			return domainErrStatus(err), err.Error(), err
+			status, msg := classifyDomainErr(err)
+			return status, msg, err
 		}
 		resolved = true
 		return 0, "", nil
@@ -204,7 +184,8 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			case "dir":
 				normVal, normErr := normalizeUploadSubDir(val)
 				if normErr != nil {
-					writeUploadErr(w, domainErrStatus(normErr), normErr.Error(), results, false)
+					status, msg := classifyDomainErr(normErr)
+					writeUploadErr(w, status, msg, results, false)
 					return
 				}
 				if !resolved {
@@ -264,7 +245,8 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 				writeUploadErr(w, http.StatusRequestEntityTooLarge, "单个文件超过 1GB 限制", results, false)
 				return
 			}
-			writeUploadErr(w, domainErrStatus(writeErrVal), writeErrVal.Error(), results, false)
+			status, msg := classifyDomainErr(writeErrVal)
+			writeUploadErr(w, status, msg, results, false)
 			return
 		}
 

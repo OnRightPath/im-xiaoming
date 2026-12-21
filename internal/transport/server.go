@@ -15,7 +15,6 @@ import (
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/scheduler"
@@ -37,7 +36,6 @@ type Server struct {
 	workspace  *workspace.Manager
 	policy     *policy.Gate
 	sandbox    *sandbox.Engine
-	privacy    *privacy.Guard
 	actor      *actor.Runtime
 	workbench  *workbench.Service
 	scheduler  *scheduler.Service
@@ -57,7 +55,6 @@ func NewServer(
 	ws *workspace.Manager,
 	gate *policy.Gate,
 	sb *sandbox.Engine,
-	pg *privacy.Guard,
 	rt *actor.Runtime,
 	wb *workbench.Service,
 	pr *pricing.Syncer,
@@ -72,7 +69,6 @@ func NewServer(
 		workspace: ws,
 		policy:    gate,
 		sandbox:   sb,
-		privacy:   pg,
 		actor:     rt,
 		workbench: wb,
 		pricing:   pr,

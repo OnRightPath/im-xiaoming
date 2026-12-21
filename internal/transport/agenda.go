@@ -1,12 +1,16 @@
 package transport
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"im-xiaoming/internal/kernel/agenda"
+	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
 )
 
 func (s *Server) HandleQueryAgenda(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -14,7 +18,7 @@ func (s *Server) HandleQueryAgenda(w http.ResponseWriter, r *http.Request, tc *t
 	from, err := time.Parse(time.RFC3339, query.Get("from"))
 	until, endErr := time.Parse(time.RFC3339, query.Get("until"))
 	if err != nil || endErr != nil || !until.After(from) || until.Sub(from) > 366*24*time.Hour {
-		writeErr(w, 400, "invalid calendar window")
+		writeErr(w, http.StatusBadRequest, "invalid calendar window")
 		return
 	}
 	projection, err := s.proj.StateFor(tc.UserID)
@@ -39,7 +43,7 @@ func (s *Server) HandleQueryAgenda(w http.ResponseWriter, r *http.Request, tc *t
 	if query.Get("snapshot") == "1" {
 		response["agenda"] = state.Snapshot(false)
 	}
-	writeJSON(w, 200, response)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) HandleAgendaHistory(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -50,15 +54,19 @@ func (s *Server) HandleAgendaHistory(w http.ResponseWriter, r *http.Request, tc 
 		writeDomainErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"runs": runs, "before": cursor})
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "before": cursor})
 }
 
 func (s *Server) HandleAgendaResult(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	w.Header().Set("Cache-Control", "no-store")
 	body, err := s.journal.AgendaResult(tc.UserID, r.URL.Query().Get("id"))
 	if err != nil {
-		writeErr(w, 404, "result unavailable")
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, policy.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "result unavailable")
+			return
+		}
+		writeDomainErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"body": body})
+	writeJSON(w, http.StatusOK, map[string]string{"body": body})
 }

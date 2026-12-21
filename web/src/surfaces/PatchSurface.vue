@@ -5,6 +5,7 @@ import { t as tr } from '@/i18n'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { PatchReview } from '@/kernel/types'
 import { computeLineDiff } from '@/pointing/inlineDiff'
+import { extractErrorMessage } from '@/utils/errorMessage'
 
 interface Image { text: string; mode: number }
 interface Edit { path: string; before: Image | null; after: Image | null }
@@ -52,8 +53,8 @@ async function request(action: 'preview' | 'accept' | 'reject' | 'rollback') {
       conflict.value = Boolean(result.conflict)
     }
     if (closed.value) edits.value = []
-  } catch (e: any) {
-    if (version === generation) error.value = e.message
+  } catch (e: unknown) {
+    if (version === generation) error.value = extractErrorMessage(e, tr('操作失败'))
   } finally {
     if (version === generation) busy.value = false
   }

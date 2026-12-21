@@ -4,14 +4,14 @@ import { computed, markRaw, reactive, ref, shallowRef, watch } from 'vue'
 import { isAskQuestionTool, resolveTurnAskCards } from '@/kernel/askQuestion'
 import { createEmptyState, reduceEvent } from '@/kernel/projector'
 import { apiGet, dispatchCommand, SeqEventStream } from '@/kernel/protocol'
-import type { Agent, AgentMeta, BootstrapPayload, KernelInfo } from '@/kernel/types'
+import type { Agent, BootstrapPayload, KernelInfo } from '@/kernel/types'
 import { buildThreadPulse, isSameThreadPulse, type ThreadPulseSummary } from '@/utils/threadPulse'
-import { loadUserPrefs, saveAgentPref, saveUserPrefs, type AgentPref } from '@/utils/userPrefs'
+import { loadUserPrefs, saveAgentPref, type AgentPref } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
 import { useStageStore } from './stageStore'
-import { createFileAnnotations } from './fileAnnotations'
 import { createWhiteboardActions } from './whiteboardActions'
 import { createStreamDeltas } from './streamDeltas'
+import { createAgentMetadata } from './agentMetadata'
 import { createThreadModule } from './threadModule'
 import { useUiStore, type SelectionDraft } from './uiStore'
 import { createWorkspaceModule } from './workspaceModule'
@@ -37,10 +37,7 @@ interface BootstrapResponse {
 export const useStudioStore = defineStore('studio', () => {
   const projected = reactive(createEmptyState())
   const agents = shallowRef<Agent[]>([])
-  const agentMetaById = reactive<Record<string, AgentMeta>>({})
-  const agentAuthNeeded = reactive<Record<string, boolean>>({})
   const settingsAgentAuthId = ref('')
-  const probingAgent = ref(false)
   const wsConnected = ref(false)
   const kernelInfo = shallowRef<KernelInfo>({})
   const lastTurnCompleted = shallowRef<TurnCompletedSignal | null>(null)
@@ -70,9 +67,7 @@ export const useStudioStore = defineStore('studio', () => {
   const sessionEpoch = ref(0)
   let resyncing: Promise<void> | null = null
   let bootSeq = 0
-  let activeProbeCount = 0
-  const agentMetaKeyById = reactive<Record<string, string>>({})
-  const agentMetaInFlight = new Map<string, Promise<void>>()
+  let lastSkipRestoreThread = false
 
   function prefUsername(): string {
     const auth = useAuthStore()
@@ -171,55 +166,13 @@ export const useStudioStore = defineStore('studio', () => {
     return override || agentById.value.get(agentId)?.defaultModel || ''
   }
 
-  function agentMetaKey(agentId: string) {
-    return JSON.stringify([agentId, wsMod.activeWorkspace.value?.id || '', modelForAgent(agentId), activeThreadIdRef.value])
-  }
-
-  async function loadAgentMeta(agentId: string, force = false) {
-    if (!agentId) return
-    const wsId = wsMod.activeWorkspace.value?.id || ''
-    const model = modelForAgent(agentId)
-    const key = agentMetaKey(agentId)
-    if (!force && agentMetaById[agentId] && agentMetaKeyById[agentId] === key) return
-    if (!force) {
-      const existing = agentMetaInFlight.get(key)
-      if (existing) return existing
-    }
-    const epoch = sessionEpoch.value
-    let req!: Promise<void>
-    req = (async () => {
-      activeProbeCount++
-      probingAgent.value = true
-      try {
-        const res = await apiGet<{ meta?: AgentMeta; authRequired?: boolean }>(
-          `/api/query/agent/meta?agentId=${encodeURIComponent(agentId)}&workspaceId=${encodeURIComponent(wsId)}&model=${encodeURIComponent(model)}&threadId=${encodeURIComponent(activeThreadIdRef.value)}`,
-        )
-        if (epoch !== sessionEpoch.value || agentMetaInFlight.get(key) !== req ||
-            agentMetaKey(agentId) !== key) return
-        agentAuthNeeded[agentId] = !!res.authRequired
-        if (res.authRequired) {
-          delete agentMetaById[agentId]
-          delete agentMetaKeyById[agentId]
-        }
-        if (res.meta && !res.authRequired) {
-          agentMetaById[agentId] = markRaw(res.meta)
-          agentMetaKeyById[agentId] = key
-        }
-      } catch {
-        // Keep UI responsive even if a specific host binary takes longer or is offline
-      } finally {
-        if (epoch === sessionEpoch.value) {
-          activeProbeCount--
-          probingAgent.value = activeProbeCount > 0
-        }
-        if (agentMetaInFlight.get(key) === req) {
-          agentMetaInFlight.delete(key)
-        }
-      }
-    })()
-    agentMetaInFlight.set(key, req)
-    return req
-  }
+  const { agentMetaById, agentAuthNeeded, agentMetaFor, loadAgentMeta, invalidateAgentMeta, probingAgent } =
+    createAgentMetadata((agentId) => ({
+      agentId,
+      workspaceId: wsMod.activeWorkspace.value?.id || '',
+      model: modelForAgent(agentId),
+      threadId: activeThreadIdRef.value,
+    }), () => activeAgentId.value)
 
   const thMod = createThreadModule({
     sessionEpoch,
@@ -247,7 +200,6 @@ export const useStudioStore = defineStore('studio', () => {
   })
 
   const deltas = createStreamDeltas(projected, triggerResync, thMod.trackHistoryEvent)
-  const annotations = createFileAnnotations(projected, wsMod.activeWorkspace, thMod.sendMessage, ui.clearError, sessionEpoch)
   const whiteboard = createWhiteboardActions({
     activeThread: thMod.activeThread,
     activeWorkspace: wsMod.activeWorkspace,
@@ -285,16 +237,11 @@ export const useStudioStore = defineStore('studio', () => {
 
   const activeAgentId = computed(() => thMod.activeThread.value?.agentId || draftAgentId.value || agents.value[0]?.id || '')
   const selectedModel = computed(() => modelForAgent(activeAgentId.value))
-  function agentMetaFor(aid: string) {
-    if (!aid) return null
-    const source = agentMetaKeyById[aid]
-    if (source !== undefined && source !== agentMetaKey(aid)) return null
-    return agentMetaById[aid] || null
-  }
   const activeAgentMeta = computed(() => agentMetaFor(activeAgentId.value))
 
   async function boot(opts: { skipRestoreThread?: boolean } = {}) {
     const seq = ++bootSeq
+    lastSkipRestoreThread = Boolean(opts.skipRestoreThread)
     ui.clearError()
     ui.bindViewportListener(() => {
       deltas.flush()
@@ -499,7 +446,7 @@ export const useStudioStore = defineStore('studio', () => {
         }
       }
       thMod.syncThreadCacheAfterResync(keepTid)
-      await boot()
+      await boot({ skipRestoreThread: lastSkipRestoreThread })
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : ''
       if (msg) ui.setError(tr("同步会话状态失败：{0}", [msg]))
@@ -519,31 +466,6 @@ export const useStudioStore = defineStore('studio', () => {
     }
   }
 
-  async function setPrivacyEnabled(enabled: boolean) {
-    const epoch = sessionEpoch.value
-    const res = await dispatchCommand<{
-      ok?: boolean
-      privacyEnabled?: boolean
-      evictedConnections?: number
-      privacy?: KernelInfo['privacy']
-    }>('user.privacy.set', { enabled })
-    if (epoch !== sessionEpoch.value) return
-    if (res?.privacy) {
-      kernelInfo.value = {
-        ...kernelInfo.value,
-        privacy: res.privacy,
-      }
-    }
-    const auth = useAuthStore()
-    if (auth.user) {
-      auth.user = {
-        ...auth.user,
-        privacyEnabled: res?.privacyEnabled ?? enabled,
-      }
-    }
-    return res
-  }
-
   function shutdown() {
     bootSeq++
     resyncing = null
@@ -559,13 +481,9 @@ export const useStudioStore = defineStore('studio', () => {
 
   function reset() {
     shutdown()
+    lastSkipRestoreThread = false
     sessionEpoch.value++
-    agentMetaInFlight.clear()
-    for (const record of [agentMetaById, agentMetaKeyById, agentAuthNeeded]) {
-      for (const key of Object.keys(record)) delete record[key]
-    }
-    activeProbeCount = 0
-    probingAgent.value = false
+    invalidateAgentMeta()
     settingsAgentAuthId.value = ''
     draftAgentId.value = ''
     draftModel.value = ''
@@ -636,6 +554,7 @@ export const useStudioStore = defineStore('studio', () => {
     agents,
     agentById,
     agentMetaById,
+    invalidateAgentMeta,
     agentAuthNeeded,
     settingsAgentAuthId,
     activeAgentMeta,
@@ -659,7 +578,6 @@ export const useStudioStore = defineStore('studio', () => {
     setAgentDefaults,
     syncThrough,
     loadAgentMeta,
-    setPrivacyEnabled,
     boot,
     reset,
     shutdown,
@@ -677,8 +595,6 @@ export const useStudioStore = defineStore('studio', () => {
     activeSnapshot: uiRefs.activeSnapshot,
     activePatchId: uiRefs.activePatchId,
     inspectPatch: ui.inspectPatch,
-    activeAnchorId: uiRefs.activeAnchorId,
-    activeTopicId: uiRefs.activeTopicId,
     settingsOpen: uiRefs.settingsOpen,
     searchOpen: uiRefs.searchOpen,
     createGroupOpen: uiRefs.createGroupOpen,
@@ -748,7 +664,6 @@ export const useStudioStore = defineStore('studio', () => {
     generateThreadTitle: thMod.generateThreadTitle,
     renameThread: thMod.renameThread,
     setThreadArchived: thMod.setThreadArchived,
-    ...annotations,
     ...whiteboard,
   }
 })

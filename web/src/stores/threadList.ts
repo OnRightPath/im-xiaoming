@@ -2,6 +2,7 @@ import { computed, reactive, ref, type ComputedRef, type Ref } from 'vue'
 import type { ProjectedState } from '@/kernel/projector'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { ThreadView, WorkspaceView } from '@/kernel/types'
+import { parseTsMs } from '@/utils/formatters'
 import { saveUserPrefs, type UserPrefs } from '@/utils/userPrefs'
 
 interface ThreadListDeps {
@@ -10,19 +11,6 @@ interface ThreadListDeps {
   activeWorkspace: ComputedRef<WorkspaceView | null>
   workspaceById: ComputedRef<Record<string, WorkspaceView>>
   prefUsername: () => string
-}
-
-const tsMsCache = new Map<string, number>()
-
-function parseTsMs(ts?: string): number {
-  if (!ts) return 0
-  const hit = tsMsCache.get(ts)
-  if (hit !== undefined) return hit
-  const ms = Date.parse(ts)
-  const val = Number.isNaN(ms) ? 0 : ms
-  if (tsMsCache.size >= 2000) tsMsCache.clear()
-  tsMsCache.set(ts, val)
-  return val
 }
 
 function byRecentUpdate(a: ThreadView, b: ThreadView) {

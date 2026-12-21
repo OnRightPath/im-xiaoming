@@ -145,3 +145,24 @@ func TestIncrementalSearchUpgradeAndRecovery(t *testing.T) {
 	require.Len(t, hits, 1)
 	require.Equal(t, "question", hits[0].Turn)
 }
+
+func TestSearchIndex_SpecialCharsPathCreatesDir(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "claw#prod?a=1&b=%23 space 中文")
+	ctx := t.Context()
+	j := journal.NewEngine(root)
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+
+	// Do not create any journal events for user 2 so tenants/u2 directory does not exist yet.
+	state, err := p.StateFor(1)
+	require.NoError(t, err)
+	idx, err := Open(ctx, root, 2, state)
+	require.NoError(t, err)
+	defer idx.Close()
+
+	hits, err := idx.Lexical(ctx, "anything")
+	require.NoError(t, err)
+	require.Empty(t, hits)
+}

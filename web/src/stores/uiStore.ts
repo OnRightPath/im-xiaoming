@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { ThreadSwitchOrigin } from '@/chrome/ambientDirector'
 import type { CanvasLens, SnapshotView } from '@/kernel/types'
 import { saveUserPrefs, type UserPrefs } from '@/utils/userPrefs'
@@ -65,8 +65,6 @@ export const useUiStore = defineStore('ui', () => {
   const fileOpenRequest = shallowRef<FileOpenRequest | null>(null)
   const activePatchId = ref('')
   const activeSnapshot = shallowRef<SnapshotView | null>(null)
-  const activeAnchorId = ref('')
-  const activeTopicId = ref('')
 
   const settingsOpen = ref(false)
   const searchOpen = ref(false)
@@ -146,6 +144,8 @@ export const useUiStore = defineStore('ui', () => {
       viewportCleanup()
     }
   }
+
+  onScopeDispose(unbindViewportListener)
 
   function setError(msg: string) {
     lastError.value = msg
@@ -244,8 +244,6 @@ export const useUiStore = defineStore('ui', () => {
     fileOpenRequest.value = null
     activeSnapshot.value = null
     activePatchId.value = ''
-    activeAnchorId.value = ''
-    activeTopicId.value = ''
     settingsOpen.value = false
     searchOpen.value = false
     createGroupOpen.value = false
@@ -270,8 +268,6 @@ export const useUiStore = defineStore('ui', () => {
     activeSnapshot,
     activePatchId,
     inspectPatch,
-    activeAnchorId,
-    activeTopicId,
     settingsOpen,
     searchOpen,
     createGroupOpen,

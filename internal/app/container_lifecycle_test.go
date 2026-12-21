@@ -17,23 +17,19 @@ import (
 	"im-xiaoming/internal/kernel/tenant"
 )
 
-func TestBuild_FailureCleansUpProjectionAndPrivacyBrokerWithoutLeaking(t *testing.T) {
-	t.Setenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE", "false")
-	t.Setenv("IM_XIAOMING_PRIVACY_ENABLED", "true")
+func TestBuild_FailureCleansUpProjectionAndNativeBrokerWithoutLeaking(t *testing.T) {
 
 	// Let baseline goroutines settle.
 	runtime.GC()
 	time.Sleep(30 * time.Millisecond)
 	baselineGoroutines := runtime.NumGoroutine()
 
-	t.Run("bootstrap admin failure closes privacy broker socket and projection worker", func(t *testing.T) {
+	t.Run("bootstrap admin failure closes native broker socket and projection worker", func(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			dir := t.TempDir()
 			cfg := config.Default()
 			cfg.DataDir = dir
 			cfg.StudioAgentBin = "/bin/true"
-			cfg.PrivacyEnabled = true
-			cfg.PrivacyFailClosed = false
 			// Exceeds bcrypt's 72-byte limit -> EnsureBootstrapAdmin fails AFTER broker & projection start.
 			cfg.BootstrapPass = strings.Repeat("a", 80)
 
@@ -41,33 +37,13 @@ func TestBuild_FailureCleansUpProjectionAndPrivacyBrokerWithoutLeaking(t *testin
 			require.Error(t, err)
 			require.Nil(t, c)
 
-			sockPath := filepath.Join(dir, "runtime", "privacy-exec.sock")
+			sockPath := filepath.Join(dir, "runtime", "native.sock")
 			_, statErr := os.Stat(sockPath)
-			require.True(t, os.IsNotExist(statErr), "privacy-exec socket must be cleaned up on Build failure")
+			require.True(t, os.IsNotExist(statErr), "native socket must be cleaned up on Build failure")
 		}
 	})
 
-	t.Run("fail-closed privacy broker failure closes projection worker", func(t *testing.T) {
-		for i := 0; i < 4; i++ {
-			dir := t.TempDir()
-			// Create a regular file at <dataDir>/runtime so privacyexec.NewBroker fails to create runtime/privacy-exec.sock.
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "runtime"), []byte("blocker"), 0o644))
-
-			cfg := config.Default()
-			cfg.DataDir = dir
-			cfg.StudioAgentBin = "/bin/true"
-			cfg.PrivacyEnabled = true
-			cfg.PrivacyFailClosed = true
-			cfg.BootstrapPass = "valid-pass-123"
-
-			c, err := app.Build(cfg)
-			require.Error(t, err)
-			require.ErrorContains(t, err, "privacy-exec broker")
-			require.Nil(t, c)
-		}
-	})
-
-	// Allow any transient runtime goroutines to exit and verify no steady leak from 8 failed builds.
+	// Allow any transient runtime goroutines to exit and verify no steady leak from failed builds.
 	require.Eventually(t, func() bool {
 		runtime.GC()
 		return runtime.NumGoroutine() <= baselineGoroutines+3
@@ -76,7 +52,6 @@ func TestBuild_FailureCleansUpProjectionAndPrivacyBrokerWithoutLeaking(t *testin
 
 func approvalFixture(t *testing.T) (*app.Container, *tenant.Context) {
 	t.Helper()
-	t.Setenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE", "false")
 
 	studioBin := buildStudioAgent(t)
 	tmp := t.TempDir()
@@ -84,7 +59,6 @@ func approvalFixture(t *testing.T) (*app.Container, *tenant.Context) {
 	cfg.DataDir = filepath.Join(tmp, "data")
 	cfg.BootstrapPass = "secret123"
 	cfg.StudioAgentBin = studioBin
-	cfg.PrivacyEnabled = false
 
 	c, err := app.Build(cfg)
 	require.NoError(t, err)

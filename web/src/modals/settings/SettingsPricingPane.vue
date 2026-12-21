@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { DollarSign, Pencil, RefreshCw, Search, Trash2, X } from 'lucide-vue-next'
+import { formatUsd as fmtUsd } from '@/utils/formatters'
+import { useConfirmAction } from '@/utils/useConfirmAction'
 
 export interface PricingRule {
   modelPattern: string
@@ -33,8 +35,8 @@ const emit = defineEmits<{
 type Family = 'all' | 'claude' | 'openai' | 'gemini' | 'deepseek' | 'kimi' | 'other'
 const family = ref<Family>('all')
 const query = ref('')
-const confirmPattern = ref('')
-let confirmTimer: ReturnType<typeof setTimeout> | null = null
+const confirmDelete = useConfirmAction(3200)
+const confirmPattern = confirmDelete.armedId
 
 const families = computed<{ id: Family; label: string }[]>(() => [
   { id: 'all', label: tr("全部") },
@@ -72,31 +74,9 @@ function formatSyncTime(raw?: string) {
   return Number.isFinite(d.getTime()) ? d.toLocaleString() : raw
 }
 
-function fmtUsd(v?: number) {
-  if (!v) return '$0'
-  if (v < 0.01) return `$${v.toFixed(4)}`
-  if (v < 1) return `$${v.toFixed(3)}`
-  return `$${v.toFixed(2)}`
-}
-
 function requestDelete(pattern: string) {
-  if (confirmPattern.value === pattern) {
-    confirmPattern.value = ''
-    if (confirmTimer) clearTimeout(confirmTimer)
-    emit('delete', pattern)
-    return
-  }
-  confirmPattern.value = pattern
-  if (confirmTimer) clearTimeout(confirmTimer)
-  confirmTimer = setTimeout(() => {
-    confirmPattern.value = ''
-    confirmTimer = null
-  }, 3200)
+  confirmDelete.armOrConfirm(pattern, () => emit('delete', pattern))
 }
-
-onBeforeUnmount(() => {
-  if (confirmTimer) clearTimeout(confirmTimer)
-})
 </script>
 
 <template>

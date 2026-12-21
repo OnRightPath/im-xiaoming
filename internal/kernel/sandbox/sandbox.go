@@ -82,7 +82,7 @@ func (e *Engine) CanIsolate() bool {
 	return ok
 }
 
-// Posture describes tenant isolation, independently of any PrivacyFS overlay.
+// Posture describes tenant isolation.
 func (e *Engine) Posture(tc *tenant.Context) string {
 	if tc == nil {
 		return "blocked"
@@ -124,7 +124,7 @@ type MountSpec struct {
 	Src      string
 	Dst      string
 	ReadOnly bool
-	Override bool // When true, shadows an earlier mount at the same Dst (e.g., FUSE privacy overlay).
+	Override bool // When true, shadows an earlier mount at the same Dst.
 }
 
 // CommandSpec is the concrete OS invocation produced by WrapCommand.
@@ -362,55 +362,6 @@ func buildBwrapSpecInternal(bwrapBin string, tc *tenant.Context, safeCWD, bin st
 	}
 }
 
-// WrapOverlay runs bin inside a lightweight host-transparent bwrap mount namespace
-// (--dev-bind / /) where ONLY overlayDst is shadowed by overlaySrc (e.g., a FUSE
-// privacyfs view). Host auth, CLI binaries, network, PID, and IPC remain untouched.
-func (e *Engine) WrapOverlay(cwd, overlaySrc, overlayDst, bin string, args, env []string) (*CommandSpec, bool) {
-	if e == nil || e.mode == ModeDisabled {
-		return nil, false
-	}
-	bwrapBin, ok := e.Probe()
-	if !ok || bwrapBin == "" || overlaySrc == "" || overlayDst == "" ||
-		strings.ContainsRune(overlaySrc, 0) || strings.ContainsRune(overlayDst, 0) {
-		return nil, false
-	}
-	cleanSrc := filepath.Clean(overlaySrc)
-	cleanDst := filepath.Clean(overlayDst)
-	if !filepath.IsAbs(cleanSrc) || !filepath.IsAbs(cleanDst) || cleanDst == "/" {
-		return nil, false
-	}
-	bargs := []string{
-		"--die-with-parent",
-		"--dev-bind", "/", "/",
-		"--bind", cleanSrc, cleanDst,
-	}
-	if realDst, err := filepath.EvalSymlinks(cleanDst); err == nil && realDst != "" && realDst != cleanDst && realDst != "/" {
-		bargs = append(bargs, "--bind", cleanSrc, realDst)
-	}
-	if cwd != "" {
-		bargs = append(bargs, "--chdir", cwd)
-	}
-	bargs = append(bargs, "--", bin)
-	bargs = append(bargs, args...)
-	return &CommandSpec{
-		Binary:    bwrapBin,
-		Args:      bargs,
-		Dir:       cwd,
-		Env:       env,
-		Sandboxed: false,
-	}, true
-}
-
-func isPathWithin(root, p string) bool {
-	if root == "" || p == "" {
-		return false
-	}
-	cleanRoot := filepath.Clean(root)
-	cleanP := filepath.Clean(p)
-	rel, err := filepath.Rel(cleanRoot, cleanP)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
 // isEscapingTenantBinary detects a symlink placed inside any tenant-writable directory
 // whose resolved target lies outside all tenant-writable directories, preventing bwrap
 // from auto-binding arbitrary host files into the sandbox.
@@ -432,7 +383,7 @@ func isEscapingTenantBinary(tc *tenant.Context, absBin, realBin string) bool {
 	}
 	inTenant := false
 	for _, r := range roots {
-		if isPathWithin(r, absBin) {
+		if tenant.IsPathWithin(r, absBin) {
 			inTenant = true
 			break
 		}
@@ -441,7 +392,7 @@ func isEscapingTenantBinary(tc *tenant.Context, absBin, realBin string) bool {
 		return false
 	}
 	for _, r := range roots {
-		if isPathWithin(r, realBin) {
+		if tenant.IsPathWithin(r, realBin) {
 			return false
 		}
 	}

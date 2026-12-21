@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
+import { describeAnchorTarget, parsePointTarget } from './types'
 import { usePointing } from './usePointing'
 
 const dispatchCommandMock = vi.fn()
@@ -92,7 +93,12 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     expect(pointing.openAnchors.value).toHaveLength(1)
     studio.activeWorkspaceId = 'ws-b'
     expect(pointing.openAnchors.value).toEqual([])
-    await studio.addFileAnnotation('notes.md', 'text', 'edit')
+    dispatchCommandMock.mockResolvedValueOnce({}).mockResolvedValueOnce({ anchor: { id: 'second' } })
+    await pointing.createAnchorFromPick(
+      { target: { kind: 'text', file: 'notes.md', quote: 'text' }, rect: { x: 0, y: 0 } },
+      'edit',
+      'edit',
+    )
     expect(dispatchCommandMock).toHaveBeenLastCalledWith('anchor.create', expect.objectContaining({
       artifactId: pointing.artifactId.value,
     }))
@@ -201,5 +207,27 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     await pointing.applyOpenBatch()
     expect(studio.activeThreadId).toBe('th-point')
     expect(stage.activeSpoke).toBe('canvas')
+  })
+
+  it('clears beforeContent and inline diff when cancelRunning aborts an active batch', async () => {
+    const studio = seedStore()
+    studio.activeThreadId = 'th'
+    const pointing = usePointing(() => 'notes.md', () => 'before-cancel')
+    studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '' }]
+    await pointing.applyOpenBatch()
+    pointing.showInlineDiff.value = true
+    expect(pointing.beforeContent.value).toBe('before-cancel')
+
+    await pointing.cancelRunning()
+    expect(pointing.beforeContent.value).toBeNull()
+    expect(pointing.showInlineDiff.value).toBe(false)
+    expect(pointing.applyingBatch.value).toBe(false)
+  })
+
+  it('validates PointTarget variant fields strictly in parsePointTarget and localizes describeAnchorTarget', () => {
+    expect(parsePointTarget({ id: '1', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '', selector: { kind: 'text', file: 'a.ts', quote: 'hi', line: 3 } })).toEqual({ kind: 'text', file: 'a.ts', quote: 'hi', line: 3 })
+    expect(parsePointTarget({ id: '2', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '', selector: { kind: 'text', file: 'a.ts' } })).toBeNull()
+    expect(parsePointTarget({ id: '3', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '', selector: { kind: 'bbox', file: 'a.png', x: 0.1, y: 0.2, w: Number.NaN, h: 0.3 } })).toBeNull()
+    expect(describeAnchorTarget({ id: '4', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '' })).toBe('片段')
   })
 })

@@ -1,6 +1,8 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef, type Ref } from 'vue'
+import { t as tr } from '@/i18n'
 import { apiGet } from '@/kernel/protocol'
 import type { HostMetrics } from '@/kernel/types'
+import { extractErrorMessage } from './errorMessage'
 import {
   MONITOR_POLL_MS,
   hostMetricsCache,
@@ -74,7 +76,7 @@ async function pollOnce(): Promise<void> {
   } catch (err: unknown) {
     if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') return
     if (subscribers.size > 0) {
-      sharedErrorMsg.value = err instanceof Error ? err.message : '获取服务器指标失败'
+      sharedErrorMsg.value = extractErrorMessage(err, tr('获取服务器指标失败'))
     }
   } finally {
     if (activeAbort === ctrl) activeAbort = null

@@ -148,7 +148,7 @@ data: {"type":"message_stop"}
 `
 		return &http.Response{StatusCode: 200, ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream)), ContentLength: -1}, nil
 	})
-	s, err := p.open(ctx, start, g, os.Stderr)
+	s, err := p.connect(ctx, start, g, os.Stderr, nil)
 	require.NoError(t, err)
 	defer s.Close()
 	reader := bufio.NewReader(s)

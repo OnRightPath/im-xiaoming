@@ -17,7 +17,7 @@ import (
 )
 
 func newPlanTestClient(events *[]actor.StreamEvent) *connClient {
-	return &connClient{turn: &turnTrack{req: actor.RunRequest{OnEvent: func(event actor.StreamEvent) {
+	return &connClient{acpSessionID: "s", turn: &turnTrack{req: actor.RunRequest{OnEvent: func(event actor.StreamEvent) {
 		*events = append(*events, event)
 	}}}}
 }
@@ -120,7 +120,7 @@ func TestACPPlanToolFallback(t *testing.T) {
 	t.Run("Codex update_plan arriving in a later tool update", func(t *testing.T) {
 		var events []actor.StreamEvent
 		client := newPlanTestClient(&events)
-		require.NoError(t, client.SessionUpdate(context.Background(), sdk.SessionNotification{Update: sdk.SessionUpdate{
+		require.NoError(t, client.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: "s", Update: sdk.SessionUpdate{
 			ToolCall: &sdk.SessionUpdateToolCall{ToolCallId: "plan-1", Title: "Run update_plan", Kind: sdk.ToolKindOther, Status: sdk.ToolCallStatusInProgress},
 		}}))
 		require.Len(t, events, 1)
@@ -130,7 +130,7 @@ func TestACPPlanToolFallback(t *testing.T) {
 			map[string]any{"step": "Inspect", "status": "completed"},
 			map[string]any{"step": "Implement", "status": "in_progress"},
 		}}
-		require.NoError(t, client.SessionUpdate(context.Background(), sdk.SessionNotification{Update: sdk.SessionUpdate{
+		require.NoError(t, client.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: "s", Update: sdk.SessionUpdate{
 			ToolCallUpdate: &sdk.SessionToolCallUpdate{ToolCallId: "plan-1", RawInput: raw},
 		}}))
 		require.Len(t, events, 3)
@@ -230,11 +230,11 @@ func TestCodexPlanBoundaries(t *testing.T) {
 	}
 	const marked = `<im-xiaoming-plan>[{"content":"检查","status":"in_progress"}]</im-xiaoming-plan>`
 	var events []actor.StreamEvent
-	c := &connClient{}
+	c := &connClient{acpSessionID: "s"}
 	req := actor.RunRequest{Agent: codex, Profile: actor.ProfileChat, OnEvent: func(e actor.StreamEvent) { events = append(events, e) }}
 	c.beginTurn(req)
 	send := func(u sdk.SessionUpdate) {
-		require.NoError(t, c.SessionUpdate(context.Background(), sdk.SessionNotification{Update: u}))
+		require.NoError(t, c.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: "s", Update: u}))
 	}
 	chunk := func(phase, text string) {
 		u := sdk.UpdateAgentMessageText(text)

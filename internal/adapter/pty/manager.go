@@ -80,14 +80,22 @@ func (s *Session) Close() error {
 			err = s.ptmx.Close()
 		}
 		if s.cmd != nil && s.cmd.Process != nil {
-			pid := s.cmd.Process.Pid
-			_ = syscall.Kill(-pid, syscall.SIGTERM)
 			select {
 			case <-s.waitDone:
-			case <-time.After(300 * time.Millisecond):
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				_ = s.cmd.Process.Kill()
-				<-s.waitDone
+			default:
+				pid := s.cmd.Process.Pid
+				_ = syscall.Kill(-pid, syscall.SIGTERM)
+				select {
+				case <-s.waitDone:
+				case <-time.After(300 * time.Millisecond):
+					select {
+					case <-s.waitDone:
+					default:
+						_ = syscall.Kill(-pid, syscall.SIGKILL)
+						_ = s.cmd.Process.Kill()
+					}
+					<-s.waitDone
+				}
 			}
 		} else if s.waitDone != nil {
 			<-s.waitDone

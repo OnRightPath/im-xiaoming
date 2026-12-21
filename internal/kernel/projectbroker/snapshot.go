@@ -16,8 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/pkg/runner"
+	"im-xiaoming/internal/pkg/sensitive"
 )
 
 var (
@@ -38,11 +38,11 @@ func allowed(name string) bool {
 			return false
 		}
 	}
-	return len(privacy.DetectDeterministic(name)) == 0
+	return len(sensitive.DetectDeterministic(name)) == 0
 }
 
 func safeText(text string) bool {
-	return len(text) <= runner.MaxFile && utf8.ValidString(text) && !strings.ContainsRune(text, 0) && !credential.MatchString(text) && len(privacy.DetectDeterministic(text)) == 0
+	return len(text) <= runner.MaxFile && utf8.ValidString(text) && !strings.ContainsRune(text, 0) && !credential.MatchString(text) && len(sensitive.DetectDeterministic(text)) == 0
 }
 
 // Scanner caches only deterministic content decisions. Its lifetime is the

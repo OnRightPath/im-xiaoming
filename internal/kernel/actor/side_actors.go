@@ -55,13 +55,8 @@ func (r *Runtime) ReplyAnchor(ctx context.Context, tc *tenant.Context, anchorID,
 	}
 
 	wsID := ""
-	if stBoot, err := r.proj.StateFor(tc.UserID); err == nil {
-		for _, a := range stBoot.Bootstrap().Artifacts {
-			if a.ID == anc.ArtifactID {
-				wsID = a.WorkspaceID
-				break
-			}
-		}
+	if a, ok := st.GetArtifact(anc.ArtifactID); ok {
+		wsID = a.WorkspaceID
 	}
 
 	cwd, err := r.resolveWorkspaceCWD(tc, wsID)

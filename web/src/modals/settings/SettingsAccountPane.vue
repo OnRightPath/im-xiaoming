@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useI18n, type LocalePreference } from '@/i18n'
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { ALargeSmall, Bell, Check, Copy, Feather, Folder, Languages, LogOut, ShieldCheck, ShieldOff, Sparkles, Volume2 } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { ALargeSmall, Bell, Check, Copy, Feather, Folder, Languages, LogOut, Sparkles, Volume2 } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
+import { formatTokens } from '@/utils/formatters'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 import { useUiScale, type UiScalePreset } from '@/utils/uiScale'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
 import GlassSwitch from './GlassSwitch.vue'
@@ -57,47 +59,7 @@ const uiScaleOptions = computed<{ value: UiScalePreset; label: string }[]>(() =>
 function changeLanguage(event: Event) {
   setLocale((event.target as HTMLSelectElement).value as LocalePreference)
 }
-const copiedKey = ref('')
-const togglingPrivacy = ref(false)
-let copyTimer: ReturnType<typeof setTimeout> | null = null
-
-const privacyInfo = computed(() => studio.kernelInfo.privacy)
-const serverPrivacyEnabled = computed(() => {
-  const p = privacyInfo.value
-  if (!p) return false
-  if (typeof p.serverEnabled === 'boolean') return p.serverEnabled
-  return Boolean(p.enabled)
-})
-const privacyEnabled = computed(() => Boolean(privacyInfo.value?.enabled))
-const privacyStatusLabel = computed(() => {
-  const p = privacyInfo.value
-  if (!serverPrivacyEnabled.value) return tr("服务端未启用")
-  if (!privacyEnabled.value) return tr("已关闭")
-  return p?.healthy ? tr("PasteGuard 运行中") : tr("本地兜底脱敏")
-})
-const privacyBadgeClass = computed(() => {
-  if (!serverPrivacyEnabled.value || !privacyEnabled.value) return ''
-  return privacyInfo.value?.healthy ? 'ok' : 'warn'
-})
-const privacyDesc = computed(() => {
-  if (!serverPrivacyEnabled.value) return tr("服务端启动配置未启用隐私保护引擎")
-  if (privacyEnabled.value) return tr("自动脱敏对话与工作区文件中的敏感信息，并在本地安全还原")
-  return tr("已关闭敏感信息脱敏与 FUSE 透明代理，直接处理原始内容以提升效率")
-})
-
-async function togglePrivacy(next: boolean) {
-  if (togglingPrivacy.value || !serverPrivacyEnabled.value) return
-  togglingPrivacy.value = true
-  try {
-    await studio.setPrivacyEnabled(next)
-    emit('notify', next ? tr("已开启隐私保护") : tr("已关闭隐私保护"), 'ok')
-  } catch (err: any) {
-    emit('notify', err?.message || tr("更新隐私保护设置失败"), 'err')
-  } finally {
-    togglingPrivacy.value = false
-  }
-}
-
+const { copiedKey, copy: copyWithFeedback } = useCopyFeedback(1600)
 const user = computed(() => auth.user)
 const initials = computed(() =>
   (user.value?.displayName || user.value?.username || 'U').slice(0, 1).toUpperCase(),
@@ -117,13 +79,6 @@ const dailyLevel = computed(() => {
   return 'ok'
 })
 
-function formatTokens(n: number) {
-  if (!n) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
-
 const visualStyles = [
   { id: 'flow', name: '流光', detail: '动态光影与玻璃折射', icon: Sparkles },
   { id: 'still', name: '素映', detail: '静态光影，更省电', icon: Feather },
@@ -131,23 +86,10 @@ const visualStyles = [
 
 async function copyText(key: string, text?: string) {
   if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    copiedKey.value = key
+  if (await copyWithFeedback(text, key)) {
     emit('notify', tr("已复制到剪贴板"))
-    if (copyTimer) clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => {
-      copiedKey.value = ''
-      copyTimer = null
-    }, 1600)
-  } catch {
-    // Clipboard unavailable in restricted contexts.
   }
 }
-
-onBeforeUnmount(() => {
-  if (copyTimer) clearTimeout(copyTimer)
-})
 
 async function handleLogout() {
   emit('close')
@@ -310,36 +252,6 @@ async function handleLogout() {
             :model-value="completionNotifications"
             :label="tr('切换后台系统通知')"
             @update:model-value="setCompletionNotifications"
-          />
-        </div>
-      </div>
-    </div>
-
-    <!-- Privacy Protection Control -->
-    <div class="set-sec-head">
-      <span class="set-sec-title">{{ tr("隐私与安全") }}</span>
-    </div>
-    <div class="set-group">
-      <div class="set-row">
-        <div class="set-row-left">
-          <span class="set-icon-plinth privacy-plinth" :class="privacyBadgeClass">
-            <ShieldCheck v-if="privacyEnabled" :size="16" />
-            <ShieldOff v-else :size="16" />
-          </span>
-          <div class="set-row-body">
-            <div class="set-row-title-line">
-              <span class="set-row-title">{{ tr("隐私保护") }}</span>
-              <span class="set-tag" :class="privacyBadgeClass">{{ privacyStatusLabel }}</span>
-            </div>
-            <div class="set-row-sub privacy-sub">{{ privacyDesc }}</div>
-          </div>
-        </div>
-        <div class="set-row-ops">
-          <GlassSwitch
-            :model-value="privacyEnabled"
-            :disabled="togglingPrivacy || !serverPrivacyEnabled"
-            :label="tr('切换隐私保护')"
-            @update:model-value="togglePrivacy"
           />
         </div>
       </div>
@@ -767,27 +679,6 @@ async function handleLogout() {
 
 .copy-ok {
   color: var(--success);
-}
-
-.privacy-plinth.ok {
-  color: var(--success);
-  background: var(--success-soft);
-  border-color: color-mix(in srgb, var(--success) 24%, transparent);
-}
-
-.privacy-plinth.warn {
-  color: var(--warn);
-  background: var(--warn-soft);
-  border-color: color-mix(in srgb, var(--warn) 26%, transparent);
-}
-
-.privacy-plinth:not(.ok):not(.warn) {
-  color: var(--vibrancy-text-muted, var(--ink-muted));
-}
-
-.privacy-sub {
-  white-space: normal;
-  line-height: 1.45;
 }
 
 @media (max-width: 600px) {

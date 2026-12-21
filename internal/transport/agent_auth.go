@@ -1,9 +1,7 @@
 package transport
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"im-xiaoming/internal/adapter/acp"
@@ -90,20 +88,5 @@ func (s *Server) handleAgentAuth(w http.ResponseWriter, r *http.Request, tc *ten
 }
 
 func decodeAuthInput(w http.ResponseWriter, r *http.Request, value any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 48<<10))
-	d.DisallowUnknownFields()
-	if err := d.Decode(value); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "请求体过大")
-			return false
-		}
-		writeErr(w, http.StatusBadRequest, "无效的登录请求")
-		return false
-	}
-	if d.Decode(new(any)) != io.EOF {
-		writeErr(w, http.StatusBadRequest, "无效的登录请求")
-		return false
-	}
-	return true
+	return decodeJSONBody(w, r, 48<<10, true, value, "请求体过大", "无效的登录请求")
 }

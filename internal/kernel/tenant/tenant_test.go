@@ -95,3 +95,14 @@ func TestSafeIO_LongFilenameNilRootAndFIFO(t *testing.T) {
 	_, _, err = tenant.ReadRegularFileInRoot(tmp, "pipe.fifo", 1024)
 	require.ErrorIs(t, err, tenant.ErrNotRegularFile)
 }
+
+func TestIsPathWithin(t *testing.T) {
+	require.False(t, tenant.IsPathWithin("", "/a/b"))
+	require.False(t, tenant.IsPathWithin("/a", ""))
+	require.True(t, tenant.IsPathWithin("/a/b", "/a/b"))
+	require.True(t, tenant.IsPathWithin("/a/b", "/a/b/c/d"))
+	require.True(t, tenant.IsPathWithin("/a/b/", "/a/b/c/../d"))
+	require.False(t, tenant.IsPathWithin("/a/b", "/a/bc"))
+	require.False(t, tenant.IsPathWithin("/a/b", "/a"))
+	require.False(t, tenant.IsPathWithin("/a/b", "/a/b/../c"))
+}

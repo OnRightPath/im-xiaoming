@@ -17,7 +17,10 @@ import (
 	"im-xiaoming/internal/store"
 )
 
-const defaultBaseURL = "https://llmapiprices.xyz"
+const (
+	defaultBaseURL     = "https://llmapiprices.xyz"
+	pricingSyncAgentUA = "Mozilla/5.0 (compatible; im-xiaoming-PricingSync/1.0)"
+)
 
 var (
 	llmApiBundleRe = regexp.MustCompile(`src="(/assets/app-[^"]+\.js)"`)
@@ -322,22 +325,10 @@ func (s *Syncer) fetchLive(ctx context.Context) ([]*store.PricingRecord, error) 
 	}
 
 	// 2. Fetch index HTML to locate the current /assets/app-*.js bundle.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/", nil)
+	uaHeaders := map[string]string{"User-Agent": pricingSyncAgentUA}
+	bodyBytes, _, err := s.httpGet(ctx, base+"/", 2*1024*1024, uaHeaders)
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; im-xiaoming-PricingSync/1.0)")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	_ = resp.Body.Close()
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("llmapiprices status %d", resp.StatusCode)
+		return nil, fmt.Errorf("llmapiprices %w", err)
 	}
 
 	m := llmApiBundleRe.FindStringSubmatch(string(bodyBytes))
@@ -346,22 +337,9 @@ func (s *Syncer) fetchLive(ctx context.Context) ([]*store.PricingRecord, error) 
 	}
 
 	bundleURL := base + m[1]
-	reqBundle, err := http.NewRequestWithContext(ctx, http.MethodGet, bundleURL, nil)
+	bundleBytes, _, err := s.httpGet(ctx, bundleURL, 8*1024*1024, uaHeaders)
 	if err != nil {
-		return nil, err
-	}
-	reqBundle.Header.Set("User-Agent", "Mozilla/5.0 (compatible; im-xiaoming-PricingSync/1.0)")
-	respBundle, err := s.client.Do(reqBundle)
-	if err != nil {
-		return nil, err
-	}
-	bundleBytes, err := io.ReadAll(io.LimitReader(respBundle.Body, 8*1024*1024))
-	_ = respBundle.Body.Close()
-	if err != nil {
-		return nil, err
-	}
-	if respBundle.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("bundle status %d", respBundle.StatusCode)
+		return nil, fmt.Errorf("bundle %w", err)
 	}
 
 	matches := llmApiEntryRe.FindAllStringSubmatch(string(bundleBytes), -1)
@@ -397,27 +375,37 @@ func (s *Syncer) fetchLive(ctx context.Context) ([]*store.PricingRecord, error) 
 	return mergeWithSeedAliases(rules), nil
 }
 
-func (s *Syncer) fetchJSON(ctx context.Context, url string) ([]*store.PricingRecord, error) {
+func (s *Syncer) httpGet(ctx context.Context, url string, maxBytes int64, headers map[string]string) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+		return nil, resp.Header, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "text/html") {
-		return nil, fmt.Errorf("got html instead of json")
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return nil, resp.Header, err
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	return data, resp.Header, nil
+}
+
+func (s *Syncer) fetchJSON(ctx context.Context, url string) ([]*store.PricingRecord, error) {
+	data, hdr, err := s.httpGet(ctx, url, 4*1024*1024, map[string]string{"Accept": "application/json"})
 	if err != nil {
 		return nil, err
+	}
+	ct := strings.ToLower(hdr.Get("Content-Type"))
+	if strings.Contains(ct, "text/html") {
+		return nil, fmt.Errorf("got html instead of json")
 	}
 	var raw []struct {
 		ID          string  `json:"id"`

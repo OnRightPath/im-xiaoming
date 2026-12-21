@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,8 +20,6 @@ import (
 
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacy"
-	"im-xiaoming/internal/kernel/privacyexec"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
@@ -59,6 +55,15 @@ func TestACPHelperProcess(t *testing.T) {
 		writeMu.Unlock()
 	}
 
+	sessionNumber := 0
+	if name := os.Getenv("GO_ACP_START_LOG"); name != "" {
+		f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			os.Exit(2)
+		}
+		fmt.Fprintln(f, os.Getpid())
+		_ = f.Close()
+	}
 	curModel := "model-a"
 	curMode := "code"
 	curEffort := "medium"
@@ -135,8 +140,13 @@ func TestACPHelperProcess(t *testing.T) {
 			curEffort = "high"
 			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"configOptions": makeConfigOptions()}})
 		case "session/new":
+			sessionNumber++
+			curModel, curMode, curEffort, curSpeed = "model-a", "code", "medium", "off"
 			res := map[string]any{
-				"sessionId": "mock-sess-" + strconv.Itoa(os.Getpid()),
+				"sessionId": "mock-sess-" + strconv.Itoa(os.Getpid()) + "-" + strconv.Itoa(sessionNumber),
+			}
+			if mode == "duplicate-id" {
+				res["sessionId"] = "constant"
 			}
 			if mode == "config-reject" || mode == "model-effort" {
 				res["modes"] = map[string]any{
@@ -148,7 +158,11 @@ func TestACPHelperProcess(t *testing.T) {
 				}
 				res["configOptions"] = makeConfigOptions()
 				if mode == "model-effort" {
-					res["configOptions"] = makeConfigOptions()[:1]
+					choices := makeConfigOptions()[:1]
+					if _, err := os.Stat(os.Getenv("GO_ACP_NEW_MODEL")); err == nil {
+						choices[0]["options"] = append(choices[0]["options"].([]map[string]any), map[string]any{"value": "new-model", "name": "New Model"})
+					}
+					res["configOptions"] = choices
 				}
 			}
 			send(map[string]any{
@@ -301,12 +315,6 @@ func TestACPHelperProcess(t *testing.T) {
 					update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "after prompt"}})
 					goal("paused")
 				}
-			case "private-slash":
-				if promptText != "/review [[EMAIL_1]]" {
-					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "expected bare command with masked argument"}})
-					continue
-				}
-				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"stopReason": "end_turn"}})
 			case "slash":
 				if promptText != "/review src/main.go" {
 					send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "wrong command"}})
@@ -532,7 +540,7 @@ func TestACP_SubprocessReapingOnProbeAndClose(t *testing.T) {
 			ThreadID: fmt.Sprintf("probe-%d", i),
 			Agent:    ag,
 			CWD:      tc.WorkspaceRoot,
-		}, false)
+		})
 		require.NoError(t, err)
 		pid := c.cmd.Process.Pid
 		c.close()
@@ -692,9 +700,9 @@ func TestACP_CancelledPromptEvictsConnectionPreventingContamination(t *testing.T
 // and cumulative session Cost.Amount produces per-turn deltas.
 func TestACP_UsageAccountingDeltasAndContextSeparation(t *testing.T) {
 	t.Run("context-only usage update does not create output tokens and ignores non-USD", func(t *testing.T) {
-		client := &connClient{}
+		client := &connClient{acpSessionID: "s"}
 		turn := client.beginTurn(actor.RunRequest{})
-		err := client.SessionUpdate(context.Background(), sdk.SessionNotification{
+		err := client.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: "s",
 			Update: sdk.SessionUpdate{
 				UsageUpdate: &sdk.SessionUsageUpdate{
 					Used: 42000,
@@ -836,7 +844,7 @@ func TestACP_TailBufferAndBoundedTerminalOutput(t *testing.T) {
 		ThreadID: "probe-stderr",
 		Agent:    helperAgentRecord("mock-stderr", "init-stderr-fail"),
 		CWD:      tc.WorkspaceRoot,
-	}, false)
+	})
 	require.Error(t, spawnErr)
 	require.Contains(t, spawnErr.Error(), "FINAL_STDERR_TAIL_MARKER")
 	require.LessOrEqual(t, len(spawnErr.Error()), maxACPStderrBytes+512)
@@ -851,8 +859,10 @@ func TestACP_AcquireConnReservesBeforeEvictIdle(t *testing.T) {
 
 	live := newMockLiveConn(t)
 	live.cwd = dir
-	// Mark as expired before acquisition.
-	live.lastUsed.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+	l, err := a.prepareLaunch(t.Context(), actor.RunRequest{Tenant: tc, Agent: ag, ThreadID: "th-reserve", CWD: dir})
+	require.NoError(t, err)
+	live.configHash = l.config
+	live.lastUsed.Store(time.Now().Add(-30 * time.Second).UnixNano())
 
 	key := poolKey{userID: 1, threadID: "th-reserve", agentID: "a1"}
 	a.mu.Lock()
@@ -1139,7 +1149,7 @@ func TestACP_ExplicitConfigFailureDoesNotRunWrongModel(t *testing.T) {
 	})
 }
 
-func TestACP_CreateTerminalSandboxesNonAdminWithoutPrivacy(t *testing.T) {
+func TestACP_CreateTerminalSandboxesNonAdmin(t *testing.T) {
 	tmp := t.TempDir()
 	aliceWS := filepath.Join(tmp, "ws-alice")
 	bobWS := filepath.Join(tmp, "ws-bob")
@@ -1187,48 +1197,20 @@ func TestACP_CreateTerminalSandboxesNonAdminWithoutPrivacy(t *testing.T) {
 	require.Equal(t, "SANDBOXED_OK", outResp.Output)
 }
 
-func TestACPSlashCommandMasksArgumentsWithoutNoticePrefix(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		var payload struct{ Text string }
-		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-			t.Error(err)
-		}
-		_ = json.NewEncoder(writer).Encode(map[string]string{"masked": payload.Text})
-	}))
-	defer server.Close()
-	guard := privacy.NewGuard(privacy.Config{Enabled: true, Endpoint: server.URL, FailClosed: true})
-	defer guard.Close()
-	engine := sandbox.NewEngine(sandbox.ModeDisabled, true)
-	broker, err := privacyexec.NewBroker(filepath.Join(t.TempDir(), "exec.sock"), guard, engine)
-	require.NoError(t, err)
-	defer broker.Close()
-	adapter := NewAdapter(nil, engine)
-	defer adapter.CloseAll()
-	adapter.SetPrivacyGuard(guard, t.TempDir())
-	adapter.SetPrivacyExecBroker(broker)
-	req := actor.RunRequest{Tenant: testAdminTenant(t), Agent: helperAgentRecord("agent", "private-slash"), Profile: actor.ProfileChat, ThreadID: "private", Prompt: "/review user@example.com"}
-	// Disabled bwrap cannot supply a PrivacyFS overlay. Verify both policies.
-	_, err = adapter.RunTurn(t.Context(), req)
-	require.ErrorContains(t, err, "PrivacyFS")
-	guard.SetFailClosed(false)
-	_, err = adapter.RunTurn(t.Context(), req)
-	require.NoError(t, err)
-}
-
 func TestACPSlashCommandDiscoveryAndSessionUpdates(t *testing.T) {
 	adapter := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
 	defer adapter.CloseAll()
 	tc := testAdminTenant(t)
 	agent := helperAgentRecord("agent", "slash")
 	probe := func(thread string) []actor.SlashCommand {
-		meta, err := adapter.ProbeAgent(context.Background(), tc, agent, "", "", thread)
+		meta, err := adapter.ProbeAgent(context.Background(), tc, agent, "", "", thread, actor.ProbeCached)
 		require.NoError(t, err)
 		return meta.Commands
 	}
 	defaults := []actor.SlashCommand{{Name: "review", Description: "Review code", InputHint: "path"}}
 	require.Equal(t, defaults, probe(""))
 	_, err := adapter.RunTurn(context.Background(), actor.RunRequest{
-		Tenant: tc, Agent: agent, ThreadID: "thread", Prompt: "/review src/main.go",
+		Tenant: tc, Agent: agent, Profile: actor.ProfileChat, ThreadID: "thread", Prompt: "/review src/main.go",
 	})
 	require.NoError(t, err)
 	require.Empty(t, probe("thread"))
@@ -1244,7 +1226,7 @@ func TestACPRejectsModelChangedByReasoningPreset(t *testing.T) {
 		Tenant: tc, Agent: ag, ThreadID: "th", Model: "model-a", ThinkingEffort: "high", Prompt: "never run",
 	})
 	require.ErrorContains(t, err, "model-b")
-	meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, "", "")
+	meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, "", "", actor.ProbeCached)
 	require.NoError(t, err)
 	require.Equal(t, "model-b", findConfigOptionCurrentValue(meta, "model"))
 	a.ResetThread(tc.UserID, "th")
@@ -1256,7 +1238,7 @@ func TestACPLoadRestoresLiveSettingsAndDropsPreviousDefaults(t *testing.T) {
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("session-load", "config-reject")
 	req := actor.RunRequest{Tenant: tc, Agent: ag, ThreadID: "th", ACPSessionID: "loaded"}
-	c, err := a.spawnConn(context.Background(), req, false)
+	c, err := a.spawnConn(context.Background(), req)
 	require.NoError(t, err)
 	defer c.close()
 	c.setAppliedMode("stale")
@@ -1279,20 +1261,20 @@ func TestACPProbeCacheRespectsWorkspaceAndAuthChange(t *testing.T) {
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("meta", "config-reject")
 	ctx := context.Background()
-	_, err := a.ProbeAgent(ctx, nil, ag, "", "", "")
+	_, err := a.ProbeAgent(ctx, nil, ag, "", "", "", actor.ProbeCached)
 	require.ErrorIs(t, err, tenant.ErrUnauthenticated)
-	first, err := a.ProbeAgent(ctx, tc, ag, "", "", "")
+	first, err := a.ProbeAgent(ctx, tc, ag, "", "", "", actor.ProbeCached)
 	require.NoError(t, err)
-	second, err := a.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "", "")
+	second, err := a.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "", "", actor.ProbeCached)
 	require.NoError(t, err)
 	require.Same(t, first, second)
-	other, err := a.ProbeAgent(ctx, tc, ag, t.TempDir(), "", "")
+	other, err := a.ProbeAgent(ctx, tc, ag, t.TempDir(), "", "", actor.ProbeCached)
 	require.NoError(t, err)
 	require.NotSame(t, first, other)
 	finish, err := a.beginAuthChange("", ag.ID)
 	require.NoError(t, err)
 	require.False(t, a.HasLiveMeta(tc, ag.ID))
-	_, err = a.ProbeAgent(ctx, tc, ag, "", "", "")
+	_, err = a.ProbeAgent(ctx, tc, ag, "", "", "", actor.ProbeCached)
 	require.ErrorIs(t, err, ErrAuthBusy)
 	finish()
 	require.False(t, a.HasLiveMeta(tc, ag.ID))
@@ -1304,7 +1286,7 @@ func TestACPRejectsInvalidWorkspaceBeforeCreatingDirectories(t *testing.T) {
 	tc := testAdminTenant(t)
 	tc.Role = tenant.RoleUser
 	outside := filepath.Join(t.TempDir(), "not-a-workspace")
-	_, err := a.spawnConn(context.Background(), actor.RunRequest{Tenant: tc, Agent: helperAgentRecord("cwd", "ok"), CWD: outside}, false)
+	_, err := a.spawnConn(context.Background(), actor.RunRequest{Tenant: tc, Agent: helperAgentRecord("cwd", "ok"), CWD: outside})
 	require.ErrorIs(t, err, tenant.ErrPathEscape)
 	require.NoDirExists(t, outside)
 }
@@ -1315,7 +1297,7 @@ func TestProbeDiscoversEffortForSelectedModel(t *testing.T) {
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("relay", "model-effort")
 	probe := func(model string) *actor.AgentMeta {
-		meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, model, "")
+		meta, err := a.ProbeAgent(context.Background(), tc, ag, tc.WorkspaceRoot, model, "", actor.ProbeCached)
 		require.NoError(t, err)
 		return meta
 	}

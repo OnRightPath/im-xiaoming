@@ -124,7 +124,7 @@ func TestParseProcMounts_DeduplicatesBtrfsAndSkipsVirtual(t *testing.T) {
 /dev/nvme0n1p2 /boot ext4 rw 0 0
 tmpfs /tmp tmpfs rw 0 0
 overlay /var/lib/docker/rootfs/overlayfs/abc overlay rw 0 0
-privacyfs /home/alice/.im-xiaoming/runtime/privacyfs/pfs-1 fuse.privacyfs rw 0 0
+sshfs /home/alice/mounts/remote fuse.sshfs rw 0 0
 efivarfs /sys/firmware/efi/efivars efivarfs rw 0 0
 `
 	mounts := parseProcMounts(raw)

@@ -245,8 +245,8 @@ func (tb *toolEventBatcher) Push(m map[string]any) {
 	id, _ := m["toolCallId"].(string)
 	if id == "" {
 		tb.emitMu.Lock()
+		defer tb.emitMu.Unlock()
 		tb.emit(cloneToolMap(m))
-		tb.emitMu.Unlock()
 		return
 	}
 
@@ -255,6 +255,56 @@ func (tb *toolEventBatcher) Push(m map[string]any) {
 	status, _ := m["status"].(string)
 	rawIn, hasIn := canonicalToolField(m["rawInput"])
 	rawOut, hasOut := canonicalToolField(m["rawOutput"])
+
+	// Fast path for no-op duplicates and buffered intermediate updates: avoids
+	// contending on emitMu while another goroutine is inside emit().
+	tb.mu.Lock()
+	if prev, exists := tb.seen[id]; exists {
+		now := tb.now()
+		titleChanged := title != "" && title != prev.title
+		kindChanged := kind != "" && kind != prev.kind
+		statusChanged := status != "" && status != prev.status
+		inChanged := hasIn && rawIn != prev.rawInput
+		outChanged := hasOut && rawOut != prev.rawOutput
+
+		if !titleChanged && !kindChanged && !statusChanged && !inChanged && !outChanged {
+			tb.mu.Unlock()
+			return
+		}
+
+		firstInput := inChanged && prev.rawInput == ""
+		nextStatus := prev.status
+		if statusChanged {
+			nextStatus = status
+		}
+		immediate := !isIntermediateToolStatus(nextStatus) ||
+			titleChanged ||
+			kindChanged ||
+			statusChanged ||
+			firstInput ||
+			now.Sub(prev.lastEmit) >= tb.window
+
+		if !immediate {
+			if inChanged {
+				prev.rawInput = rawIn
+			}
+			if outChanged {
+				prev.rawOutput = rawOut
+			}
+			if _, queued := tb.pending[id]; !queued {
+				tb.order = append(tb.order, id)
+			}
+			tb.pending[id] = mergeToolMap(tb.pending[id], m)
+			tb.mu.Unlock()
+			return
+		}
+	}
+	tb.mu.Unlock()
+
+	// Slow path: acquire emitMu -> mu so state transitions, pending drains, and
+	// emission are strictly ordered with concurrent Push() and Flush() calls.
+	tb.emitMu.Lock()
+	defer tb.emitMu.Unlock()
 
 	tb.mu.Lock()
 	now := tb.now()
@@ -268,10 +318,9 @@ func (tb *toolEventBatcher) Push(m map[string]any) {
 			rawOutput: rawOut,
 			lastEmit:  now,
 		}
+		payload := cloneToolMap(m)
 		tb.mu.Unlock()
-		tb.emitMu.Lock()
-		tb.emit(cloneToolMap(m))
-		tb.emitMu.Unlock()
+		tb.emit(payload)
 		return
 	}
 
@@ -324,9 +373,7 @@ func (tb *toolEventBatcher) Push(m map[string]any) {
 	prev.lastEmit = now
 	tb.mu.Unlock()
 
-	tb.emitMu.Lock()
 	tb.emit(payload)
-	tb.emitMu.Unlock()
 }
 
 // Flush synchronously emits any coalesced pending tool updates in FIFO order.

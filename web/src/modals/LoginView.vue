@@ -3,6 +3,7 @@ import { t as tr } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowRight, Check, Eye, EyeOff, KeyRound, Moon, Sun, User } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import LoginNarrativeScene from './LoginNarrativeScene.vue'
 
 const props = withDefaults(
@@ -163,8 +164,8 @@ async function submit() {
   emit('igniting', true)
   try {
     await auth.login(username.value.trim(), password.value)
-  } catch (e: any) {
-    error.value = e?.message || tr("用户名或密码不正确")
+  } catch (e: unknown) {
+    error.value = extractErrorMessage(e, tr("用户名或密码不正确"))
     errorKey.value++
     emit('igniting', false)
   } finally {

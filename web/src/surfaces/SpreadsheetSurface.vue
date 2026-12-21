@@ -2,7 +2,10 @@
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Code2, Download, Loader2, Printer, Search, Table2 } from 'lucide-vue-next'
+import { isAbortError } from '@/kernel/protocol'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { colIndexToLabel, parseDelimitedTable } from '@/utils/fileRenderers'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 const PdfSurface = defineAsyncComponent(() => import('./PdfSurface.vue'))
 
 interface SheetData {
@@ -39,11 +42,10 @@ const activeSheetIdx = ref(0)
 const query = ref('')
 const debouncedQuery = ref('')
 const rowLimit = ref(500)
-const copiedCell = ref('')
+const { copiedKey: copiedCell, copy: copyWithFeedback } = useCopyFeedback(1500)
 
 let loadAbort: AbortController | null = null
 let loadSeq = 0
-let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let queryTimer: ReturnType<typeof setTimeout> | null = null
 let cachedXlsx: typeof import('xlsx') | null = null
 let cachedWorkbook: any = null
@@ -143,9 +145,9 @@ async function loadSpreadsheet() {
       sheets.value = [{ name: fmt.toUpperCase(), rows, colCount: computeColCount(rows) }]
       loading.value = false
       return
-    } catch (e: any) {
-      if (e?.name === 'AbortError' || seq !== loadSeq) return
-      error.value = e?.message || tr("表格解析失败")
+    } catch (e: unknown) {
+      if (isAbortError(e) || seq !== loadSeq) return
+      error.value = extractErrorMessage(e, tr("表格解析失败"))
       loading.value = false
       return
     }
@@ -182,21 +184,17 @@ async function loadSpreadsheet() {
     })
     sheets.value = parsed
     loading.value = false
-  } catch (e: any) {
-    if (e?.name === 'AbortError' || seq !== loadSeq) return
-    error.value = e?.message || tr("工作簿解析失败")
+  } catch (e: unknown) {
+    if (isAbortError(e) || seq !== loadSeq) return
+    error.value = extractErrorMessage(e, tr("工作簿解析失败"))
     loading.value = false
   }
 }
 
 function copyCellValue(val: string) {
   if (!val) return
-  void navigator.clipboard?.writeText(val).catch(() => {})
-  copiedCell.value = val.length > 24 ? `${val.slice(0, 24)}…` : val
-  if (copiedTimer) clearTimeout(copiedTimer)
-  copiedTimer = setTimeout(() => {
-    copiedCell.value = ''
-  }, 1500)
+  const preview = val.length > 24 ? `${val.slice(0, 24)}…` : val
+  void copyWithFeedback(val, preview)
 }
 
 watch(
@@ -213,7 +211,6 @@ onBeforeUnmount(() => {
   loadSeq++
   loadAbort?.abort()
   cachedWorkbook = null
-  if (copiedTimer) clearTimeout(copiedTimer)
   if (queryTimer) clearTimeout(queryTimer)
 })
 </script>

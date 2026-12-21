@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ChevronRight, Search, Sparkles, Trash2 } from 'lucide-vue-next'
+import { useConfirmAction } from '@/utils/useConfirmAction'
 
 export interface SkillItem {
   name: string
@@ -18,8 +19,8 @@ const emit = defineEmits<{
 }>()
 
 const query = ref('')
-const confirmName = ref('')
-let confirmTimer: ReturnType<typeof setTimeout> | null = null
+const confirmDelete = useConfirmAction(3200)
+const confirmName = confirmDelete.armedId
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -48,23 +49,8 @@ function lineCountOf(content: string) {
 }
 
 function requestDelete(name: string) {
-  if (confirmName.value === name) {
-    confirmName.value = ''
-    if (confirmTimer) clearTimeout(confirmTimer)
-    emit('delete', name)
-    return
-  }
-  confirmName.value = name
-  if (confirmTimer) clearTimeout(confirmTimer)
-  confirmTimer = setTimeout(() => {
-    confirmName.value = ''
-    confirmTimer = null
-  }, 3200)
+  confirmDelete.armOrConfirm(name, () => emit('delete', name))
 }
-
-onBeforeUnmount(() => {
-  if (confirmTimer) clearTimeout(confirmTimer)
-})
 </script>
 
 <template>

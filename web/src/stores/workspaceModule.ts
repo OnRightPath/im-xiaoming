@@ -3,6 +3,7 @@ import { computed, ref, type Ref } from 'vue'
 import type { ProjectedState } from '@/kernel/projector'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { CanvasLens, ThreadView, WorkspaceView } from '@/kernel/types'
+import { parseTsMs } from '@/utils/formatters'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
 import type { ActiveSpoke } from './stageStore'
 import type { FileOpenRequest } from './uiStore'
@@ -27,19 +28,6 @@ export interface WorkspaceModuleDeps {
 }
 
 const SCRATCH_WORKSPACE_NAME = '临时'
-
-const tsMsCache = new Map<string, number>()
-
-function parseTsMs(ts?: string): number {
-  if (!ts) return 0
-  const hit = tsMsCache.get(ts)
-  if (hit !== undefined) return hit
-  const ms = Date.parse(ts)
-  const val = Number.isNaN(ms) ? 0 : ms
-  if (tsMsCache.size >= 2000) tsMsCache.clear()
-  tsMsCache.set(ts, val)
-  return val
-}
 
 export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
   const { projected } = deps

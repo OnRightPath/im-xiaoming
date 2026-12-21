@@ -431,7 +431,7 @@ func (s *AgentAuth) loginTerminal(ctx context.Context, tc *tenant.Context, ag *s
 				}
 				inputMu.Unlock()
 				if len(out) > 8192 {
-					out = out[len(out)-8192:]
+					out = truncateUTF8Tail(out, 8192)
 				}
 				clean := stripTerminalControl.ReplaceAllString(out, "")
 				f.mu.Lock()
@@ -473,7 +473,7 @@ func (s *AgentAuth) loginTerminal(ctx context.Context, tc *tenant.Context, ag *s
 			if response.Key == "" {
 				line := strings.TrimRight(response.Data, "\r\n")
 				inputMu.Lock()
-				if line != "" && len(echoed) < 32 {
+				if len(line) >= 4 && len(echoed) < 32 {
 					echoed = append(echoed, line)
 				}
 				inputMu.Unlock()

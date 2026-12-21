@@ -14,35 +14,18 @@ import (
 
 	"im-xiaoming/internal/app"
 	"im-xiaoming/internal/config"
-	"im-xiaoming/internal/kernel/privacyexec"
+	"im-xiaoming/internal/kernel/native"
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "native-mcp":
-			if err := privacyexec.RunNativeStdio(os.Stdin, os.Stdout); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			return
-		case "privacy-mcp":
-			runPrivacyMCP(os.Args[2:])
-			return
+	if len(os.Args) > 1 && os.Args[1] == "native-mcp" {
+		if err := native.RunStdio(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
+		return
 	}
 	runServe(os.Args[1:])
-}
-
-func runPrivacyMCP(args []string) {
-	fs := flag.NewFlagSet("privacy-mcp", flag.ExitOnError)
-	sock := fs.String("socket", "", "Path to im-xiaoming privacy-exec Unix socket")
-	token := fs.String("token", "", "Session bearer token (or IM_XIAOMING_PRIVACY_EXEC_TOKEN)")
-	_ = fs.Parse(args)
-	if err := privacyexec.RunMCPStdio(os.Stdin, os.Stdout, *sock, *token); err != nil {
-		fmt.Fprintf(os.Stderr, "privacy-mcp error: %v\n", err)
-		os.Exit(1)
-	}
 }
 
 func parseServeConfig(args []string) (config.Config, error) {

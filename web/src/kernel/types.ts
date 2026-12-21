@@ -13,7 +13,6 @@ export interface User {
   allowedModels?: string[]
   quotaLimit2h: number
   quotaLimitDay: number
-  privacyEnabled?: boolean
 }
 
 export interface RelayProfile {
@@ -162,6 +161,7 @@ export interface SlashCommand {
 }
 
 export interface AgentMeta {
+  refreshing?: boolean
   agentId: string
   currentMode?: string
   modes?: OptionChoice[]
@@ -610,23 +610,6 @@ export interface KernelInfo {
     bwrapAvailable?: boolean
     allowUnsandboxedNonAdmin?: boolean
   }
-  privacy?: {
-    enabled?: boolean
-    serverEnabled?: boolean
-    userEnabled?: boolean
-    engine?: string
-    mode?: string
-    endpoint?: string
-    persisted?: boolean
-    healthy?: boolean
-    circuitOpen?: boolean
-    failClosed?: boolean
-    activeVaults?: number
-    maskedTurns?: number
-    maskedEntities?: number
-    fallbackTurns?: number
-    error?: string
-  }
   [key: string]: unknown
 }
 
@@ -647,32 +630,6 @@ export interface CommandPayload {
   snapshotLabel?: string
   onFailureAgent?: boolean
   agentId?: string
-}
-
-export interface ScheduledJob {
-  id: string
-  userId: number
-  name: string
-  description: string
-  enabled: boolean
-  scheduleKind: 'cron' | 'interval' | 'once' | string
-  cronExpr: string
-  intervalSec: number
-  runAt?: string
-  timezone: string
-  executorKind: 'agent_turn' | 'command' | string
-  workspaceId: string
-  payload: AgentTurnPayload | CommandPayload | Record<string, any>
-  misfirePolicy: 'skip' | 'run_once' | string
-  concurrencyPolicy: 'forbid' | 'allow' | string
-  timeoutSec: number
-  nextRunAt?: string
-  lastRunAt?: string
-  lastRunId?: string
-  lastStatus?: string
-  lastError?: string
-  createdAt: string
-  updatedAt: string
 }
 
 export interface ScheduledRun {

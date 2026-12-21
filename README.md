@@ -36,7 +36,7 @@
 - **Instant-Edit Canvas & Visual Pointing** — Open Markdown, code, DOCX (with tracked redline co-editing), PDF, spreadsheets, live HTML previews, Git diffs, media, or sandboxed PTY terminals beside the conversation. Point directly at rendered DOM elements or highlight passages to instruct agents with proofread annotations and accept changes via in-place red/green diffs.
 - **Notes** — Capture ideas in a journal-backed inbox and bring them into a conversation or add them to your agenda.
 - **[Agenda](docs/agenda-architecture.md)** — Plan tasks, meetings, and ongoing checks. Type `/agenda tomorrow 15:00 team meeting` to preview an item. Relative actions move with the meeting. Results and approvals stay in Agenda.
-- **Event-Sourced Kernel, Sandboxing & Privacy Guard** — Per-tenant append-only SQLite WAL journal (`lastSeq` catch-up & gzip snapshots), automatic Git workspace snapshots (`refs/im-xiaoming/snapshots`), Linux `bwrap` namespace isolation, in-app coding-agent authentication & relay management, and optional reversible PII/secret masking (**Privacy Guard** / **PrivacyFS** / `privacy-mcp`).
+- **Event-Sourced Kernel, Sandboxing & Native MCP** — Per-tenant append-only SQLite WAL journal (`lastSeq` catch-up & gzip snapshots), automatic Git workspace snapshots (`refs/im-xiaoming/snapshots`), Linux `bwrap` namespace isolation, in-app coding-agent authentication & relay management, and session-scoped native MCP tools.
 
 ---
 
@@ -173,9 +173,6 @@ Key environment variables (all optional; CLI flags `--host`, `--port`, `--data-d
 | `IM_XIAOMING_ALLOWED_ORIGINS` | *(same-origin)* | Comma-separated extra WebSocket/CORS origins |
 | `IM_XIAOMING_SANDBOX` | `auto` | Linux `bwrap` sandbox mode: `auto` \| `strict` \| `disabled` |
 | `IM_XIAOMING_NON_ADMIN_AUTH_POLICY` | `isolated` | Non-admin agent credential policy: `isolated` \| `shared-ro` |
-| `IM_XIAOMING_PRIVACY_ENABLED` | `true` | Enable reversible PII & secret masking in Privacy Guard |
-| `IM_XIAOMING_PRIVACY_URL` | `http://127.0.0.1:20205` | Optional local [PasteGuard](https://github.com/sgasser/pasteguard) NER endpoint |
-| `IM_XIAOMING_PRIVACY_FAIL_CLOSED` | `false` | Block requests if external PasteGuard sidecar is unreachable |
 
 With `shared-ro`, the host CLI renews shared OAuth logins. The server copies access tokens to separate member runtime directories and strips recognized refresh tokens. Static API keys are still shared. Enable this only for trusted members. Use `isolated` for personal logins.
 
@@ -190,7 +187,7 @@ The Go backend manages workspaces, multi-tenant SQLite event journals, sandboxin
 ```text
 im-xiaoming/
 ├── cmd/
-│   ├── im-xiaoming/        # Main HTTP/WS server & privacy-mcp stdio subcommand
+│   ├── im-xiaoming/        # Main HTTP/WS server & native-mcp stdio subcommand
 │   └── acp-studio-agent/   # Lightweight mock ACP agent for integration tests
 ├── internal/
 │   ├── kernel/
@@ -200,9 +197,7 @@ im-xiaoming/
 │   │   ├── workspace/      # Git tree/commit snapshots & file operations
 │   │   ├── policy/         # Quota & permission gates
 │   │   ├── sandbox/        # Linux bubblewrap (bwrap) isolation
-│   │   ├── privacy/        # Reversible PII/secret vault + PasteGuard integration
-│   │   ├── privacyfs/      # Optional FUSE privacy filesystem
-│   │   ├── privacyexec/    # Privacy-aware MCP execution broker
+│   │   ├── native/         # Session-scoped MCP tool bridge
 │   │   ├── tenant/         # Multi-tenant isolation & safe env allowlists
 │   │   └── workbench/      # Command dispatch & auto-archiving
 │   ├── adapter/
@@ -255,7 +250,6 @@ When adding new journal events, update [`internal/kernel/journal/event.go`](inte
 
 - **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *(MIT)* — Inspired the interactive whiteboard's evidence-backed multimedia pedagogy, progressive *"draw-while-teaching"* SVG format, and closed-book Feynman retell loop (grounded in Mayer, Fiorella, Bisra, Dunlosky, and Ainsworth).
 - **[T3 Code](https://github.com/pingdotgg/t3code)** *(MIT)* — Adapted provider authentication contracts (`browser`, `deviceCode`, `terminal`, `credentials`), flow lifecycle, credential binding, and ACP `authMethods` discovery.
-- **[PasteGuard](https://github.com/sgasser/pasteguard)** *(Apache-2.0)* — Optional local GLiNER multilingual NER sidecar integrated with Privacy Guard.
 - **[Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol) & [`coder/acp-go-sdk`](https://github.com/coder/acp-go-sdk)** *(Apache-2.0)* — Unified agent session, streaming, tool, and permission protocol.
 - **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *(MIT)* — Agent SVG icons in [`web/src/assets/agent-icons/`](web/src/assets/agent-icons/ATTRIBUTION.md).
 - **Typography (SIL OFL 1.1)** — Inter, JetBrains Mono, and Noto Sans CJK SC ([`LICENSE-OFL.txt`](web/src/assets/fonts/LICENSE-OFL.txt)).

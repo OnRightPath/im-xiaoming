@@ -74,11 +74,12 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		for _, x := range v {
 			n += float64(x) * float64(x)
 		}
-		if n == 0 {
+		norm := math.Sqrt(n)
+		if math.IsNaN(norm) || math.IsInf(norm, 0) || norm == 0 {
 			return nil, unavailable
 		}
 		for j, x := range v {
-			v[j] = float32(float64(x) / math.Sqrt(n))
+			v[j] = float32(float64(x) / norm)
 		}
 		out[*i] = v
 	}

@@ -4,8 +4,6 @@ export type UiScalePreset = 'standard' | 'comfortable' | 'large'
 
 export const UI_SCALE_STORAGE_KEY = 'imx_ui_scale'
 
-export const UI_SCALE_PRESETS: readonly UiScalePreset[] = ['standard', 'comfortable', 'large']
-
 export function resolveUiScale(raw: string | null | undefined): UiScalePreset {
   if (raw === 'standard' || raw === 'comfortable' || raw === 'large') return raw
   return 'standard'

@@ -6,7 +6,6 @@ import { formatFileBytes } from '@/utils/fileRenderers'
 import type { ArchiveListing } from './useFilePreview'
 
 const props = defineProps<{
-  filePath: string
   fileSize?: number
   rawUrl: string
   archive: ArchiveListing | null

@@ -7,6 +7,7 @@ import type { PermissionView, ScheduledRun } from '@/kernel/types'
 import { useStudioStore } from '@/stores/studio'
 import { useScheduleStore } from '@/stores/scheduleStore'
 import { useStageStore } from '@/stores/stageStore'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import PermissionCard from '@/thread/PermissionCard.vue'
 import TaskHistory from '@/learning/TaskHistory.vue'
 
@@ -49,7 +50,7 @@ async function perform(task: () => Promise<unknown>) {
   if (loading.value) return
   error.value = ''
   loading.value = true
-  try { await task() } catch (cause) { error.value = String(cause) }
+  try { await task() } catch (cause: unknown) { error.value = extractErrorMessage(cause, String(cause)) }
   finally { loading.value = false }
 }
 function loadMore() {

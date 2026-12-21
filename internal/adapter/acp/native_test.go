@@ -7,7 +7,6 @@ import (
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/native"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacyexec"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 	"path/filepath"
@@ -55,17 +54,16 @@ func TestNativeChatBoundary(t *testing.T) {
 	require.Contains(t, text, "</im-xiaoming-whiteboard>")
 }
 
-func TestPlatformRegistrationIndependentOfPrivacy(t *testing.T) {
-	broker, err := privacyexec.NewBroker(filepath.Join(t.TempDir(), "n.sock"), nil, nil)
+func TestPlatformRegistrationForChat(t *testing.T) {
+	broker, err := native.NewBroker(filepath.Join(t.TempDir(), "n.sock"))
 	require.NoError(t, err)
 	defer broker.Close()
-	client := &connClient{agent: &store.AgentRecord{ID: "a"}, adapter: &Adapter{privacyExec: broker}, nativeToken: "session"}
+	client := &connClient{agent: &store.AgentRecord{ID: "a"}, adapter: &Adapter{nativeBroker: broker}, nativeToken: "session"}
 	found := false
 	for _, server := range client.sessionMCPServers() {
 		if server.Stdio == nil {
 			continue
 		}
-		require.NotEqual(t, "privacy-exec", server.Stdio.Name)
 		if server.Stdio.Name == "im-xiaoming" {
 			found = true
 			require.Equal(t, []string{"native-mcp"}, server.Stdio.Args)

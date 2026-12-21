@@ -326,6 +326,8 @@ func (r *Runtime) retireActiveLocked(key string) {
 		prev.cancel()
 		delete(r.active, key)
 	}
+	delete(r.sessionGen, key)
+	delete(r.pendingAutoTitle, key)
 	r.mu.Unlock()
 }
 

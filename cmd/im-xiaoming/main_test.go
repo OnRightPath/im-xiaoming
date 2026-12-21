@@ -18,8 +18,6 @@ import (
 func TestParseServeConfig_DataDirDerivesSeparateWorkspacesUnlessEnvExplicit(t *testing.T) {
 	t.Setenv("IM_XIAOMING_DATA_DIR", "")
 	t.Setenv("IM_XIAOMING_WORKSPACES", "")
-	t.Setenv("IM_XIAOMING_PRIVACY_ENABLED", "false")
-	t.Setenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE", "false")
 
 	base := t.TempDir()
 	dirA := filepath.Join(base, "install-a")
@@ -62,8 +60,6 @@ func TestParseServeConfig_DataDirDerivesSeparateWorkspacesUnlessEnvExplicit(t *t
 }
 
 func TestServeWithGracefulShutdown_WaitsForInFlightHandlerBeforeClosingContainer(t *testing.T) {
-	t.Setenv("IM_XIAOMING_PRIVACY_ENABLED", "false")
-	t.Setenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE", "false")
 
 	dir := t.TempDir()
 	cfg, err := parseServeConfig([]string{"--data-dir", dir, "--studio-agent", "/bin/true"})

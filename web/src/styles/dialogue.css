@@ -1,6 +1,5 @@
 .compact-tools,
 .compact-tools button,
-.nearby-top,
 .nearby button,
 .nearby .idea {
   display: flex;
@@ -162,7 +161,7 @@ html #app {
       font-variant-numeric: tabular-nums;
     }
     .top-bar {
-      padding-top: 4px;
+      padding-top: calc(var(--safe-top) + 4px);
     }
     .title-group .thread-heading {
       font-size: var(--ui-font-title);
@@ -277,11 +276,6 @@ html #app {
   top: auto;
   right: auto;
 }
-.nearby-top {
-  justify-content: space-between;
-  padding: 2px 6px 8px 10px;
-  font-size: var(--ui-font-control);
-}
 .nearby .idea {
   gap: 16px;
   justify-content: space-between;
@@ -359,7 +353,7 @@ html #app .turn-stack .turn-assistant {
   max-width: 100%;
   min-width: min(330px, 100%);
 }
-html #app .turn-stack .turn-assistant:has(.perm-card, .ask-card, .tool-tree, .code-card) {
+html #app .turn-stack .turn-assistant:has(.perm-card, .ask-card, .tool-chain, .process-rail, .code-card) {
   width: 100%;
 }
 html #app .turn-stack .turn-assistant .assistant-meta {

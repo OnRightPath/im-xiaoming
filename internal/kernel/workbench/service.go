@@ -18,7 +18,6 @@ import (
 	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/scheduler"
@@ -29,8 +28,6 @@ import (
 
 // SystemRuntime exposes live runtime settings and idle-reclaim hooks implemented by the ACP adapter.
 type SystemRuntime interface {
-	PrivacyFUSENER() bool
-	SetPrivacyFUSENER(enabled bool)
 	NonAdminAuthPolicy() string
 	SetNonAdminAuthPolicy(policy string)
 	IdleTTL() time.Duration
@@ -75,13 +72,11 @@ type Service struct {
 	policy          *policy.Gate
 	actor           *actor.Runtime
 	pricing         *pricing.Syncer
-	privacy         *privacy.Guard
 	sysRuntime      SystemRuntime
 	agentRuntime    AgentRuntimeController
 	isolatedRuntime IsolatedProfileRuntime
 	agentAuth       AgentAuthInspector
 	quotaInvalidate func(string)
-	containerCtrl   *privacy.ContainerController
 	sandbox         *sandbox.Engine
 	scheduler       *scheduler.Service
 
@@ -123,11 +118,7 @@ func NewService(
 	return s
 }
 
-func (s *Service) SetPrivacyGuard(g *privacy.Guard) {
-	s.privacy = g
-}
-
-func (s *Service) SetSystemController(rt SystemRuntime, containerCtrl *privacy.ContainerController, sb *sandbox.Engine) {
+func (s *Service) SetSystemController(rt SystemRuntime, sb *sandbox.Engine) {
 	s.sysRuntime = rt
 	if ac, ok := rt.(AgentRuntimeController); ok {
 		s.agentRuntime = ac
@@ -135,7 +126,6 @@ func (s *Service) SetSystemController(rt SystemRuntime, containerCtrl *privacy.C
 	if ir, ok := rt.(IsolatedProfileRuntime); ok {
 		s.isolatedRuntime = ir
 	}
-	s.containerCtrl = containerCtrl
 	s.sandbox = sb
 }
 
@@ -336,8 +326,6 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.skillSave(tc, raw)
 	case "skills.delete":
 		return s.skillDelete(tc, raw)
-	case "user.privacy.set":
-		return s.userPrivacySet(ctx, tc, raw)
 	case "user.agent_defaults.set":
 		return s.userAgentDefaultsSet(tc, raw)
 

@@ -8,6 +8,7 @@ import { CornerDownLeft, Folder, Keyboard, Search, Users, X } from 'lucide-vue-n
 import AgentIcon from '@/components/AgentIcon.vue'
 import type { ThreadView, WorkspaceView } from '@/kernel/types'
 import { useStudioStore } from '@/stores/studio'
+import { formatShortTime } from '@/utils/formatters'
 import { useModalDialog } from '@/utils/useModalDialog'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import { useStageStore } from '@/stores/stageStore'
@@ -135,21 +136,7 @@ function workspaceNameOf(wsId?: string) {
 
 function findAgent(id?: string) {
   if (!id) return null
-  return studio.agents.find((a) => a.id === id) || null
-}
-
-function formatShortTime(ts?: string) {
-  if (!ts) return ''
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return ''
-  const now = new Date()
-  const diffMin = Math.floor((now.getTime() - d.getTime()) / 60000)
-  if (diffMin < 1) return tr("刚刚")
-  if (diffMin < 60) return `${diffMin}m`
-  if (diffMin < 24 * 60 && d.getDate() === now.getDate()) {
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  }
-  return `${d.getMonth() + 1}/${d.getDate()}`
+  return studio.agentById?.get(id) || null
 }
 
 function toThreadItem(t: ThreadView, section: string): ResultItem {

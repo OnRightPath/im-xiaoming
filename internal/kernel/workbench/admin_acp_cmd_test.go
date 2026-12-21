@@ -47,7 +47,7 @@ func TestAdminACPManagement_EnvPatchCloneRestartMCPAndEviction(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = dir
 	svc := workbench.NewService(cfg, ctrl, j, p, ws, gate, rt, nil)
-	svc.SetSystemController(acpAdapter, nil, sb)
+	svc.SetSystemController(acpAdapter, sb)
 	profilePath := filepath.Join(dir, "isolated-agents.json")
 	require.NoError(t, os.WriteFile(profilePath, []byte(`[{"id":"isolated-claude","name":"Claude","image":"local/claude:1","command":["claude-agent-acp"],"hosts":["api.anthropic.com"],"socks":"127.0.0.1:9050"}]`), 0o600))
 	require.NoError(t, acpAdapter.RegisterIsolated(profilePath))
@@ -201,7 +201,7 @@ func TestAdminACPManagement_EnvPatchCloneRestartMCPAndEviction(t *testing.T) {
 
 	// 7. MCP CRUD validates reserved names, URLs, and cleans up deleted agent references.
 	_, err = svc.Dispatch(context.Background(), adminTC, "admin.mcp.upsert", json.RawMessage(`{
-		"id":"privacy-exec","transport":"stdio","command":"/bin/true"
+		"id":"im-xiaoming","transport":"stdio","command":"/bin/true"
 	}`))
 	require.ErrorIs(t, err, policy.ErrInvalidInput)
 
@@ -254,7 +254,7 @@ func TestCreateACPWithSavedRelayAndSandbox(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataDir = dir
 	svc := workbench.NewService(cfg, ctrl, nil, nil, nil, gate, nil, nil)
-	svc.SetSystemController(ad, nil, nil)
+	svc.SetSystemController(ad, nil)
 	auth := acp.NewAgentAuth(ad, "", dir, nil)
 	auth.SetControlStore(ctrl)
 	defer auth.Close()

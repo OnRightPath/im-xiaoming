@@ -1,5 +1,5 @@
 import { computed, shallowRef } from 'vue'
-import { bindings, chordFor, currentPlatform, defaultKey, ids, type CommandId } from './bindings'
+import { bindings, chordFor, currentPlatform, ids, type CommandId } from './bindings'
 import { keyFor, shortcutPreferences } from './preferences'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 
@@ -25,11 +25,6 @@ export function registerCommand(id: CommandId, run: () => unknown, element?: HTM
   }
 }
 
-export function commandAvailable(id: CommandId) {
-  registryRevision.value
-  return Boolean(handlers.get(id)?.size)
-}
-
 function entryFor(id: CommandId, target: Element | null, scopeOnly = false) {
   const entries = handlers.get(id)
   if (!entries?.size) return null
@@ -46,7 +41,7 @@ function entryFor(id: CommandId, target: Element | null, scopeOnly = false) {
 export function executeCommand(id: CommandId, target: Element | null = document.activeElement) {
   const entry = entryFor(id, target)
   if (!entry) return false
-  void entry.run()
+  void Promise.resolve(entry.run()).catch(() => {})
   return true
 }
 
@@ -83,7 +78,7 @@ export function runLocalShortcut(event: KeyboardEvent, expectedScope?: string) {
     if (!entry) continue
     event.preventDefault()
     event.stopPropagation()
-    void entry.run()
+    void Promise.resolve(entry.run()).catch(() => {})
     return true
   }
   return false
@@ -134,8 +129,4 @@ export function onGlobalKeydown(event: KeyboardEvent, run: (id: CommandId) => un
     return true
   }
   return false
-}
-
-export function defaultFor(id: CommandId) {
-  return defaultKey(id, shortcutPreferences.value.platform)
 }

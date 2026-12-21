@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -35,25 +36,28 @@ func Handler(diskDir string) http.Handler {
 	}
 	fileSrv := http.FileServer(http.FS(root))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+		p := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if p == "" || p == "." || p == "index.html" {
 			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 			w.Header().Set("Pragma", "no-cache")
 			p = "index.html"
 		}
 		if f, err := root.Open(p); err == nil {
+			info, statErr := f.Stat()
 			_ = f.Close()
-			if strings.HasPrefix(p, "assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				if strings.HasSuffix(p, ".woff2") {
-					w.Header().Set("Access-Control-Allow-Origin", "*")
+			if statErr == nil && !info.IsDir() {
+				if strings.HasPrefix(p, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					if strings.HasSuffix(p, ".woff2") {
+						w.Header().Set("Access-Control-Allow-Origin", "*")
+					}
 				}
+				fileSrv.ServeHTTP(w, r)
+				return
 			}
-			fileSrv.ServeHTTP(w, r)
-			return
 		}
-		// A stale chunk URL must never resolve to the SPA document.
-		if strings.HasPrefix(p, "assets/") {
+		// A stale chunk URL (or assets directory) must never resolve to the SPA document.
+		if p == "assets" || strings.HasPrefix(p, "assets/") {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

@@ -1,7 +1,10 @@
 package preview
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +120,88 @@ dd if=/dev/zero bs=1024 count=16 2>/dev/null | tr '\0' 'A' > "$outdir/source.pdf
 		for _, e := range entries {
 			require.False(t, strings.HasSuffix(e.Name(), ".pdf"), "oversized PDF must not be cached")
 		}
+	})
+
+	t.Run("cancelling first caller does not abort waiting singleflight caller", func(t *testing.T) {
+		startedFlag := filepath.Join(t.TempDir(), "started")
+		releaseFlag := filepath.Join(t.TempDir(), "release")
+		script := writeFakeSofficeScript(t, fmt.Sprintf(`
+outdir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--outdir" ]; then
+    outdir="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+touch %q
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+printf '%%s\n%%s\n' '%%PDF-1.4' '%%%%EOF' > "$outdir/source.pdf"
+`, startedFlag, releaseFlag))
+
+		wsDir := t.TempDir()
+		docPath := filepath.Join(wsDir, "shared.docx")
+		require.NoError(t, os.WriteFile(docPath, []byte("fake-docx"), 0o644))
+		info, err := os.Stat(docPath)
+		require.NoError(t, err)
+
+		conv := &Converter{
+			sofficePath: script,
+			cacheDir:    t.TempDir(),
+			timeout:     5 * time.Second,
+			waitDelay:   500 * time.Millisecond,
+			inflight:    make(map[string]*inflightCall),
+			sem:         make(chan struct{}, 2),
+		}
+
+		ctxA, cancelA := context.WithCancel(context.Background())
+		errA := make(chan error, 1)
+		go func() {
+			_, e := conv.RenderPDFRoot(ctxA, wsDir, "shared.docx", info.ModTime(), info.Size())
+			errA <- e
+		}()
+
+		require.Eventually(t, func() bool {
+			_, e := os.Stat(startedFlag)
+			return e == nil
+		}, 2*time.Second, 10*time.Millisecond)
+
+		resB := make(chan string, 1)
+		errB := make(chan error, 1)
+		go func() {
+			p, e := conv.RenderPDFRoot(context.Background(), wsDir, "shared.docx", info.ModTime(), info.Size())
+			resB <- p
+			errB <- e
+		}()
+
+		// Give caller B a moment to join inflight, then cancel caller A and release converter.
+		time.Sleep(40 * time.Millisecond)
+		cancelA()
+		require.ErrorIs(t, <-errA, context.Canceled)
+
+		require.NoError(t, os.WriteFile(releaseFlag, []byte("go"), 0o644))
+		require.NoError(t, <-errB)
+		require.NotEmpty(t, <-resB)
+	})
+
+	t.Run("tar listing truncates cleanly at maxArchiveEntries", func(t *testing.T) {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for i := 0; i < maxArchiveEntries+5; i++ {
+			require.NoError(t, tw.WriteHeader(&tar.Header{
+				Name: fmt.Sprintf("f-%04d.txt", i),
+				Mode: 0o644,
+				Size: 0,
+			}))
+		}
+		require.NoError(t, tw.Close())
+
+		listing, err := inspectTar(bytes.NewReader(buf.Bytes()), "tar")
+		require.NoError(t, err)
+		require.True(t, listing.Truncated)
+		require.Len(t, listing.Entries, maxArchiveEntries)
 	})
 }

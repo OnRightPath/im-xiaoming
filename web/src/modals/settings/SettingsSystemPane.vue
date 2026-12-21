@@ -1,33 +1,16 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref, watch } from 'vue'
-import { Archive, Search, Cpu, Lock, RefreshCw, Shield, SlidersHorizontal, Users } from 'lucide-vue-next'
+import { Archive, Search, Cpu, RefreshCw, Shield, SlidersHorizontal, Users } from 'lucide-vue-next'
 import type { Agent, User } from '@/kernel/types'
 import GlassSwitch from './GlassSwitch.vue'
 import SettingsUsersPane from './SettingsUsersPane.vue'
-
-export interface PrivacyContainerStatus {
-  managed: boolean
-  containerName: string
-  exists: boolean
-  running: boolean
-  state: string
-  restartPolicy?: string
-  memoryUsage?: string
-  error?: string
-}
 
 export interface SystemSnapshot {
   backgroundIndex?: boolean
   semanticEnabled?: boolean
   embeddingConfigured?: boolean
   embeddingModel?: string
-  privacyEnabled: boolean
-  privacyFailClosed: boolean
-  privacyFUSENER: boolean
-  privacyActiveUsers: number
-  privacyTotalUsers: number
-  privacyContainer?: PrivacyContainerStatus
   acpIdleMinutes: number
   acpActiveConnections: number
   acpInFlightConnections: number
@@ -72,33 +55,7 @@ watch(
   { immediate: true },
 )
 
-const privacyEnabled = computed(() => Boolean(props.system?.privacyEnabled))
-const privacyFailClosed = computed(() => Boolean(props.system?.privacyFailClosed))
-const privacyFUSENER = computed(() => Boolean(props.system?.privacyFUSENER))
 const authPolicy = computed(() => props.system?.nonAdminAuthPolicy || 'isolated')
-
-const containerTag = computed(() => {
-  const ct = props.system?.privacyContainer
-  if (!ct || !ct.managed) return { text: tr("未接入容器管理"), tone: '' }
-  if (ct.running) {
-    return {
-      text: ct.memoryUsage ? tr("容器运行中 · {0}", [ct.memoryUsage]) : tr("容器运行中"),
-      tone: 'ok',
-    }
-  }
-  if (!ct.exists && ct.state === 'missing') return { text: tr("未安装容器"), tone: '' }
-  if (ct.state === 'unavailable') return { text: tr("Docker 不可达"), tone: 'warn' }
-  return { text: tr("容器已停止"), tone: '' }
-})
-
-const privacySubText = computed(() => {
-  const sys = props.system
-  if (!sys) return tr("加载系统状态中")
-  if (sys.privacyEnabled) {
-    return tr("家庭组 {0} / {1} 位成员已开启 · 关闭将停止 PasteGuard 容器并释放内存", [sys.privacyActiveUsers, sys.privacyTotalUsers])
-  }
-  return tr("已全局关闭 · PasteGuard 容器同步停用且禁止开机自启")
-})
 
 const acpIdleDirty = computed(() => {
   if (!props.system) return false
@@ -164,69 +121,6 @@ defineExpose({
 
     <!-- View 1: System Settings -->
     <template v-if="subTab === 'settings'">
-      <div class="set-sec-head">
-        <span class="set-sec-title">{{ tr("隐私引擎") }}</span>
-      </div>
-
-      <div class="set-group">
-        <div class="set-row">
-          <div class="set-row-left">
-            <span class="set-icon-plinth" :class="{ accent: privacyEnabled }">
-              <Lock :size="15" />
-            </span>
-            <div class="set-row-body">
-              <div class="set-row-title-line">
-                <span class="set-row-title">{{ tr("全局隐私引擎") }}</span>
-                <span class="set-tag mono" :class="containerTag.tone">{{ containerTag.text }}</span>
-              </div>
-              <div class="set-row-sub">{{ privacySubText }}</div>
-            </div>
-          </div>
-          <div class="set-row-ops">
-            <GlassSwitch
-              :model-value="privacyEnabled"
-              :disabled="!system || Boolean(savingKey)"
-              :label="tr('切换全局隐私引擎')"
-              @update:model-value="emit('updateSystem', { privacyEnabled: $event }, 'privacyEnabled')"
-            />
-          </div>
-        </div>
-
-        <div class="set-row" :class="{ 'sys-row-muted': !privacyEnabled }">
-          <div class="set-row-left">
-            <div class="set-row-body">
-              <span class="set-row-title">{{ tr("故障熔断拦截") }}</span>
-              <span class="set-row-sub">{{ tr("检测容器不可用时阻止发送，关闭则回退本地正则脱敏") }}</span>
-            </div>
-          </div>
-          <div class="set-row-ops">
-            <GlassSwitch
-              :model-value="privacyFailClosed"
-              :disabled="!system || !privacyEnabled || Boolean(savingKey)"
-              :label="tr('切换故障熔断拦截')"
-              @update:model-value="emit('updateSystem', { privacyFailClosed: $event }, 'privacyFailClosed')"
-            />
-          </div>
-        </div>
-
-        <div class="set-row" :class="{ 'sys-row-muted': !privacyEnabled }">
-          <div class="set-row-left">
-            <div class="set-row-body">
-              <span class="set-row-title">{{ tr("工作区文件语义识别") }}</span>
-              <span class="set-row-sub">{{ tr("读取工作区文件时启用语义识别，关闭时仅走本地规则") }}</span>
-            </div>
-          </div>
-          <div class="set-row-ops">
-            <GlassSwitch
-              :model-value="privacyFUSENER"
-              :disabled="!system || !privacyEnabled || Boolean(savingKey)"
-              :label="tr('切换工作区文件语义识别')"
-              @update:model-value="emit('updateSystem', { privacyFUSENER: $event }, 'privacyFUSENER')"
-            />
-          </div>
-        </div>
-      </div>
-
       <div class="set-sec-head">
         <span class="set-sec-title">{{ tr("资源与生命周期") }}</span>
       </div>

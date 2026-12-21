@@ -20,35 +20,43 @@ import (
 
 const target = "web/src/kernel/journal.generated.ts"
 
-func fieldType(field reflect.Type) string {
+func fieldType(field reflect.Type) (string, error) {
 	switch field {
 	case reflect.TypeFor[time.Time]():
-		return "string"
+		return "string", nil
 	case reflect.TypeFor[journal.EventKind]():
-		return "JournalKind"
+		return "JournalKind", nil
 	case reflect.TypeFor[json.RawMessage]():
-		return "unknown"
+		return "unknown", nil
 	}
 	switch field.Kind() {
 	case reflect.Pointer:
 		return fieldType(field.Elem())
 	case reflect.Struct:
 		if field.PkgPath() == reflect.TypeFor[agenda.Item]().PkgPath() {
-			return "Agenda" + field.Name()
+			return "Agenda" + field.Name(), nil
 		}
-		panic("unsupported field type: " + field.String())
+		return "", fmt.Errorf("unsupported field type: %s", field.String())
 	case reflect.Map:
-		return "Record<string, " + fieldType(field.Elem()) + ">"
+		elem, err := fieldType(field.Elem())
+		if err != nil {
+			return "", err
+		}
+		return "Record<string, " + elem + ">", nil
 	case reflect.Slice:
-		return fieldType(field.Elem()) + "[]"
+		elem, err := fieldType(field.Elem())
+		if err != nil {
+			return "", err
+		}
+		return elem + "[]", nil
 	case reflect.Bool:
-		return "boolean"
+		return "boolean", nil
 	case reflect.Int, reflect.Int64, reflect.Uint64:
-		return "number"
+		return "number", nil
 	case reflect.String:
-		return "string"
+		return "string", nil
 	default:
-		panic("unsupported field type: " + field.String())
+		return "", fmt.Errorf("unsupported field type: %s", field.String())
 	}
 }
 
@@ -101,7 +109,11 @@ func generate(root string) ([]byte, error) {
 			if strings.Contains(options, "omit") {
 				name += "?"
 			}
-			fmt.Fprintf(&output, "  %s: %s\n", name, fieldType(field.Type))
+			tsType, err := fieldType(field.Type)
+			if err != nil {
+				return nil, fmt.Errorf("%s.%s: %w", typ.Name(), field.Name, err)
+			}
+			fmt.Fprintf(&output, "  %s: %s\n", name, tsType)
 		}
 		output.WriteString("}\n")
 	}
@@ -111,9 +123,11 @@ func generate(root string) ([]byte, error) {
 func main() {
 	data, err := generate(".")
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	if err := os.WriteFile(target, data, 0o644); err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

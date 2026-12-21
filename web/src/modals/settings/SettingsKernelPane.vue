@@ -1,16 +1,10 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
-import { Activity, Camera, Hash, ShieldCheck, Lock } from 'lucide-vue-next'
+import { Activity, Camera, Hash, ShieldCheck, Plug } from 'lucide-vue-next'
 import { useStudioStore } from '@/stores/studio'
-import GlassSwitch from './GlassSwitch.vue'
-
-const emit = defineEmits<{
-  notify: [message: string, tone?: 'ok' | 'err']
-}>()
-
+import { formatTokens } from '@/utils/formatters'
 const studio = useStudioStore()
-const togglingPrivacy = ref(false)
 
 type EventFilter = 'all' | 'thread' | 'turn' | 'snapshot' | 'other'
 const filter = ref<EventFilter>('all')
@@ -52,41 +46,6 @@ const sandboxLabel = computed(() => {
 
 const sandboxHealthy = computed(() => studio.kernelInfo.sandbox?.posture === 'bwrap')
 
-const serverPrivacyEnabled = computed(() => {
-  const p = studio.kernelInfo.privacy
-  if (!p) return false
-  if (typeof p.serverEnabled === 'boolean') return p.serverEnabled
-  return Boolean(p.enabled)
-})
-
-const privacyEnabled = computed(() => Boolean(studio.kernelInfo.privacy?.enabled))
-
-const privacyLabel = computed(() => {
-  const p = studio.kernelInfo.privacy
-  if (!serverPrivacyEnabled.value) return tr("服务端未启用")
-  if (!p?.enabled) return tr("已关闭")
-  return p.healthy ? tr("PasteGuard 运行中") : tr("本地兜底脱敏")
-})
-
-const privacyTone = computed(() => {
-  const p = studio.kernelInfo.privacy
-  if (!p?.enabled) return 'muted'
-  return p.healthy ? 'ok' : 'warn'
-})
-
-async function togglePrivacy(next: boolean) {
-  if (togglingPrivacy.value || !serverPrivacyEnabled.value) return
-  togglingPrivacy.value = true
-  try {
-    await studio.setPrivacyEnabled(next)
-    emit('notify', next ? tr("已开启隐私保护") : tr("已关闭隐私保护"), 'ok')
-  } catch (err: any) {
-    emit('notify', err?.message || tr("更新隐私保护设置失败"), 'err')
-  } finally {
-    togglingPrivacy.value = false
-  }
-}
-
 const filteredEvents = computed(() => {
   const list = studio.projected.recentEvents || []
   const reversed = list.slice().reverse()
@@ -99,13 +58,6 @@ function formatShortTime(ts?: string) {
   const d = new Date(ts)
   if (!Number.isFinite(d.getTime())) return ''
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
-}
-
-function formatTokens(n: number) {
-  if (!n) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
 }
 </script>
 
@@ -120,25 +72,15 @@ function formatTokens(n: number) {
           <span class="k-dot" :class="{ ok: sandboxHealthy }" />
         </div>
         <div class="k-val mono">{{ sandboxLabel }}</div>
-        <small v-if="studio.kernelInfo.sandbox?.nativeBroker !== undefined" class="k-label">
-          {{ studio.kernelInfo.sandbox.nativeBroker ? tr('原生 MCP 服务就绪') : tr('原生 MCP 服务不可用') }}
-        </small>
       </div>
 
       <div class="set-card k-card">
         <div class="k-head">
-          <span class="k-ic" :class="privacyTone"><Lock :size="14" /></span>
-          <span class="k-label">{{ tr("隐私保护") }}</span>
-          <GlassSwitch
-            v-if="serverPrivacyEnabled"
-            :model-value="privacyEnabled"
-            :disabled="togglingPrivacy"
-            :label="tr('切换隐私保护')"
-            @update:model-value="togglePrivacy"
-          />
-          <span v-else class="k-dot" :class="privacyTone" />
+          <span class="k-ic" :class="{ ok: studio.kernelInfo.sandbox?.nativeBroker }"><Plug :size="14" /></span>
+          <span class="k-label">MCP</span>
+          <span class="k-dot" :class="{ ok: studio.kernelInfo.sandbox?.nativeBroker }" />
         </div>
-        <div class="k-val mono">{{ privacyLabel }}</div>
+        <div class="k-val">{{ studio.kernelInfo.sandbox?.nativeBroker ? tr('原生 MCP 服务就绪') : tr('原生 MCP 服务不可用') }}</div>
       </div>
 
       <div class="set-card k-card">

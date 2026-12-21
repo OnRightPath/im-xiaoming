@@ -58,7 +58,6 @@ func TestScheduleHTTPIntegration(t *testing.T) {
 	cfg.WorkspaceBaseDir = filepath.Join(dir, "workspaces")
 	cfg.BootstrapAdmin = "admin"
 	cfg.BootstrapPass = "admin-pass-123"
-	cfg.PrivacyEnabled = false
 	cfg.SandboxMode = "auto"
 	cfg.AllowUnsandboxedNonAdmin = true
 	cfg.StudioAgentBin = "/bin/true"

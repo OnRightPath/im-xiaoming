@@ -4,6 +4,7 @@ import { KeyRound, Trash2 } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { RelayProfile } from '@/kernel/types'
+import { extractErrorMessage } from '@/utils/errorMessage'
 
 const props = defineProps<{ provider: string; relays: RelayProfile[]; sandbox: boolean }>()
 const relayId = defineModel<string>({ required: true })
@@ -45,8 +46,8 @@ async function apply() {
     emit('relays', res.relays)
     relayId.value = res.relay?.id || ''
     open(null)
-  } catch (err: any) {
-    error.value = err?.message || tr('保存中转站失败')
+  } catch (err: unknown) {
+    error.value = extractErrorMessage(err, tr('保存中转站失败'))
   } finally {
     busy.value = false
   }

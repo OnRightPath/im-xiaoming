@@ -6,7 +6,7 @@
 
 | 工具 | 范围 |
 |---|---|
-| `workspace_status`、`workspace_context` | 工作目录、宿主隔离、隐私状态、Git 和任务上下文。外部 Agent 的实际网络权限可能未知 |
+| `workspace_status`、`workspace_context` | 工作目录、宿主隔离、Git 和任务上下文。外部 Agent 的实际网络权限可能未知 |
 | `knowledge_lookup` | 用 `query` 按知识点 ID、名称、学科或章节查内置课程。返回 `matches`，唯一命中且有联系时附一跳 `board` |
 | `knowledge_list`、`knowledge_create`、`knowledge_update`、`knowledge_delete` | 当前工作区的个人知识点。先查询获取 revision，仅限当前普通对话写入。删除会撤回知识点并隐藏依赖它的关联，保留历史。内置课程只读 |
 | `whiteboard_guide` | 按 kind 获取教学规范。独立白板页使用 studio，返回 NDJSON 规范 |
@@ -17,7 +17,7 @@
 | `canvas_list`、`canvas_annotate`、`canvas_annotations`、`canvas_annotation_update`、`canvas_annotation_delete` | 列出当前工作区作品，查看、添加、编辑和删除批注 |
 | `memory_recent`、`collaboration_peers` | 当前对话最近内容和可点名的同伴。委派沿用原有点名机制 |
 
-日程、定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。隐私模式的 `privacy_exec` 使用独立令牌，交互式命令同样按当前档位审批。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
+日程、定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
 
 ## 白板讲解与图谱收录
 
@@ -34,7 +34,7 @@
 
 | 档位 | 对 Agent 发来的 ACP 审批请求自动选择允许本次 |
 |---|---|
-| 自动 | 允许当前对话的工具请求，包括原生写入与隐私执行 |
+| 自动 | 允许当前对话的工具请求，包括原生写入 |
 | 严格 | 无 |
 | 日常 | 位置明确的工作区普通文件读取、搜索 |
 | 信任 | 日常范围加普通文件编辑 |
@@ -43,4 +43,4 @@
 
 ## 排查
 
-在设置的内核页检查宿主沙箱和 MCP 状态。管理员默认直接运行，非管理员依赖 bwrap。宿主继承网络命名空间，外层执行环境可能另有限制。修改审批档位不会取消外部限制。若启用了隐私保护但 PrivacyFS 无法挂载，系统会提示文件访问无法脱敏。配置 `IM_XIAOMING_PRIVACY_FAIL_CLOSED=true` 时会阻止启动。
+在设置的内核页检查宿主沙箱和 MCP 状态。管理员默认直接运行，非管理员依赖 bwrap。宿主继承网络命名空间，外层执行环境可能另有限制。修改审批档位不会取消外部限制。

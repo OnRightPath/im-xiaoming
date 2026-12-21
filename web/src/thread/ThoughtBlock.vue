@@ -3,8 +3,8 @@ import { t as tr } from '@/i18n'
 import { computed, ref } from 'vue'
 import { ChevronRight, Loader2, Sparkles } from 'lucide-vue-next'
 import { hasMathDelimiters, renderMathText } from '@/kernel/markdown'
-import { apiGet } from '@/kernel/protocol'
 import type { TurnView } from '@/kernel/types'
+import { useThinkingLoader } from './useTurnDetails'
 
 const props = defineProps<{
   text?: string
@@ -12,8 +12,7 @@ const props = defineProps<{
   streaming?: boolean
 }>()
 const open = ref(false)
-const loading = ref(false)
-const loadError = ref('')
+const { loadingThinking: loading, thinkingError: loadError, loadFullThinking } = useThinkingLoader(() => props.turn)
 
 // Short-circuit on `turn.hasThinking` so collapsed ThoughtBlocks do not subscribe
 // to `turn.thinking` mutations on every 60Hz thought_delta chunk.
@@ -26,39 +25,6 @@ const thinkingHasMath = computed(() => open.value && hasMathDelimiters(rawThinki
 const renderedThinkingHtml = computed(() =>
   thinkingHasMath.value ? renderMathText(rawThinkingText.value) : '',
 )
-
-async function loadFullThinking() {
-  const t = props.turn
-  if (!t || loading.value) return
-  loading.value = true
-  loadError.value = ''
-  try {
-    const params = new URLSearchParams({ turnId: t.id })
-    if (t.threadId) params.set('threadId', t.threadId)
-    const res = await apiGet<{ thinking?: string; thoughtBlocks?: string[] }>(`/api/query/thread/thinking?${params.toString()}`)
-    t.thinking = res.thinking || ''
-    t.thinkingOmitted = false
-    t.hasThinking = Boolean(t.thinking)
-    if (t.blocks?.length) {
-      let thoughtIdx = 0
-      const list = res.thoughtBlocks || []
-      for (const b of t.blocks) {
-        if (b.kind !== 'thought') continue
-        if (thoughtIdx < list.length) {
-          b.text = list[thoughtIdx]
-        } else if (thoughtIdx === 0 && t.thinking) {
-          b.text = t.thinking
-        }
-        b.omitted = false
-        thoughtIdx++
-      }
-    }
-  } catch (e: unknown) {
-    loadError.value = (e instanceof Error && e.message) || tr("加载推理过程失败")
-  } finally {
-    loading.value = false
-  }
-}
 
 function toggleOpen() {
   open.value = !open.value

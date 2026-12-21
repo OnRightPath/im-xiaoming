@@ -1,4 +1,4 @@
-import { computed, shallowRef, watch, type Ref } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { t } from '@/i18n'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
 import { bindings, currentPlatform, defaultKey, formatKey, globalIds, ids, scopes, type CommandId, type Overrides, type Platform } from './bindings'
@@ -20,9 +20,7 @@ export function keyFor(id: CommandId, state = shortcutPreferences.value) {
 
 export function keyLabel(id: CommandId, state = shortcutPreferences.value) {
   const key = keyFor(id, state)
-  if (!key) return ''
-  if (state.platform !== 'other' || !key.startsWith('Mod+')) return formatKey(key, state.platform)
-  return 'Ctrl+' + formatKey(key.slice(4), state.platform)
+  return key ? formatKey(key, state.platform) : ''
 }
 
 export function shortcutTitle(id: CommandId, title: string) {

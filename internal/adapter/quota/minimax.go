@@ -8,15 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	minimaxOAuthClientID    = "mcode-public"
 	minimaxResetCardPageCap = 5
 	minimaxResetCardPerPage = 20
 )
@@ -35,13 +32,6 @@ var (
 	}
 )
 
-type minimaxCredentials struct {
-	dir        string
-	region     string
-	apiKey     string
-	oauthToken string
-}
-
 type minimaxRawResetCard struct {
 	ID          string
 	Title       string
@@ -51,209 +41,36 @@ type minimaxRawResetCard struct {
 	ExpiresAtMs int64
 }
 
-func resolveMiniMaxDir(extraEnv map[string]string) string {
-	if extraEnv != nil {
-		if p := strings.TrimSpace(extraEnv["MINIMAX_HOME"]); p != "" {
-			return p
-		}
-		if h := strings.TrimSpace(extraEnv["HOME"]); h != "" {
-			return filepath.Join(h, ".minimax")
-		}
-	}
-	if p := strings.TrimSpace(os.Getenv("MINIMAX_HOME")); p != "" {
-		return p
-	}
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".minimax")
-}
-
-func readMiniMaxRegion(dir string) string {
-	if dir == "" {
-		return "cn"
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "preferences", "mcode-region.json"))
-	if err != nil {
-		return "cn"
-	}
-	var doc struct {
-		Regions map[string]string `json:"regions"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return "cn"
-	}
-	switch strings.ToLower(strings.TrimSpace(doc.Regions["prod"])) {
-	case "en", "io":
-		return "io"
-	case "com":
-		return "com"
-	default:
-		return "cn"
-	}
-}
-
-func readMiniMaxConfigAPIKey(configPath string) string {
-	raw, err := os.ReadFile(configPath)
-	if err != nil {
-		return ""
-	}
-	return parseMiniMaxAPIKeyFromYAML(string(raw))
-}
-
-func parseMiniMaxAPIKeyFromYAML(content string) string {
-	inSection := false
-	sectionIndent := 0
-	for _, line := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		if inSection && indent <= sectionIndent {
-			inSection = false
-		}
-		if !inSection {
-			if trimmed == "minimax_api:" || strings.HasPrefix(trimmed, "minimax_api: #") {
-				inSection = true
-				sectionIndent = indent
-			}
-			continue
-		}
-		key, val, ok := strings.Cut(trimmed, ":")
-		if !ok || strings.TrimSpace(key) != "apiKey" {
-			continue
-		}
-		return unquoteYAMLScalar(val)
-	}
-	return ""
-}
-
-func unquoteYAMLScalar(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v == "" {
-		return ""
-	}
-	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
-		q := v[0]
-		if end := strings.IndexByte(v[1:], q); end >= 0 {
-			return strings.TrimSpace(v[1 : 1+end])
-		}
-	}
-	if idx := strings.Index(v, " #"); idx >= 0 {
-		v = v[:idx]
-	}
-	return strings.TrimSpace(v)
-}
-
-func readMiniMaxOAuthToken(dir, preferredRegion string, now time.Time) (string, string) {
-	if dir == "" {
-		return "", preferredRegion
-	}
-	regions := []string{preferredRegion}
-	for _, r := range []string{"cn", "io", "com", "en"} {
-		if r != preferredRegion {
-			regions = append(regions, r)
-		}
-	}
-	nowMs := now.UnixMilli()
-	for _, region := range regions {
-		ns := filepath.Join(dir, "auth", "prod", region, minimaxOAuthClientID)
-		prefClientID := minimaxOAuthClientID
-		var prefGen *int64
-
-		if stateBytes, err := os.ReadFile(filepath.Join(ns, "auth-state.json")); err == nil {
-			var st struct {
-				Status     string `json:"status"`
-				StoreKind  string `json:"storeKind"`
-				ClientID   string `json:"clientId"`
-				Generation *int64 `json:"generation"`
-			}
-			if json.Unmarshal(stateBytes, &st) == nil {
-				if strings.EqualFold(st.Status, "anonymous") {
-					continue
-				}
-				if st.StoreKind != "" && !strings.EqualFold(st.StoreKind, "file") {
-					continue
-				}
-				if strings.TrimSpace(st.ClientID) != "" {
-					prefClientID = strings.TrimSpace(st.ClientID)
-				}
-				prefGen = st.Generation
-			}
-		}
-
-		credBytes, err := os.ReadFile(filepath.Join(ns, "auth.json"))
+func minimaxDoJSON(ctx context.Context, method, endpoint, bearer string, reqBody any) ([]byte, int, error) {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		payload, err := json.Marshal(reqBody)
 		if err != nil {
-			continue
+			return nil, 0, err
 		}
-		if tok := parseMiniMaxOAuthToken(credBytes, prefClientID, prefGen, nowMs); tok != "" {
-			return tok, region
-		}
+		bodyReader = bytes.NewReader(payload)
 	}
-	return "", preferredRegion
-}
-
-func parseMiniMaxOAuthToken(raw []byte, prefClientID string, prefGen *int64, nowMs int64) string {
-	var doc struct {
-		Records map[string]struct {
-			AccessToken string `json:"accessToken"`
-			ClientID    string `json:"clientId"`
-			Generation  *int64 `json:"generation"`
-			ExpiresAtMs int64  `json:"expiresAtMs"`
-		} `json:"records"`
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+	if err != nil {
+		return nil, 0, err
 	}
-	if json.Unmarshal(raw, &doc) != nil || len(doc.Records) == 0 {
-		return ""
+	req.Header.Set("Accept", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	bestToken := ""
-	bestScore := -1
-	bestKey := ""
-	for k, rec := range doc.Records {
-		tok := strings.TrimSpace(rec.AccessToken)
-		if tok == "" {
-			continue
-		}
-		if rec.ExpiresAtMs > 0 && rec.ExpiresAtMs <= nowMs {
-			continue
-		}
-		score := 0
-		if rec.ClientID == prefClientID {
-			score += 2
-		}
-		if prefGen != nil && rec.Generation != nil && *rec.Generation == *prefGen {
-			score += 1
-		}
-		if score > bestScore || (score == bestScore && k < bestKey) {
-			bestScore = score
-			bestToken = tok
-			bestKey = k
-		}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	return bestToken
-}
-
-func resolveMiniMaxCredentials(extraEnv map[string]string, now time.Time) minimaxCredentials {
-	dir := resolveMiniMaxDir(extraEnv)
-	region := readMiniMaxRegion(dir)
-	apiKey := ""
-	if extraEnv != nil {
-		apiKey = strings.TrimSpace(extraEnv["MINIMAX_API_KEY"])
+	resp, err := minimaxHTTPClient.Do(req)
+	if err != nil {
+		return nil, 0, err
 	}
-	if apiKey == "" && dir != "" {
-		apiKey = readMiniMaxConfigAPIKey(filepath.Join(dir, "config.yaml"))
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, resp.StatusCode, err
 	}
-	oauthToken, foundRegion := readMiniMaxOAuthToken(dir, region, now)
-	if oauthToken != "" {
-		region = foundRegion
-	}
-	return minimaxCredentials{
-		dir:        dir,
-		region:     region,
-		apiKey:     apiKey,
-		oauthToken: oauthToken,
-	}
+	return body, resp.StatusCode, nil
 }
 
 func readMiniMaxQuota(ctx context.Context, extraEnv map[string]string) (Result, error) {
@@ -281,7 +98,7 @@ func readMiniMaxQuota(ctx context.Context, extraEnv map[string]string) (Result, 
 			AvailableCount: 0,
 		}
 	} else {
-		rawCards, total, err := fetchMiniMaxRawResetCards(ctx, creds.oauthToken, creds.region, now)
+		rawCards, total, seenRaw, err := fetchMiniMaxRawResetCards(ctx, creds.oauthToken, creds.region, now)
 		if err != nil {
 			if errors.Is(err, ErrResetCardAuthRequired) {
 				resetCards = &ResetCards{State: "auth_required", AvailableCount: 0}
@@ -307,7 +124,7 @@ func readMiniMaxQuota(ctx context.Context, extraEnv map[string]string) (Result, 
 			}
 			sortResetCards(cards)
 			count := len(cards)
-			if total > count && len(rawCards) >= minimaxResetCardPageCap*minimaxResetCardPerPage {
+			if total > count && seenRaw >= minimaxResetCardPageCap*minimaxResetCardPerPage {
 				count = total
 			}
 			resetCards = &ResetCards{
@@ -330,59 +147,13 @@ func readMiniMaxQuota(ctx context.Context, extraEnv map[string]string) (Result, 
 	return res, nil
 }
 
-func fetchMiniMaxPlanKeyFromOAuth(ctx context.Context, oauthToken, region string) (string, error) {
-	endpoint := minimaxOpenHost(region) + "/backend/account/token_plan_credit?business=Agent&device_platform=desktop"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+oauthToken)
-	resp, err := minimaxHTTPClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("minimax credit status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	var doc struct {
-		APIKey   string `json:"api_key"`
-		BaseResp *struct {
-			StatusCode int `json:"status_code"`
-		} `json:"base_resp"`
-	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return "", err
-	}
-	if doc.BaseResp != nil && doc.BaseResp.StatusCode != 0 {
-		return "", fmt.Errorf("minimax credit code %d", doc.BaseResp.StatusCode)
-	}
-	return strings.TrimSpace(doc.APIKey), nil
-}
-
 func fetchMiniMaxRemains(ctx context.Context, apiKey, region string) (Group, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, minimaxRemainsURL(region), nil)
+	body, status, err := minimaxDoJSON(ctx, http.MethodGet, minimaxRemainsURL(region), apiKey, nil)
 	if err != nil {
 		return Group{}, err
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	resp, err := minimaxHTTPClient.Do(req)
-	if err != nil {
-		return Group{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Group{}, fmt.Errorf("minimax remains status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return Group{}, err
+	if status != http.StatusOK {
+		return Group{}, fmt.Errorf("minimax remains status %d", status)
 	}
 	return parseMiniMaxRemainsJSON(body)
 }
@@ -494,37 +265,26 @@ func parsePercentScalar(raw json.RawMessage) (float64, bool) {
 	return v, true
 }
 
-func fetchMiniMaxRawResetCards(ctx context.Context, oauthToken, region string, now time.Time) ([]minimaxRawResetCard, int, error) {
+func fetchMiniMaxRawResetCards(ctx context.Context, oauthToken, region string, now time.Time) ([]minimaxRawResetCard, int, int, error) {
 	nowMs := now.UnixMilli()
 	out := make([]minimaxRawResetCard, 0)
 	total := 0
 	seenRaw := 0
 	for page := 1; page <= minimaxResetCardPageCap; page++ {
 		endpoint := fmt.Sprintf("%s/backend/account/reset_card/list?page=%d&size=%d", minimaxOpenHost(region), page, minimaxResetCardPerPage)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		body, status, err := minimaxDoJSON(ctx, http.MethodGet, endpoint, oauthToken, nil)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Authorization", "Bearer "+oauthToken)
-		resp, err := minimaxHTTPClient.Do(req)
-		if err != nil {
-			return nil, 0, err
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, 0, 0, ErrResetCardAuthRequired
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		if readErr != nil {
-			return nil, 0, readErr
-		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, 0, ErrResetCardAuthRequired
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, 0, fmt.Errorf("minimax reset cards status %d", resp.StatusCode)
+		if status != http.StatusOK {
+			return nil, 0, 0, fmt.Errorf("minimax reset cards status %d", status)
 		}
 		pageCards, rawCount, pageTotal, err := parseMiniMaxResetCardPage(body, nowMs)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if pageTotal > total {
 			total = pageTotal
@@ -535,7 +295,7 @@ func fetchMiniMaxRawResetCards(ctx context.Context, oauthToken, region string, n
 			break
 		}
 	}
-	return out, total, nil
+	return out, total, seenRaw, nil
 }
 
 func parseMiniMaxResetCardPage(raw []byte, nowMs int64) ([]minimaxRawResetCard, int, int, error) {
@@ -608,7 +368,7 @@ func consumeMiniMaxResetCard(ctx context.Context, extraEnv map[string]string, ca
 	if creds.oauthToken == "" {
 		return ConsumeResult{}, ErrResetCardAuthRequired
 	}
-	rawCards, _, err := fetchMiniMaxRawResetCards(ctx, creds.oauthToken, creds.region, now)
+	rawCards, _, _, err := fetchMiniMaxRawResetCards(ctx, creds.oauthToken, creds.region, now)
 	if err != nil {
 		return ConsumeResult{}, err
 	}
@@ -644,36 +404,19 @@ func consumeMiniMaxResetCard(ctx context.Context, extraEnv map[string]string, ca
 		return ConsumeResult{}, errors.New("该重置卡缺少核销凭据")
 	}
 
-	payload, err := json.Marshal(map[string]string{
+	endpoint := minimaxOpenHost(creds.region) + "/backend/account/reset_card/use?business=Agent&device_platform=desktop"
+	body, status, err := minimaxDoJSON(ctx, http.MethodPost, endpoint, creds.oauthToken, map[string]string{
 		"source_type": picked.SourceType,
 		"out_biz_no":  picked.OutBizNo,
 	})
 	if err != nil {
 		return ConsumeResult{}, err
 	}
-	endpoint := minimaxOpenHost(creds.region) + "/backend/account/reset_card/use?business=Agent&device_platform=desktop"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+creds.oauthToken)
-
-	resp, err := minimaxHTTPClient.Do(req)
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return ConsumeResult{}, ErrResetCardAuthRequired
 	}
-	if resp.StatusCode != http.StatusOK {
-		return ConsumeResult{}, fmt.Errorf("MiniMax 重置卡核销失败: HTTP %d", resp.StatusCode)
+	if status != http.StatusOK {
+		return ConsumeResult{}, fmt.Errorf("MiniMax 重置卡核销失败: HTTP %d", status)
 	}
 	return parseMiniMaxConsumeResponse(body)
 }

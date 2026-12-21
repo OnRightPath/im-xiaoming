@@ -14,11 +14,11 @@ import (
 
 	"github.com/google/uuid"
 	"im-xiaoming/internal/kernel/journal"
-	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/runner"
+	"im-xiaoming/internal/pkg/sensitive"
 	"im-xiaoming/internal/store"
 )
 
@@ -275,7 +275,7 @@ func isolatedText(text, cwd string) string {
 	text = privatePath.ReplaceAllString(text, "[local path]")
 	var out strings.Builder
 	at := 0
-	for _, span := range privacy.DetectDeterministic(text) {
+	for _, span := range sensitive.DetectDeterministic(text) {
 		out.WriteString(text[at:span.Start])
 		out.WriteString("[redacted]")
 		at = span.End

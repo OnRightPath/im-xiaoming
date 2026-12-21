@@ -1,7 +1,6 @@
 package tenant
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -32,11 +31,10 @@ type User struct {
 	SkillsRoot    string    `json:"skillsRoot"`
 	AllowedAgents []string  `json:"allowedAgents"`
 	AllowedModels []string  `json:"allowedModels"`
-	QuotaLimit2h   float64   `json:"quotaLimit2h"`
-	QuotaLimitDay  float64   `json:"quotaLimitDay"`
-	PrivacyEnabled bool      `json:"privacyEnabled"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	QuotaLimit2h  float64   `json:"quotaLimit2h"`
+	QuotaLimitDay float64   `json:"quotaLimitDay"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 func (u *User) IsAdmin() bool {
@@ -105,18 +103,15 @@ func (c *Context) AllowsModel(model string) bool {
 	return false
 }
 
-type ctxKey struct{}
-
-func WithContext(parent context.Context, tc *Context) context.Context {
-	return context.WithValue(parent, ctxKey{}, tc)
-}
-
-func FromContext(ctx context.Context) (*Context, bool) {
-	if ctx == nil {
-		return nil, false
+// IsPathWithin reports whether target lies within or equals base after lexical cleaning.
+func IsPathWithin(base, target string) bool {
+	if base == "" || target == "" {
+		return false
 	}
-	tc, ok := ctx.Value(ctxKey{}).(*Context)
-	return tc, ok && tc != nil
+	cleanBase := filepath.Clean(base)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 func resolveExistingAncestor(absPath string) (string, error) {

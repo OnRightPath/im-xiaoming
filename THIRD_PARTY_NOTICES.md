@@ -16,11 +16,6 @@
 - **License:** MIT License (Copyright Ping Labs / T3 Code contributors; trademarks and branding remain property of their respective owners)
 - **Attribution:** The coding-agent provider authentication architecture—covering interaction contracts (`browser`, `deviceCode`, `terminal`, `credentials`), flow lifecycle & validation, credential binding, Codex CLI auth, and generic ACP `initialize.authMethods` discovery—in `internal/adapter/acp/agent_auth*.go` and `web/src/modals/settings/SettingsAgentAuth.vue` adapts the provider login design from T3 Code.
 
-### PasteGuard
-- **Repository:** <https://github.com/sgasser/pasteguard>
-- **License:** Apache License 2.0
-- **Attribution:** The optional local privacy-shielding NER sidecar (`/api/mask`, GLiNER multilingual detection) integrated in `internal/kernel/privacy/` interfaces with PasteGuard.
-
 ### Agent Client Protocol (ACP)
 - **Specification & SDK:** <https://github.com/agentclientprotocol/agent-client-protocol>, <https://github.com/coder/acp-go-sdk>
 - **License:** Apache License 2.0
@@ -60,7 +55,6 @@ Full license text is included in [`web/src/assets/fonts/LICENSE-OFL.txt`](web/sr
 | `github.com/go-git/go-git/v5` | v5.19.2 | Apache-2.0 |
 | `github.com/google/uuid` | v1.6.0 | BSD-3-Clause |
 | `github.com/gorilla/websocket` | v1.5.3 | BSD-2-Clause |
-| `github.com/hanwen/go-fuse/v2` | v2.12.1 | BSD-3-Clause |
 | `github.com/stretchr/testify` | v1.11.1 | MIT |
 | `golang.org/x/crypto` | v0.54.0 | BSD-3-Clause |
 | `modernc.org/sqlite` | v1.52.0 | BSD-3-Clause |

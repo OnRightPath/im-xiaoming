@@ -8,7 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,6 +16,7 @@ import (
 
 	"im-xiaoming/internal/adapter/embedding"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/pkg/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -39,16 +40,23 @@ type Index struct {
 }
 
 func Open(ctx context.Context, root string, uid int64, state *projection.TenantState) (*Index, error) {
-	path, err := filepath.Abs(filepath.Join(root, "tenants", fmt.Sprintf("u%d", uid), "search.db"))
+	path := filepath.Join(root, "tenants", fmt.Sprintf("u%d", uid), "search.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	dsn, absPath, err := sqliteutil.FileDSN(path, "busy_timeout(3000)")
 	if err != nil {
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: path}
-	db, err := sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(3000)&_txlock=immediate")
+	db, err := sql.Open("sqlite", dsn+"&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if err := sqliteutil.VerifyDatabasePath(db, absPath); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("verify search db path u%d: %w", uid, err)
+	}
 	idx := &Index{db: db, state: state}
 	if err = idx.sync(ctx); err != nil {
 		db.Close()

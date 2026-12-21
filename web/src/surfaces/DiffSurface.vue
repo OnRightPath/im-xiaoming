@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Camera, Check, ChevronDown, GitBranch, GitCommit, RefreshCw, RotateCcw } from 'lucide-vue-next'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { handleEnterKey } from '@/utils/imeGuard'
 
 const studio = useStudioStore()
@@ -96,23 +97,27 @@ async function refresh() {
     previewVersion.value = diff.version || ''
     changedFiles.value = diff.files || []
     diffLines.value = diff.diff ? String(diff.diff).split('\n') : []
-  } catch (e: any) {
-    if (!ctrl.signal.aborted) feedback.value = e.message
+  } catch (e: unknown) {
+    if (!ctrl.signal.aborted) feedback.value = extractErrorMessage(e, tr('操作失败'))
   }
 }
 
-async function runAction(command: string, args: Record<string, unknown>, success: (result: any) => string) {
+async function runAction<T = Record<string, unknown>>(
+  command: string,
+  args: Record<string, unknown>,
+  success: (result: T) => string,
+) {
   if (busy.value || !workspaceId.value) return
   const version = context
   busy.value = true
   try {
-    const result = await dispatchCommand(command, { workspaceId: workspaceId.value, ...args })
+    const result = await dispatchCommand<T>(command, { workspaceId: workspaceId.value, ...args })
     if (version !== context) return
     feedback.value = success(result)
     if (command === 'workspace.snapshot.restore') studio.activeSnapshot = null
     else await refresh()
-  } catch (e: any) {
-    if (version === context) feedback.value = e.message
+  } catch (e: unknown) {
+    if (version === context) feedback.value = extractErrorMessage(e, tr('操作失败'))
   } finally {
     if (version === context) busy.value = false
   }

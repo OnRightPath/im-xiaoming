@@ -63,7 +63,7 @@ const (
 	EventLearnRetellLogged    EventKind = "learn.retell.logged"
 	EventLearnGraphRevised    EventKind = "learn.graph.revised"
 	EventLearnPracticeChanged EventKind = "learn.practice.changed"
-	EventLearnEpisodeChanged EventKind = "learn.episode.changed"
+	EventLearnEpisodeChanged  EventKind = "learn.episode.changed"
 
 	// Usage & governance facts
 	EventUsageRecorded EventKind = "usage.recorded"

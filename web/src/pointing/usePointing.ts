@@ -4,6 +4,7 @@ import { dispatchCommand } from '@/kernel/protocol'
 import type { AnchorView, SnapshotView } from '@/kernel/types'
 import { fileArtifactId } from '@/stores/fileAnnotations'
 import { useStudioStore } from '@/stores/studio'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { parsePointTarget, type PointIntent, type PointPick } from './types'
 
 /**
@@ -35,9 +36,10 @@ export function usePointing(
   const showInlineDiff = ref(false)
 
   const workspaceId = computed(() => studio.activeWorkspace?.id || '')
+  const artifactWorkspaceId = computed(() => workspaceId.value || 'ws-default')
   const artifactId = computed(() => {
     const p = activeFilePath()
-    return p ? fileArtifactId(studio.projected, workspaceId.value, p) : ''
+    return p ? fileArtifactId(studio.projected, artifactWorkspaceId.value, p) : ''
   })
 
   let prevFileAnchors: AnchorView[] = []
@@ -119,8 +121,8 @@ export function usePointing(
   })
 
   async function ensureArtifact(filePath: string) {
-    const wsId = studio.activeWorkspace?.id || 'ws-default'
-    const id = fileArtifactId(studio.projected, workspaceId.value, filePath)
+    const wsId = artifactWorkspaceId.value
+    const id = fileArtifactId(studio.projected, wsId, filePath)
     if (!studio.projected.artifacts.some((a) => a.id === id)) {
       await dispatchCommand('artifact.upsert', {
         id,
@@ -233,19 +235,26 @@ export function usePointing(
       pendingThreadId.value = studio.activeThreadId
       const prompt = formatAnchorPrompt(filePath, targets)
       await studio.sendMessage(prompt, false, id => { pendingUserId.value = id })
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (epoch !== studio.sessionEpoch) return
       resetBatch()
       delete beforeContentByFile.value[artifact]
-      if (artifact === artifactId.value) batchError.value = e?.message || tr("提交批注失败")
+      if (artifact === artifactId.value) batchError.value = extractErrorMessage(e, tr("提交批注失败"))
     }
   }
 
   async function cancelRunning() {
     const threadId = pendingThreadId.value || studio.activeThreadId
     if (!threadId) return
+    const targetArtifact = pendingArtifact || artifactId.value
     await dispatchCommand('thread.cancel', { threadId })
     resetBatch()
+    if (targetArtifact && targetArtifact in beforeContentByFile.value) {
+      const next = { ...beforeContentByFile.value }
+      delete next[targetArtifact]
+      beforeContentByFile.value = next
+    }
+    clearInlineDiff()
     showNotice(tr("已中止本次修改"))
   }
 
@@ -329,9 +338,9 @@ export function usePointing(
       if (results.some(r => r.status === 'rejected')) batchError.value = tr("文件已撤回，部分批注状态更新失败")
       else showNotice(tr("已撤回至 {0}", [snap.beforeOid.slice(0, 7)]))
       return true
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (!disposed && epoch === studio.sessionEpoch && artifactId.value === artifact) {
-        batchError.value = e?.message || tr("撤回失败")
+        batchError.value = extractErrorMessage(e, tr("撤回失败"))
       }
       return false
     } finally {

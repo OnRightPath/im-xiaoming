@@ -21,7 +21,7 @@ func newMockLiveConn(t *testing.T) *connClient {
 	t.Helper()
 	pr1, pw1 := io.Pipe()
 	pr2, pw2 := io.Pipe()
-	c := &connClient{stdin: pw1}
+	c := &connClient{stdin: pw1, born: time.Now()}
 	c.alive.Store(true)
 	c.rpc = sdk.NewClientSideConnection(c, pw1, pr2)
 	t.Cleanup(func() {
@@ -96,6 +96,10 @@ func TestAdapter_AcquireConnEvictsMismatchedCWD(t *testing.T) {
 
 	tc := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin, WorkspaceRoot: dirA}
 	ag := &store.AgentRecord{ID: "a1", Command: "/nonexistent-acp-binary"}
+
+	l, err := a.prepareLaunch(t.Context(), actor.RunRequest{Tenant: tc, ThreadID: key.threadID, Agent: ag, CWD: dirA})
+	require.NoError(t, err)
+	liveA.configHash = l.config
 
 	// Same CWD reuses pooled live connection immediately without respawning.
 	got, err := a.acquireConn(context.Background(), actor.RunRequest{

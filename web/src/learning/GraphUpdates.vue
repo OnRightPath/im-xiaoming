@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import {computed,ref} from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { Check, History, ListPlus, PencilLine, X } from 'lucide-vue-next'
 import { t } from '@/i18n'
 import { dispatchCommand } from '@/kernel/protocol'
 import { makeClientId } from '@/stores/threadModule'
+import { extractErrorMessage } from '@/utils/errorMessage'
+import { translateMapped } from './episode'
 import type { GraphDraft, GraphEdit, GraphSource, Network, StudyNote } from './graph'
-import {methodLabel,noteKinds,resultLabel,revisionItems,scales,selectedEdits} from './networks'
+import { methodLabel, noteKinds, resultLabel, revisionItems, scales, selectedEdits } from './networks'
 
 const props=defineProps<{data:Network; start:GraphDraft; workspace:string}>()
 const emit=defineEmits<{cancel:[]; confirm:[edits:GraphEdit[],restore?:number]}>()
@@ -61,30 +63,57 @@ const diff=computed(()=>{
     return old===value?[]:[{id,old,value}]
   })
 })
-const request=async<T,>(params:object)=>dispatchCommand<T>('learn.graph',{
-  workspaceId:props.workspace,revision:props.data.revision,...params,
-})
-async function history(seq:number){
-  if(loading.value)return
-  problem.value=''
-  loading.value=true
-  historical.value=undefined
-  try{
-    historical.value=await request<Network>({restore:seq,preview:true})
-    restore.value=seq
-    page.value='restore'
-  }catch(e){problem.value=String(e)}finally{loading.value=false}
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+
+const request = async <T,>(params: object, workspaceId = props.workspace, revision = props.data.revision) =>
+  dispatchCommand<T>('learn.graph', {
+    workspaceId,
+    revision,
+    ...params,
+  })
+async function history(seq: number) {
+  if (loading.value || disposed) return
+  const workspace = props.workspace
+  const revision = props.data.revision
+  const isCurrent = () => !disposed && props.workspace === workspace && props.data.revision === revision
+  problem.value = ''
+  loading.value = true
+  historical.value = undefined
+  try {
+    const res = await request<Network>({ restore: seq, preview: true }, workspace, revision)
+    if (!isCurrent()) return
+    historical.value = res
+    restore.value = seq
+    page.value = 'restore'
+  } catch (e) {
+    if (isCurrent()) problem.value = extractErrorMessage(e, t('操作失败'))
+  } finally {
+    if (!disposed) loading.value = false
+  }
 }
-async function materials(){
-  if(loading.value)return
-  problem.value=''
-  loading.value=true
-  try{
-    const result=await request<{materials:GraphSource[];before:number}>({materials:true,before:remaining.value})
+async function materials() {
+  if (loading.value || disposed) return
+  const workspace = props.workspace
+  const revision = props.data.revision
+  const isCurrent = () => !disposed && props.workspace === workspace && props.data.revision === revision
+  problem.value = ''
+  loading.value = true
+  try {
+    const result = await request<{ materials: GraphSource[]; before: number }>(
+      { materials: true, before: remaining.value },
+      workspace,
+      revision,
+    )
+    if (!isCurrent()) return
     sources.value.push(...result.materials)
-    remaining.value=result.before
-    page.value='sources'
-  }catch(e){problem.value=String(e)}finally{loading.value=false}
+    remaining.value = result.before
+    page.value = 'sources'
+  } catch (e) {
+    if (isCurrent()) problem.value = extractErrorMessage(e, t('操作失败'))
+  } finally {
+    if (!disposed) loading.value = false
+  }
 }
 const linked=(s:GraphSource)=>Object.values(props.data.graph.notes??{}).some(n=>n.ref===s.ref&&n.kind===s.kind)
 const forSource=(s:GraphSource)=>edits.value.find(e=>e.note?.kind===s.kind&&e.note?.ref===s.ref)
@@ -145,9 +174,29 @@ function back(){
     excluded.value.clear()
   }else emit('cancel')
 }
-const heading=computed(()=>t(({choose:'更新图谱',history:'版本历史',restore:'核对恢复内容',sources:'选择学习经历',review:'核对图谱更新'} as Record<string,string>)[page.value]))
-const labels:Record<string,string>={note:'个人记录',mention:'知识点',relation:'联系',mapping:'确认同指',withdraw:'撤回',revise:'修订',reuse:'教学权限',explain:'讲解权限'}
-const date=(v:string)=>new Date(v).toLocaleString()
+const pageHeadings: Record<string, string> = {
+  choose: '更新图谱',
+  history: '版本历史',
+  restore: '核对恢复内容',
+  sources: '选择学习经历',
+  review: '核对图谱更新',
+}
+const heading = computed(() => translateMapped(pageHeadings, page.value))
+const labels: Record<string, string> = {
+  note: '个人记录',
+  mention: '知识点',
+  relation: '联系',
+  mapping: '确认同指',
+  withdraw: '撤回',
+  revise: '修订',
+  reuse: '教学权限',
+  explain: '讲解权限',
+}
+const date = (v?: string) => (v ? new Date(v).toLocaleString() : '')
+function noteSourceMeta(n: StudyNote): string {
+  const src = sourceFor(n)
+  return [translateMapped(noteKinds, n.kind), resultLabel(src?.result), date(src?.at)].filter(Boolean).join(' · ')
+}
 </script>
 
 <template>
@@ -171,7 +220,7 @@ const date=(v:string)=>new Date(v).toLocaleString()
         <p v-if="!sources.length">{{t('暂无已保存的经历。')}}</p>
         <label v-for="s in sources" :key="s.kind+s.ref" class="line">
           <input type="checkbox" :disabled="linked(s)" :checked="linked(s)||!!forSource(s)" @change="pick(s)">
-          <span>{{s.text}} {{linked(s)?t('已收录'):''}}<small>{{t(noteKinds[s.kind])}} · {{date(s.at)}} · {{resultLabel(s.result)}} {{methodLabel(s)}}</small></span>
+          <span>{{s.text}} {{linked(s)?t('已收录'):''}}<small>{{translateMapped(noteKinds, s.kind)}} · {{date(s.at)}} · {{resultLabel(s.result)}} {{methodLabel(s)}}</small></span>
         </label>
         <button v-if="remaining" :disabled="loading" @click="materials">{{t('加载更多')}}</button>
       </template>
@@ -205,7 +254,7 @@ const date=(v:string)=>new Date(v).toLocaleString()
           <label class="line">
             <input type="checkbox" :checked="selectedIDs.has(c.id)" @change="toggle(c)"
               :disabled="!excluded.has(c.id)&&!selectedIDs.has(c.id)">
-            {{t(labels[c.action])}} · {{t(destination(c)?'领域图谱':'我的知识图谱')}}
+            {{translateMapped(labels, c.action)}} · {{t(destination(c)?'领域图谱':'我的知识图谱')}}
           </label>
           <small v-if="saved.has(c.id)">{{saved.get(c.id)}}</small>
           <button v-if="edits.length>4" class="summary" :aria-expanded="editing===c.id" :disabled="!selectedIDs.has(c.id)"
@@ -230,7 +279,7 @@ const date=(v:string)=>new Date(v).toLocaleString()
             <template v-if="c.note">
               <template v-if="c.note.ref">
                 <strong>{{sourceFor(c.note)?.text}}</strong>
-                <small>{{t(noteKinds[c.note.kind!])}} · {{resultLabel(sourceFor(c.note)?.result)}} · {{date(sourceFor(c.note)!.at)}}</small>
+                <small>{{noteSourceMeta(c.note)}}</small>
               </template>
               <select v-else v-model="c.note.kind" :aria-label="t('记录类型')" @change="changeKind(c.note)">
                 <option v-for="k in ['understanding','reflection','teaching','task']" :key="k" :value="k">{{t(noteKinds[k])}}</option>

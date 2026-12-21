@@ -18,6 +18,7 @@ import AgentIcon from '@/components/AgentIcon.vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { Agent, AgentTestResult, IsolatedProfile, ProviderTemplate, RelayProfile } from '@/kernel/types'
 import { AGENT_ICON_CHOICES } from '@/utils/agentIcons'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import AgentRelaySelect from './AgentRelaySelect.vue'
 import GlassSwitch from './GlassSwitch.vue'
 
@@ -312,8 +313,8 @@ async function runConnectionTest() {
       envUnset,
     })
     testResult.value = res?.result || null
-  } catch (err: any) {
-    testError.value = err?.message || tr('测试连接失败')
+  } catch (err: unknown) {
+    testError.value = extractErrorMessage(err, tr('测试连接失败'))
   } finally {
     testing.value = false
   }

@@ -1,7 +1,7 @@
 # `im 小明` — Dialogue-Hub & Multi-Spoke AI Workbench
 
 ## First-Principles Architecture
-1. **Journal + Snapshot Kernel**: Per-tenant append-only SQLite WAL event log with monotonic `seq`, lock-free gzip checkpoints, Git Snapshot Workspace (`refs/im-xiaoming/snapshots`), PolicyGate, Linux `bwrap` Sandbox, Privacy Guard / PrivacyFS / `privacy_exec` MCP.
+1. **Journal + Snapshot Kernel**: Per-tenant append-only SQLite WAL event log with monotonic `seq`, lock-free gzip checkpoints, Git Snapshot Workspace (`refs/im-xiaoming/snapshots`), PolicyGate, Linux `bwrap` Sandbox, session-scoped native MCP.
 2. **Dialogue as Protagonist Hub + 3 Natural Spokes**:
    - **Dialogue (`thread/`)**: Always the origin hub, execution bus, and auto-sliding approval companion (`PermissionCard` + `AskQuestionCard`).
    - **Whiteboard (`stages/WhiteboardStage.vue`)**: Triggered from confusion (select text → cognitive mental models, interactive sandbox, closed-book Feynman retell).

@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import { setLocale } from '@/i18n'
 import {
   ensureKatexLoaded,
   hasMathDelimiters,
@@ -189,5 +190,17 @@ describe('markdown file reference links', () => {
     expect(mathText).not.toContain('<em>')
     expect(mathText).not.toContain('<img')
     expect(mathText).toContain('katex')
+  })
+
+  it('localizes file-ref tooltips and isolates markdownCache across locale switches', () => {
+    setLocale('zh-CN')
+    const zh = renderMarkdown('查看 `src/main.ts:12`')
+    expect(zh).toContain('title="打开 src/main.ts 第 12 行"')
+
+    setLocale('en-US')
+    const en = renderMarkdown('查看 `src/main.ts:12`')
+    expect(en).toContain('title="Open src/main.ts line 12"')
+
+    setLocale('zh-CN')
   })
 })

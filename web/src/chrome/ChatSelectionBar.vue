@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CalendarPlus, BookmarkPlus, Check, Copy, MessageSquarePlus, Sparkles, X } from 'lucide-vue-next'
 import { extractCleanSelectionText } from '@/utils/selectionText'
 import { POPOVER_CLICK_GUARD_MS } from '@/utils/selectionCapture'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 import { useStageStore } from '@/stores/stageStore'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStudioStore } from '@/stores/studio'
@@ -19,13 +20,13 @@ function planSelection() {
   stage.openSchedule({ text, source: { kind: 'thread', ref: studio.activeThreadId, workspaceId: studio.activeWorkspaceId } }, studio.isMobile)
   studio.selectionDraft = null
 }
-const copied = ref(false)
-let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+const { copied, copy: copyWithFeedback } = useCopyFeedback(500)
+let dismissTimer: ReturnType<typeof setTimeout> | null = null
 
-function clearCopyResetTimer() {
-  if (copyResetTimer) {
-    clearTimeout(copyResetTimer)
-    copyResetTimer = null
+function clearDismissTimer() {
+  if (dismissTimer) {
+    clearTimeout(dismissTimer)
+    dismissTimer = null
   }
 }
 
@@ -61,24 +62,11 @@ async function copySel() {
   if (!d) return
   const text = d.fullText || extractCleanSelectionText(window.getSelection()) || d.quote
   if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-  }
-  copied.value = true
-  clearCopyResetTimer()
+  if (!(await copyWithFeedback(text))) return
+  clearDismissTimer()
   const copiedDraft = d
-  copyResetTimer = setTimeout(() => {
-    copyResetTimer = null
-    copied.value = false
+  dismissTimer = setTimeout(() => {
+    dismissTimer = null
     if (studio.selectionDraft === copiedDraft) {
       studio.selectionDraft = null
     }
@@ -90,7 +78,7 @@ watch(
   (next) => {
     if (next) {
       openedAt.value = Date.now()
-      clearCopyResetTimer()
+      clearDismissTimer()
       copied.value = false
     }
   },
@@ -103,7 +91,7 @@ function guardClick(action: () => unknown) {
 }
 
 onBeforeUnmount(() => {
-  clearCopyResetTimer()
+  clearDismissTimer()
   unregisterShortcuts.forEach(unregister => unregister())
 })
 

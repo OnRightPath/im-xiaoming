@@ -58,3 +58,34 @@ func TestMissingChunkDoesNotServeSPA(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoriesNeverServeListing(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "secret.js"), []byte("console.log(1)"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Handler(dir)
+	for _, reqPath := range []string{"/assets/", "/assets", "/assets/nested/"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqPath, nil))
+		if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: expected 404 no-store, got %d %v body=%q", reqPath, rec.Code, rec.Header(), rec.Body.String())
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs/", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "<!doctype html>" {
+		t.Fatalf("/docs/: expected SPA fallback, got %d body=%q", rec.Code, rec.Body.String())
+	}
+}

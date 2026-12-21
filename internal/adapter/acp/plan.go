@@ -37,9 +37,6 @@ func (c *connClient) publishPlan(t *turnTrack, entries []sdk.PlanEntry) {
 	data := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		content := entry.Content
-		if c.privacyActive && c.adapter != nil && c.adapter.privacy != nil {
-			content = c.adapter.privacy.UnmaskText(c.tc.UserID, c.threadID, content)
-		}
 		data = append(data, map[string]any{
 			"content": content, "priority": string(entry.Priority), "status": string(entry.Status),
 		})

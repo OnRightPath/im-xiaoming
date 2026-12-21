@@ -231,3 +231,28 @@ it('discards replay from an earlier connection and reconnects after an invalid f
     vi.unstubAllGlobals()
   }
 })
+
+it('catches synchronous WebSocket constructor throws and schedules reconnect', () => {
+  vi.useFakeTimers()
+  let attempts = 0
+  vi.stubGlobal('WebSocket', class {
+    close = vi.fn()
+    constructor() {
+      attempts++
+      if (attempts === 1) throw new Error('blocked')
+    }
+  })
+  const onStatus = vi.fn()
+  const stream = new SeqEventStream(() => 0, vi.fn(), onStatus)
+  try {
+    expect(() => stream.connect()).not.toThrow()
+    expect(attempts).toBe(1)
+    expect(onStatus).toHaveBeenCalledWith(false)
+    vi.advanceTimersByTime(3000)
+    expect(attempts).toBe(2)
+  } finally {
+    stream.disconnect()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
+})

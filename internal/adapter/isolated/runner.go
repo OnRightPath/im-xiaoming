@@ -177,10 +177,11 @@ func (p Profile) docker(ctx context.Context, args []string) *exec.Cmd {
 	bin := "docker"
 	if p.SSH != "" {
 		// OpenSSH combines the remote argv into a single shell command.
+		quoted := make([]string, len(args))
 		for i, arg := range args {
-			args[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+			quoted[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
 		}
-		args = []string{"-T", "-a", "-x", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes", "-oControlMaster=no", "-oControlPath=none", "-oConnectTimeout=10", "--", p.SSH, "docker " + strings.Join(args, " ")}
+		args = []string{"-T", "-a", "-x", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes", "-oControlMaster=no", "-oControlPath=none", "-oConnectTimeout=10", "--", p.SSH, "docker " + strings.Join(quoted, " ")}
 		bin = "ssh"
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -212,10 +213,6 @@ func Open(ctx context.Context, p Profile, files map[string]runner.File, secret s
 	if err != nil {
 		return nil, err
 	}
-	return p.open(ctx, start, gateway, stderr)
-}
-
-func (p Profile) open(ctx context.Context, start runner.Start, gateway *modelGateway, stderr io.Writer) (*Session, error) {
 	return p.connect(ctx, start, gateway, stderr, nil)
 }
 
@@ -294,10 +291,17 @@ func (s *Session) Collect() (map[string]*runner.File, error) {
 func (s *Session) Close() error {
 	s.once.Do(func() {
 		// EOF terminates the guest even when the docker CLI is disconnected.
-		s.mux.Close()
+		if s.mux != nil {
+			_ = s.mux.Close()
+		}
 		select {
 		case <-s.done:
 		case <-time.After(2 * time.Second):
+			s.cancel()
+			select {
+			case <-s.done:
+			case <-time.After(2 * time.Second):
+			}
 		}
 		s.cancel()
 	})

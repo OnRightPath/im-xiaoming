@@ -26,10 +26,6 @@ type Config struct {
 	NonAdminAuthPolicy       string // isolated (default) | shared-ro
 	AdminProjectsDir         string // Optional host directory of admin projects to auto-mount & default-create under
 	ManagedCodexAccountsDir  string // Optional host directory containing admin-only managed Codex account subdirs
-	PrivacyEnabled           bool
-	PrivacyEndpoint          string
-	PrivacyFailClosed        bool
-	PrivacyFUSENER           bool
 	ACPIdleTTL               time.Duration
 	JournalIdleTTL           time.Duration
 	ThreadAutoArchiveDays    int
@@ -71,10 +67,6 @@ func Default() Config {
 		NonAdminAuthPolicy:       strings.ToLower(envOr("IM_XIAOMING_NON_ADMIN_AUTH_POLICY", "isolated")),
 		AdminProjectsDir:         envOr("IM_XIAOMING_ADMIN_PROJECTS_DIR", ""),
 		ManagedCodexAccountsDir:  envOr("IM_XIAOMING_MANAGED_CODEX_ACCOUNTS_DIR", ""),
-		PrivacyEnabled:           envBoolDefault("IM_XIAOMING_PRIVACY_ENABLED", true),
-		PrivacyEndpoint:          envOr("IM_XIAOMING_PRIVACY_URL", "http://127.0.0.1:20205"),
-		PrivacyFailClosed:        strings.EqualFold(envOr("IM_XIAOMING_PRIVACY_FAIL_CLOSED", ""), "true"),
-		PrivacyFUSENER:           envBoolDefault("IM_XIAOMING_PRIVACY_FUSE_NER", false),
 		ACPIdleTTL:               time.Duration(envInt("IM_XIAOMING_ACP_IDLE_SEC", 600)) * time.Second,
 		JournalIdleTTL:           time.Duration(envInt("IM_XIAOMING_JOURNAL_IDLE_SEC", 900)) * time.Second,
 		ThreadAutoArchiveDays:    envIntAllowZero("IM_XIAOMING_THREAD_AUTO_ARCHIVE_DAYS", 15),
@@ -124,16 +116,6 @@ func envIntAllowZero(key string, fallback int) int {
 	}
 	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 		return n
-	}
-	return fallback
-}
-
-func envBoolDefault(key string, fallback bool) bool {
-	switch strings.TrimSpace(strings.ToLower(os.Getenv(key))) {
-	case "true", "1", "yes", "on":
-		return true
-	case "false", "0", "no", "off":
-		return false
 	}
 	return fallback
 }

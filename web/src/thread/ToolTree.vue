@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, markRaw, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { AlertCircle, CheckCircle2, ChevronRight, Loader2, Wrench } from 'lucide-vue-next'
-import { apiGet } from '@/kernel/protocol'
 import type { ToolView } from '@/kernel/types'
+import { oneLine, prettyValue, useToolDetailLoader } from './useTurnDetails'
 
 const props = defineProps<{
   tools: ToolView[]
@@ -11,10 +11,14 @@ const props = defineProps<{
   turnId?: string
 }>()
 const chainOpen = ref(false)
-const expanded = ref<Record<string, boolean>>({})
-const loadingDetail = ref<Record<string, boolean>>({})
-const detailError = ref<Record<string, string>>({})
-const loadedTitle = ref<Record<string, string>>({})
+const {
+  expanded,
+  loadingDetail,
+  detailError,
+  loadedTitle,
+  fetchToolDetail,
+  toggleTool: toggleItem,
+} = useToolDetailLoader(() => ({ threadId: props.threadId, turnId: props.turnId }))
 
 const runningTool = computed(() =>
   [...(props.tools || [])].reverse().find((t) => t.status !== 'completed' && t.status !== 'failed' && t.status !== 'error') || null,
@@ -30,10 +34,6 @@ const completedCount = computed(() =>
 
 const focusTool = computed(() => runningTool.value || props.tools?.[props.tools.length - 1] || null)
 
-function oneLine(raw?: string): string {
-  return (raw || '').replace(/\s+/g, ' ').trim()
-}
-
 const summaryCountLabel = computed(() => {
   const total = props.tools?.length || 0
   if (runningTool.value) {
@@ -47,63 +47,7 @@ const focusTitle = computed(() => {
   return t ? oneLine(t.title || t.toolCallId) : ''
 })
 
-function markRawSafe<T>(val: T): T {
-  if (val !== null && typeof val === 'object') {
-    return markRaw(val as object) as T
-  }
-  return val
-}
-
-function needsDetailFetch(t: ToolView): boolean {
-  return Boolean(t.hasDetails && t.rawInput === undefined && t.rawOutput === undefined && !loadedTitle.value[t.toolCallId])
-}
-
-async function fetchToolDetail(t: ToolView) {
-  const id = t.toolCallId
-  if (!id || (!props.turnId && !props.threadId) || loadingDetail.value[id]) return
-  loadingDetail.value[id] = true
-  detailError.value[id] = ''
-  try {
-    const params = new URLSearchParams({ toolCallId: id })
-    if (props.threadId) params.set('threadId', props.threadId)
-    if (props.turnId) params.set('turnId', props.turnId)
-    const res = await apiGet<{ tool?: ToolView }>(`/api/query/thread/tool?${params.toString()}`)
-    const full = res.tool
-    if (full) {
-      if (full.title) {
-        loadedTitle.value[id] = full.title
-        if (full.title.length > t.title.length) {
-          t.title = full.title
-        }
-      }
-      if (full.rawInput !== undefined) t.rawInput = markRawSafe(full.rawInput)
-      if (full.rawOutput !== undefined) t.rawOutput = markRawSafe(full.rawOutput)
-      t.hasDetails = false
-    }
-  } catch (e: unknown) {
-    detailError.value[id] = (e instanceof Error && e.message) || tr("加载工具详情失败")
-  } finally {
-    loadingDetail.value[id] = false
-  }
-}
-
-function toggleItem(t: ToolView) {
-  const id = t.toolCallId
-  const next = !expanded.value[id]
-  expanded.value[id] = next
-  if (next && needsDetailFetch(t)) {
-    void fetchToolDetail(t)
-  }
-}
-
-function pretty(val: unknown): string {
-  if (typeof val === 'string') return val
-  try {
-    return JSON.stringify(val, null, 2)
-  } catch {
-    return String(val)
-  }
-}
+const pretty = prettyValue
 </script>
 
 <template>

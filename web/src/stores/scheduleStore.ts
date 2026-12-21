@@ -1,7 +1,9 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { t as tr } from '@/i18n'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import type { AgendaEntry, AgendaItem, AgendaReceipt, AgendaState } from '@/kernel/journal.generated'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { useStudioStore } from './studio'
 import { makeClientId } from './threadModule'
 
@@ -54,7 +56,7 @@ export const useScheduleStore = defineStore('schedule', () => {
       transfers.value = data.transfers || []
       error.value = ''
     } catch (cause) {
-      if (request === serial) error.value = String(cause)
+      if (request === serial) error.value = extractErrorMessage(cause, tr('操作失败'))
     }
   }
 

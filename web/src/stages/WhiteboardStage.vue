@@ -31,6 +31,7 @@ import { dayOf, shiftDay } from './schedule/planning'
 import { makeClientId } from '@/stores/threadModule'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { isImeComposingEvent } from '@/utils/imeGuard'
 import { isCoarsePointer, useAutoResizeTextarea } from '@/utils/useAutoResizeTextarea'
 
@@ -76,8 +77,8 @@ async function requestHelp(intent: string) {
     if (!question) return
     const continuity = extractVisualContinuity(wbTurns.value.filter(t => t.role === 'assistant').map(t => t.content || ''))
     await sendBoard(wbThreadId.value, buildFollowUpWhiteboardPrompt({ question, continuity, currentTopic: lesson.current.value }))
-  } catch (e: any) {
-    if (!disposed) studio.setError(e.message)
+  } catch (e: unknown) {
+    if (!disposed) studio.setError(extractErrorMessage(e, tr('操作失败')))
   } finally { sending.value = false }
 }
 
@@ -93,8 +94,8 @@ async function resumeTask() {
         const last = wbTurns.value.at(-1)
         const reply = last?.role === 'assistant' && last.status === 'done' ? last.id : undefined
         resumed = await episodeStep(seed.workspaceId, 'resume', seen.episode, { topic: lesson.current.value?.slice(0, 60), reply })
-      } catch (e: any) {
-        studio.setError(e.message)
+      } catch (e: unknown) {
+        studio.setError(extractErrorMessage(e, tr('操作失败')))
       }
     }
     if (disposed || seed.nonce !== stage.whiteboardSeed?.nonce) return
@@ -201,9 +202,9 @@ async function launchSeed() {
           return
         }
         session.value = opened
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (disposed || stage.whiteboardSeed?.nonce !== launchNonce || studio.activeWorkspaceId !== wsId) return
-        studio.setError(e.message)
+        studio.setError(extractErrorMessage(e, tr('操作失败')))
       }
     }
     const prompt = buildInitialWhiteboardPrompt({
@@ -212,8 +213,8 @@ async function launchSeed() {
       sourceTitle: seed.sourceTitle,
     })
     await sendBoard(createdId, prompt, seed.practiceAgent ? { practiceAgent: seed.practiceAgent, practiceWorkspace: wsId } : undefined)
-  } catch (e: any) {
-    if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(e.message)
+  } catch (e: unknown) {
+    if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(extractErrorMessage(e, tr('操作失败')))
   } finally {
     if (stage.whiteboardSeed?.nonce === launchNonce) {
       busy.value = false
@@ -246,8 +247,8 @@ async function sendFollowUp(question: string, mode: 'normal' | 'quiz' | 'analogy
   try {
     await sendBoard(threadId, prompt)
     return !disposed && threadId === wbThreadId.value
-  } catch (e: any) {
-    if (!disposed && threadId === wbThreadId.value) studio.setError(e.message)
+  } catch (e: unknown) {
+    if (!disposed && threadId === wbThreadId.value) studio.setError(extractErrorMessage(e, tr('操作失败')))
     return false
   } finally {
     if (threadId === wbThreadId.value) sending.value = false

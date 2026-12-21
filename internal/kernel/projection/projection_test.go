@@ -1152,3 +1152,40 @@ func TestProjectionReplaysStructurallyInvalidCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestProjection_GetArtifactReturnsClone(t *testing.T) {
+	j := journal.NewEngine(t.TempDir())
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+
+	_, err := j.AppendForUser(1, journal.EventArtifactUpserted, "ws-1", "", "", "u", projection.ArtifactView{
+		ID:              "art-1",
+		WorkspaceID:     "ws-1",
+		Kind:            "file",
+		Title:           "paper.md",
+		SourcePath:      "paper.md",
+		BaselineContent: "v1",
+		CurrentContent:  "v2",
+	})
+	require.NoError(t, err)
+
+	st, err := p.StateFor(1)
+	require.NoError(t, err)
+
+	_, ok := st.GetArtifact("missing")
+	require.False(t, ok)
+
+	art, ok := st.GetArtifact("art-1")
+	require.True(t, ok)
+	require.Equal(t, "paper.md", art.Title)
+	require.Equal(t, "v2", art.CurrentContent)
+
+	// Mutating the returned clone must not affect internal projection state.
+	art.Title = "mutated"
+	art.CurrentContent = "mutated"
+	art2, ok := st.GetArtifact("art-1")
+	require.True(t, ok)
+	require.Equal(t, "paper.md", art2.Title)
+	require.Equal(t, "v2", art2.CurrentContent)
+}

@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
 import { t } from '@/i18n'
+import { extractErrorMessage } from '@/utils/errorMessage'
 
 interface Edits { total: number; unaided: number; conflict: number; assisted: number; unknown: number }
 interface Metrics {
@@ -38,7 +39,7 @@ async function toggle() {
     if (res.seq < props.since) throw new Error(t('学习资料已变化，请重新核对。'))
     metrics.value = res.metrics
   } catch (cause) {
-    if (active()) error.value = String(cause)
+    if (active()) error.value = extractErrorMessage(cause, t('操作失败'))
   } finally { busy.value = false }
 }
 </script>

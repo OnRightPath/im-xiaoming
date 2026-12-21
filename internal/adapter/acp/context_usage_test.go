@@ -15,9 +15,9 @@ func TestUsageUpdatesReportChangedReadingsOnly(t *testing.T) {
 	turn := &turnTrack{req: actor.RunRequest{OnEvent: func(event actor.StreamEvent) {
 		events = append(events, event)
 	}}}
-	client := connClient{turn: turn}
+	client := connClient{acpSessionID: "s", turn: turn}
 	for _, usage := range []sdk.SessionUsageUpdate{{Size: 100}, {Size: 100}, {Size: 100, Used: 48}, {}} {
-		err := client.SessionUpdate(context.Background(), sdk.SessionNotification{Update: sdk.SessionUpdate{UsageUpdate: &usage}})
+		err := client.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: "s", Update: sdk.SessionUpdate{UsageUpdate: &usage}})
 		require.NoError(t, err)
 	}
 	require.Len(t, events, 2)

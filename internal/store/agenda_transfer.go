@@ -92,7 +92,7 @@ func (s *ControlStore) RestoreScheduledJob(job *ScheduledJobRecord) error {
 	result, err := tx.Exec(`UPDATE scheduled_jobs SET name=?,description=?,enabled=?,schedule_kind=?,cron_expr=?,interval_sec=?,run_at=?,timezone=?,
  executor_kind=?,workspace_id=?,payload_json=?,misfire_policy=?,concurrency_policy=?,timeout_sec=?,next_run_at=?,updated_at=?
  WHERE id=? AND user_id=? AND EXISTS (SELECT 1 FROM agenda_ownership WHERE job_id=? AND phase='returning')`,
-		job.Name, job.Description, boolToInt(job.Enabled), job.ScheduleKind, job.CronExpr, job.IntervalSec, formatNullableTS(job.RunAt), job.Timezone,
+		job.Name, job.Description, b2i(job.Enabled), job.ScheduleKind, job.CronExpr, job.IntervalSec, formatNullableTS(job.RunAt), job.Timezone,
 		job.ExecutorKind, job.WorkspaceID, normalizeJSONObject(job.PayloadJSON), job.MisfirePolicy, job.ConcurrencyPolicy, job.TimeoutSec,
 		formatNullableTS(job.NextRunAt), formatRequiredTS(time.Now()), job.ID, job.UserID, job.ID)
 	if err != nil {

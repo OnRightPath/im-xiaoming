@@ -44,7 +44,6 @@ done
 	cfg.WorkspaceBaseDir = filepath.Join(root, "workspaces")
 	cfg.BootstrapPass = "test-admin-quota"
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
-	cfg.PrivacyEnabled = false
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
 	c, err := app.Build(cfg)

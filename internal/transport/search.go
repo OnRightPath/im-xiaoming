@@ -2,7 +2,6 @@ package transport
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,10 +10,10 @@ import (
 	"time"
 
 	"im-xiaoming/internal/adapter/embedding"
-	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/search"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/pkg/sensitive"
 )
 
 const searchResultLimit = 100
@@ -22,13 +21,13 @@ const searchResultLimit = 100
 var credentialPattern = regexp.MustCompile(`(?i)(sk-[a-z0-9._-]{8,}|bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:password|api[_-]?key|token|secret)\s*[:=])`)
 
 func searchableCloudText(text string) bool {
-	return !credentialPattern.MatchString(text) && len(privacy.DetectDeterministic(text)) == 0
+	return !credentialPattern.MatchString(text) && len(sensitive.DetectDeterministic(text)) == 0
 }
 
 func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != "POST" {
-		writeErr(w, 405, "POST required")
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
 	var req struct {
@@ -36,37 +35,36 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 		Semantic bool
 		Threads  []string
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req) != nil {
-		writeErr(w, 400, "invalid search")
+	if !decodeJSONBody(w, r, 1<<20, false, &req, "search request too large", "invalid search") {
 		return
 	}
 	q := strings.TrimSpace(req.Q)
 	if q == "" || len(q) > 1024 || strings.ContainsRune(q, 0) {
-		writeErr(w, 400, "invalid query")
+		writeErr(w, http.StatusBadRequest, "invalid query")
 		return
 	}
 	enabled := func() bool { return embedding.Cloud.Ready() && s.workbench.SemanticEnabled() }
 	if req.Semantic && (!enabled() || !searchableCloudText(q)) {
-		writeErr(w, 403, "semantic search unavailable")
+		writeErr(w, http.StatusForbidden, "semantic search unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	st, err := s.proj.StateFor(tc.UserID)
 	if err != nil {
-		writeErr(w, 500, "search unavailable")
+		writeErr(w, http.StatusInternalServerError, "search unavailable")
 		return
 	}
 	if req.Semantic {
 		if _, busy := s.searchBusy.LoadOrStore(tc.UserID, true); busy {
-			writeErr(w, 429, "search busy")
+			writeErr(w, http.StatusTooManyRequests, "search busy")
 			return
 		}
 		defer s.searchBusy.Delete(tc.UserID)
 	}
 	idx, err := search.Open(ctx, s.cfg.DataDir, tc.UserID, st)
 	if err != nil {
-		writeErr(w, 500, "search index unavailable")
+		writeErr(w, http.StatusInternalServerError, "search index unavailable")
 		return
 	}
 	defer idx.Close()
@@ -81,13 +79,13 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 		allowed := func(d projection.SearchDocument) bool {
 			return inScope(d.Thread) && searchableCloudText(d.Text)
 		}
-		embed := s.searchEmbedder(tc.UserID, enabled)
+		embed := searchEmbedder(enabled)
 		hits, partial, err = idx.Semantic(ctx, q, allowed, embed)
 	} else {
 		hits, err = idx.LexicalThreads(ctx, q, inScope, searchResultLimit)
 	}
 	if err != nil {
-		writeErr(w, 503, "search unavailable")
+		writeErr(w, http.StatusServiceUnavailable, "search unavailable")
 		return
 	}
 	result := []search.Hit{}
@@ -101,22 +99,11 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request, tc *tenant
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{"hits": result, "partial": partial, "available": enabled()})
+	writeJSON(w, http.StatusOK, map[string]any{"hits": result, "partial": partial, "available": enabled()})
 }
-func (s *Server) searchEmbedder(uid int64, enabled func() bool) search.EmbedFunc {
+
+func searchEmbedder(enabled func() bool) search.EmbedFunc {
 	return func(ctx context.Context, texts []string) ([][]float32, error) {
-		if !enabled() {
-			return nil, errors.New("disabled")
-		}
-		for j, t := range texts {
-			if s.privacy != nil && s.privacy.EnabledForUser(uid) {
-				masked, e := s.privacy.MaskSearch(ctx, t)
-				if e != nil || masked == "" || !searchableCloudText(masked) {
-					return nil, errors.New("mask failed")
-				}
-				texts[j] = masked
-			}
-		}
 		if !enabled() {
 			return nil, errors.New("disabled")
 		}
@@ -150,7 +137,7 @@ func (s *Server) StartSearchIndexer() func() {
 				if ctx.Err() != nil {
 					return
 				}
-				if u.Disabled || u.Role != "admin" || !s.workbench.BackgroundEnabled(u.ID) {
+				if u.Disabled || u.Role != tenant.RoleAdmin || !s.workbench.BackgroundEnabled(u.ID) {
 					continue
 				}
 				seq, e := s.journal.LatestSeq(u.ID)
@@ -176,7 +163,7 @@ func (s *Server) StartSearchIndexer() func() {
 func (s *Server) indexBatch(ctx context.Context, uid int64) (bool, uint64, error) {
 	enabled := func() bool {
 		u, err := s.control.GetUserByID(uid)
-		return err == nil && u != nil && !u.Disabled && u.Role == "admin" && s.workbench.SemanticEnabled() && s.workbench.BackgroundEnabled(uid)
+		return err == nil && u != nil && !u.Disabled && u.Role == tenant.RoleAdmin && s.workbench.SemanticEnabled() && s.workbench.BackgroundEnabled(uid)
 	}
 	st, err := s.proj.StateFor(uid)
 	if err != nil {
@@ -190,6 +177,6 @@ func (s *Server) indexBatch(ctx context.Context, uid int64) (bool, uint64, error
 	allowed := func(d projection.SearchDocument) bool {
 		return searchableCloudText(d.Text)
 	}
-	_, more, err := idx.Semantic(ctx, "", allowed, s.searchEmbedder(uid, enabled))
+	_, more, err := idx.Semantic(ctx, "", allowed, searchEmbedder(enabled))
 	return more, idx.Seq, err
 }

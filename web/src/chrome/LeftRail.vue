@@ -1,10 +1,4 @@
 <script setup lang="ts">
-import { turnStopLabel } from '@/kernel/turnStatus'
-import { useUiStore } from '@/stores/uiStore'
-import { useScratchStore } from '@/stores/scratchStore'
-const uiState = useUiStore()
-const notices = useScratchStore()
-import { useI18n } from '@/i18n'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive,
@@ -31,21 +25,24 @@ import {
   X,
 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
-import { dispatchCommand } from '@/kernel/protocol'
+import { useI18n } from '@/i18n'
+import { turnStopLabel } from '@/kernel/turnStatus'
 import type { ThreadView } from '@/kernel/types'
-import { useAuthStore } from '@/stores/auth'
-import { useStageStore } from '@/stores/stageStore'
-import { useStudioStore } from '@/stores/studio'
-import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { keyLabel } from '@/shortcuts/preferences'
+import { useAuthStore } from '@/stores/auth'
+import { useStudioStore } from '@/stores/studio'
+import { useUiStore } from '@/stores/uiStore'
+import { compareIsoDesc, formatShortTime } from '@/utils/formatters'
+import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
+import { useRailThreadActions } from './useRailThreadActions'
 
 const DEFAULT_RECENT_LIMIT = 8
 const EXPAND_STEP = 12
 
 const auth = useAuthStore()
 const { t: tr, locale } = useI18n()
-const stage = useStageStore()
 const studio = useStudioStore()
+const uiState = useUiStore()
 const railEl = ref<HTMLElement | null>(null)
 const wsSearchInputEl = ref<HTMLInputElement | null>(null)
 
@@ -56,15 +53,34 @@ const showArchivedThreads = ref(false)
 const userMenuOpen = ref(false)
 const recentLimit = ref(DEFAULT_RECENT_LIMIT)
 const themeFlipping = ref(false)
-const pinTapId = ref('')
-const ackingIds = ref<Set<string>>(new Set())
-const archivingIds = ref<Set<string>>(new Set())
-const confirmDeleteId = ref('')
 let themeFlipTimer: ReturnType<typeof setTimeout> | null = null
-let pinTapTimer: ReturnType<typeof setTimeout> | null = null
-let confirmDeleteTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
 const isAllMode = computed(() => !studio.railFilterWorkspaceId)
+
+function closeRailOnMobile() {
+  if (studio.isMobile) {
+    studio.railOpen = false
+  }
+}
+
+const {
+  pinTapId,
+  ackingIds,
+  archivingIds,
+  confirmDeleteId,
+  clearConfirmDelete,
+  togglePin,
+  acknowledgeThread,
+  setThreadArchived,
+  onClickArchivedDelete,
+  captureSwitchOrigin,
+  onSelectThread,
+  onCreateDirectThread,
+} = useRailThreadActions({
+  isAllMode,
+  closeRailOnMobile,
+})
 
 const filteredWorkspaceObj = computed(() =>
   studio.railFilterWorkspaceId
@@ -129,13 +145,6 @@ const UserMenuUsage = defineComponent({
   },
 })
 
-function compareIsoDesc(a?: string, b?: string): number {
-  const sa = a || ''
-  const sb = b || ''
-  if (sb === sa) return 0
-  return sb > sa ? 1 : -1
-}
-
 // Attention group: running first, then unreviewed (newest first). Zero duplication with recent list.
 const attentionThreads = computed(() => {
   const list = scopedActiveThreads.value.filter((t) => t.running || studio.isThreadUnreviewed(t))
@@ -194,20 +203,6 @@ function findAgent(id?: string) {
   return studio.agentById.get(id) || null
 }
 
-function formatShortTime(ts?: string) {
-  if (!ts) return ''
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return ''
-  const now = new Date()
-  const diffMin = Math.floor((now.getTime() - d.getTime()) / 60000)
-  if (diffMin < 1) return tr("刚刚")
-  if (diffMin < 60) return `${diffMin}m`
-  if (diffMin < 24 * 60 && d.getDate() === now.getDate()) {
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  }
-  return `${d.getMonth() + 1}/${d.getDate()}`
-}
-
 function statusLabelOf(t: ThreadView) {
   if (t.running) return tr("运行中")
   if (studio.isThreadUnreviewed(t)) {
@@ -251,131 +246,6 @@ function openWorkspaceModal(tab: 'create' | 'mount' | 'manage') {
   closeRailOnMobile()
 }
 
-async function togglePin(threadId: string, pinned: boolean) {
-  pinTapId.value = threadId
-  if (pinTapTimer) clearTimeout(pinTapTimer)
-  pinTapTimer = setTimeout(() => {
-    pinTapId.value = ''
-    pinTapTimer = null
-  }, 280)
-  await dispatchCommand('thread.update', { threadId, pinned: !pinned })
-}
-
-function acknowledgeThread(threadId: string) {
-  const next = new Set(ackingIds.value)
-  next.add(threadId)
-  ackingIds.value = next
-  setTimeout(() => {
-    studio.markThreadReviewed(threadId)
-    const cleaned = new Set(ackingIds.value)
-    cleaned.delete(threadId)
-    ackingIds.value = cleaned
-  }, 190)
-}
-
-async function setThreadArchived(threadId: string, archived: boolean, e?: MouseEvent) {
-  if (archived) {
-    if (archivingIds.value.has(threadId)) return
-    if (studio.activeThreadId === threadId) {
-      captureSwitchOrigin(e)
-    }
-    const next = new Set(archivingIds.value)
-    next.add(threadId)
-    archivingIds.value = next
-    const epoch = studio.sessionEpoch
-    setTimeout(() => {
-      if (studio.sessionEpoch !== epoch) return
-      void studio.setThreadArchived(threadId, true).then(() => {
-        if (studio.sessionEpoch === epoch && studio.threadById.get(threadId)?.archived) {
-          notices.flash(tr('会话已归档'), () => studio.setThreadArchived(threadId, false))
-        }
-      }).finally(() => {
-        const cleaned = new Set(archivingIds.value)
-        cleaned.delete(threadId)
-        archivingIds.value = cleaned
-      })
-    }, 150)
-    return
-  }
-  await studio.setThreadArchived(threadId, false)
-}
-
-function clearConfirmDelete() {
-  confirmDeleteId.value = ''
-  if (confirmDeleteTimer) {
-    clearTimeout(confirmDeleteTimer)
-    confirmDeleteTimer = null
-  }
-}
-
-async function onClickArchivedDelete(threadId: string, e?: MouseEvent) {
-  if (confirmDeleteId.value !== threadId) {
-    confirmDeleteId.value = threadId
-    if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer)
-    confirmDeleteTimer = setTimeout(() => {
-      if (confirmDeleteId.value === threadId) {
-        confirmDeleteId.value = ''
-      }
-      confirmDeleteTimer = null
-    }, 3200)
-    return
-  }
-  if (studio.activeThreadId === threadId) {
-    captureSwitchOrigin(e)
-  }
-  clearConfirmDelete()
-  await deleteThread(threadId)
-}
-
-async function deleteThread(threadId: string) {
-  const wasActive = studio.activeThreadId === threadId
-  await dispatchCommand('thread.delete', { threadId })
-  if (wasActive && (studio.activeThreadId === threadId || !studio.activeThreadId)) {
-    const pool = isAllMode.value ? studio.allActiveThreads : studio.workspaceThreads
-    const next = pool.find((t) => t.id !== threadId)
-    if (next) {
-      await studio.jumpToThread(next.id)
-    } else {
-      stage.closeSpoke()
-      studio.activeThreadId = ''
-    }
-  }
-}
-
-function closeRailOnMobile() {
-  if (studio.isMobile) {
-    studio.railOpen = false
-  }
-}
-
-function captureSwitchOrigin(e?: MouseEvent) {
-  if (typeof window === 'undefined') return
-  const vw = window.innerWidth || 1440
-  const vh = window.innerHeight || 900
-  let cx = e?.clientX || 0
-  let cy = e?.clientY || 0
-  if (!cx && !cy && e?.currentTarget instanceof HTMLElement) {
-    const rect = e.currentTarget.getBoundingClientRect()
-    cx = rect.left + rect.width * 0.5
-    cy = rect.top + rect.height * 0.5
-  }
-  if (cx > 0 || cy > 0) {
-    studio.setThreadSwitchOrigin(cx / vw, cy / vh)
-  }
-}
-
-function onSelectThread(threadId: string, e?: MouseEvent) {
-  captureSwitchOrigin(e)
-  void studio.jumpToThread(threadId)
-  closeRailOnMobile()
-}
-
-function onCreateDirectThread(e?: MouseEvent) {
-  captureSwitchOrigin(e)
-  void studio.createThread({ kind: 'direct' })
-  closeRailOnMobile()
-}
-
 function expandMoreRecent() {
   recentLimit.value += EXPAND_STEP
 }
@@ -395,12 +265,17 @@ watch(
   (next, prev) => {
     if (!prev || next === prev) return
     themeFlipping.value = false
-    if (themeFlipTimer) clearTimeout(themeFlipTimer)
+    if (themeFlipTimer) {
+      clearTimeout(themeFlipTimer)
+      themeFlipTimer = null
+    }
     void nextTick(() => {
+      if (disposed) return
       themeFlipping.value = true
       themeFlipTimer = setTimeout(() => {
-        themeFlipping.value = false
         themeFlipTimer = null
+        if (disposed) return
+        themeFlipping.value = false
       }, 420)
     })
   },
@@ -476,15 +351,17 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   setPointerDismiss(false)
   setKeyDismiss(false)
   if (unregisterRailOverlayCloser) {
     unregisterRailOverlayCloser()
     unregisterRailOverlayCloser = null
   }
-  if (themeFlipTimer) clearTimeout(themeFlipTimer)
-  if (pinTapTimer) clearTimeout(pinTapTimer)
-  if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer)
+  if (themeFlipTimer) {
+    clearTimeout(themeFlipTimer)
+    themeFlipTimer = null
+  }
 })
 </script>
 

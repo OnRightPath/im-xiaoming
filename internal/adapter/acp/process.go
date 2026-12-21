@@ -2,9 +2,7 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,12 +14,11 @@ import (
 
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
-	"im-xiaoming/internal/kernel/privacyfs"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 )
 
-func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPrivacy bool) (*connClient, error) {
+func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest) (*connClient, error) {
 	if _, err := req.Tenant.ResolveWorkspacePath(req.CWD); err != nil {
 		return nil, err
 	}
@@ -29,18 +26,17 @@ func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest, wantPriva
 	if _, err := a.syncSharedAuth(ctx, req.Tenant, req.Agent, policy); err != nil {
 		return nil, err
 	}
-	return a.spawnPrepared(ctx, req, wantPrivacy, policy)
+	return a.spawnPrepared(ctx, req, policy)
 }
 
-func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantPrivacy bool, authPolicy string) (*connClient, error) {
-	// Validate the working directory before directory creation, credential
-	// preparation or mounting a privacy overlay.
+func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authPolicy string) (*connClient, error) {
+	// Validate the working directory before directory creation and credential preparation.
 	cwd, err := req.Tenant.ResolveWorkspacePath(req.CWD)
 	if err != nil {
 		return nil, err
 	}
 	if req.Agent.IsIsolated() {
-		return a.spawnIsolated(ctx, req, wantPrivacy)
+		return a.spawnIsolated(ctx, req)
 	}
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		return nil, fmt.Errorf("prepare ACP workspace: %w", err)
@@ -71,42 +67,12 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 	cmdDir := cwd
 	cmdEnv := req.Tenant.SubprocessEnv(extraEnv)
 
-	// Mount a transparent FUSE privacy overlay over cwd so built-in agent file tools and
-	// bash/python commands transparently read masked placeholders and write unmasked real data.
-	var privacyMount *privacyfs.Mount
-	privacyWarning := ""
-	if wantPrivacy && !strings.HasPrefix(req.ThreadID, "probe-") {
-		privacyWarning = "PrivacyFS 未启用，Agent 直接访问文件时无法脱敏"
-	}
-	if wantPrivacy && a.privacy != nil &&
-		!strings.HasPrefix(req.ThreadID, "probe-") &&
-		privacyfs.IsAvailable() && privacyfs.IsSafeSourceDir(cwd) {
-		if pm, mountErr := privacyfs.NewMount(privacyfs.MountOptions{
-			SourceDir:    cwd,
-			MountRoot:    a.privacyFSMountRoot,
-			Guard:        a.privacy,
-			UserID:       req.Tenant.UserID,
-			ThreadID:     req.ThreadID,
-			UseRemoteNER: a.PrivacyFUSENER(),
-		}); mountErr == nil {
-			privacyMount = pm
-		} else {
-			slog.Warn("PrivacyFS mount failed", "err", mountErr)
-		}
-	}
-	execEnabled := req.Profile == actor.ProfileChat && wantPrivacy && a.privacy != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-")
-	cleanupPrivacyMount := func() {
-		if privacyMount != nil {
-			_ = privacyMount.Close()
-			privacyMount = nil
-		}
-	}
-	nativeEnabled := req.Profile == actor.ProfileChat && a.native != nil && a.privacyExec != nil && !strings.HasPrefix(req.ThreadID, "probe-")
+	nativeEnabled := req.Profile == actor.ProfileChat && a.NativeAvailable() && !isProbe(req)
 	sandboxed := false
 	if a.sandbox != nil {
 		mounts := buildAgentSandboxMounts(req.Tenant, req.Agent, authPolicy)
-		if (nativeEnabled || execEnabled) && !req.Tenant.IsAdmin() {
-			if sock := a.privacyExec.SocketPath(); sock != "" {
+		if nativeEnabled && !req.Tenant.IsAdmin() {
+			if sock := a.nativeBroker.SocketPath(); sock != "" {
 				mounts = append(mounts, sandbox.MountSpec{Src: sock, Dst: sock, ReadOnly: false})
 			}
 			if selfBin, err := os.Executable(); err == nil && selfBin != "" {
@@ -116,25 +82,8 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 				mounts = append(mounts, sandbox.MountSpec{Src: selfBin, Dst: selfBin, ReadOnly: true})
 			}
 		}
-		if privacyMount != nil && !req.Tenant.IsAdmin() {
-			mounts = append(mounts, sandbox.MountSpec{
-				Src:      privacyMount.MountPoint(),
-				Dst:      cwd,
-				ReadOnly: false,
-				Override: true,
-			})
-			if realCWD, err := filepath.EvalSymlinks(cwd); err == nil && realCWD != "" && realCWD != cwd {
-				mounts = append(mounts, sandbox.MountSpec{
-					Src:      privacyMount.MountPoint(),
-					Dst:      realCWD,
-					ReadOnly: false,
-					Override: true,
-				})
-			}
-		}
 		spec, err := a.sandbox.WrapCommandWithMounts(req.Tenant, cwd, cmdBin, cmdArgs, extraEnv, mounts)
 		if err != nil {
-			cleanupPrivacyMount()
 			return nil, err
 		}
 		sandboxed = spec.Sandboxed
@@ -142,29 +91,6 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		cmdArgs = spec.Args
 		cmdDir = spec.Dir
 		cmdEnv = spec.Env
-		if privacyMount != nil && !spec.Sandboxed {
-			if overlaySpec, ok := a.sandbox.WrapOverlay(cmdDir, privacyMount.MountPoint(), cwd, cmdBin, cmdArgs, cmdEnv); ok {
-				cmdBin = overlaySpec.Binary
-				cmdArgs = overlaySpec.Args
-				cmdDir = overlaySpec.Dir
-				cmdEnv = overlaySpec.Env
-			} else {
-				cleanupPrivacyMount()
-			}
-		}
-	} else {
-		cleanupPrivacyMount()
-	}
-
-	if privacyMount != nil {
-		privacyWarning = ""
-	}
-	if privacyWarning != "" {
-		if a.privacy.FailClosed() {
-			cleanupPrivacyMount()
-			return nil, fmt.Errorf("隐私保护已阻止启动：%s", privacyWarning)
-		}
-		slog.Warn(privacyWarning, "agent", req.Agent.ID)
 	}
 	cmd := exec.Command(cmdBin, cmdArgs...)
 	cmd.Dir = cmdDir
@@ -174,14 +100,12 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
-		cleanupPrivacyMount()
 		return nil, err
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
-		cleanupPrivacyMount()
 		return nil, err
 	}
 	stderrBuf := newTailBuffer(maxACPStderrBytes)
@@ -198,41 +122,31 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, wantP
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
-		cleanupPrivacyMount()
 		return nil, fmt.Errorf("start acp %s: %w", req.Agent.ID, err)
 	}
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
 
 	c := &connClient{
-		adapter:       a,
-		tc:            req.Tenant,
-		agent:         req.Agent,
-		threadID:      req.ThreadID,
-		titleOnly:     req.Profile == actor.ProfileTitle,
-		cwd:           cwd,
-		cmd:           cmd,
-		stdin:         stdinW,
-		stdout:        stdoutR,
-		stderrBuf:     stderrBuf,
-		waitDone:      make(chan struct{}),
-		privacyActive: wantPrivacy,
-		privacyMount:  privacyMount,
+		adapter:   a,
+		tc:        req.Tenant,
+		agent:     req.Agent,
+		threadID:  req.ThreadID,
+		titleOnly: req.Profile == actor.ProfileTitle,
+		cwd:       cwd,
+		cmd:       cmd,
+		stdin:     stdinW,
+		stdout:    stdoutR,
+		stderrBuf: stderrBuf,
+		waitDone:  make(chan struct{}),
 
 		terminals: make(map[string]*acpTerm),
 		meta:      &actor.AgentMeta{AgentID: req.Agent.ID},
 	}
 	c.sandboxed = sandboxed
-	c.privacyWarning = privacyWarning
-	if execEnabled {
-		c.privacyExecToken = a.privacyExec.RegisterGuardedSession(req.Tenant, req.ThreadID, cwd, c.approvePrivacyExec)
-	}
-	if nativeEnabled {
-		c.nativeToken = a.privacyExec.RegisterNative(c.nativeCall)
-	}
 	c.alive.Store(true)
 	c.touch()
-	c.rpc = sdk.NewClientSideConnection(c, stdinW, stdoutR)
+	c.rpc = sdk.NewClientSideConnection(sessionCallbacks{c}, stdinW, stdoutR)
 
 	// Single wait owner for the ACP subprocess: reaps process, cancels any pending
 	// SIGKILL escalation timer, and closes pipe ends once the SDK reader finishes.
@@ -277,6 +191,7 @@ func (c *connClient) initialize(ctx context.Context, req actor.RunRequest, caps 
 		c.close()
 		return nil, fmt.Errorf("acp init %s: %w (%s)", req.Agent.ID, err, strings.TrimSpace(c.stderrBuf.String()))
 	}
+	c.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
 	c.supportsLoad = c.guest == nil && initResp.AgentCapabilities.LoadSession
 	c.mcpCapHTTP = initResp.AgentCapabilities.McpCapabilities.Http
 	c.mcpCapSSE = initResp.AgentCapabilities.McpCapabilities.Sse
@@ -377,29 +292,8 @@ func injectCodexEnv(tc *tenant.Context, env map[string]string, authPolicy string
 		}
 	}
 
-	if authDir == "" {
-		return
-	}
-	var (
-		raw []byte
-		err error
-	)
-	if readIsolatedTenantAuth {
-		raw, _, err = tenant.ReadRegularFileInRoot(authDir, "auth.json", 256<<10)
-	} else {
-		raw, err = os.ReadFile(filepath.Join(authDir, "auth.json"))
-	}
-	if err != nil {
-		return
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) == nil {
-		if k, ok := m["OPENAI_API_KEY"].(string); ok && k != "" {
-			env["OPENAI_API_KEY"] = k
-			env["CODEX_API_KEY"] = k
-		} else if k, ok := m["CODEX_API_KEY"].(string); ok && k != "" {
-			env["CODEX_API_KEY"] = k
-			env["OPENAI_API_KEY"] = k
-		}
+	if key := readCodexAuthKey(authDir, readIsolatedTenantAuth); key != "" {
+		env["OPENAI_API_KEY"] = key
+		env["CODEX_API_KEY"] = key
 	}
 }

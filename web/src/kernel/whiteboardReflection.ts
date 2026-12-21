@@ -12,7 +12,7 @@ export interface Reflection {
 
 // Keep the conditions of the task visible, and withhold only the step the
 // learner will try. Never infer an answer from arbitrary HTML or SVG.
-export function whiteboardReflection(data: WhiteboardData, page: number): Reflection | undefined {
+export function whiteboardReflection(data: WhiteboardData, _page?: number): Reflection | undefined {
   if (data.streaming) return
   switch (data.kind) {
     case 'formula':

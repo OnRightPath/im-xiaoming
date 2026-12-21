@@ -13,7 +13,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-vue-next'
+import { isAbortError } from '@/kernel/protocol'
 import type { PointPick, SymbolAction } from '@/pointing/types'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { extractCleanSelectionText } from '@/utils/selectionText'
 import { createSelectionCapture } from '@/utils/selectionCapture'
 
@@ -336,8 +338,8 @@ async function renderPage(num: number, version: number) {
         // Text layer is an enhancement; keep rendered canvas visible even if text extraction fails.
       }
     }
-  } catch (e: any) {
-    if (e?.name !== 'RenderingCancelledException') {
+  } catch (e: unknown) {
+    if (!(e instanceof Error && e.name === 'RenderingCancelledException')) {
       // ignore benign race errors on navigation
     }
   } finally {
@@ -512,9 +514,9 @@ async function loadDocument() {
         }
       }
     }
-  } catch (e: any) {
-    if (e?.name === 'AbortError' || ver !== loadVersion) return
-    error.value = e?.message || tr("PDF 加载失败")
+  } catch (e: unknown) {
+    if (isAbortError(e) || ver !== loadVersion) return
+    error.value = extractErrorMessage(e, tr("PDF 加载失败"))
     loading.value = false
   }
 }

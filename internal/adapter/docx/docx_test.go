@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -251,4 +252,14 @@ func TestDocx_EnforcesOutputEntryAndArchiveLimits(t *testing.T) {
 	_, err = replaceZipEntryWithLimits(smallZip, documentXMLPath, []byte(sampleOOXML), maxDocxEntryBytes, maxDocxTotalBytes, 100)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrNotDocx)
+}
+
+func TestBuildPatchedParagraphXML_DoesNotMutateSelfClosingSource(t *testing.T) {
+	src := []byte(`<w:p/><w:p><w:r><w:t>next</w:t></w:r></w:p>`)
+	origCopy := append([]byte(nil), src...)
+	nextRev := 1
+	patched := buildPatchedParagraphXML(src[:6], "", "hello", false, &nextRev, "tester", time.Now().UTC())
+	require.Equal(t, origCopy, src, "buildPatchedParagraphXML must not mutate caller backing slice")
+	require.Contains(t, string(patched), "<w:p><w:r>")
+	require.Contains(t, string(patched), "hello")
 }

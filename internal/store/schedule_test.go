@@ -99,3 +99,93 @@ func TestScheduledJobsClaimAndRuns(t *testing.T) {
 	require.Equal(t, RunStatusFailed, runs[0].Status)
 	require.Contains(t, runs[0].ErrorText, "server restart")
 }
+
+func TestScheduledJobsDeleteAgendaOwnedAndStaleRollback(t *testing.T) {
+	cs, err := NewControlStore(t.TempDir())
+	require.NoError(t, err)
+	defer cs.Close()
+
+	u1 := createTestUserForSchedule(t, cs, "alice")
+	u2 := createTestUserForSchedule(t, cs, "bob")
+
+	t0 := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	job := &ScheduledJobRecord{
+		ID:                "job-agenda",
+		UserID:            u1.ID,
+		Name:              "Agenda Job",
+		Enabled:           true,
+		ScheduleKind:      ScheduleKindInterval,
+		IntervalSec:       3600,
+		Timezone:          "UTC",
+		ExecutorKind:      ExecutorKindCommand,
+		PayloadJSON:       json.RawMessage(`{"command":"echo hi"}`),
+		MisfirePolicy:     MisfireSkip,
+		ConcurrencyPolicy: ConcurrencyForbid,
+		TimeoutSec:        60,
+		NextRunAt:         &t0,
+	}
+	require.NoError(t, cs.UpsertScheduledJob(job))
+
+	// Freeze job into agenda_ownership -> owner gets ErrAgendaOwned, other user still gets ErrNotFound.
+	_, phase, err := cs.FreezeScheduledJob(u1.ID, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "frozen", phase)
+
+	require.ErrorIs(t, cs.DeleteScheduledJobForUser(u1.ID, job.ID), ErrAgendaOwned)
+	require.ErrorIs(t, cs.DeleteScheduledJobForUser(u2.ID, job.ID), ErrNotFound)
+	require.ErrorIs(t, cs.DeleteScheduledJobForUser(u1.ID, "nonexistent"), ErrNotFound)
+
+	// MarkStaleRunningRunsFailed must roll back scheduled_runs if scheduled_jobs update fails.
+	job2 := &ScheduledJobRecord{
+		ID:                "job-stale",
+		UserID:            u1.ID,
+		Name:              "Stale Job",
+		Enabled:           true,
+		ScheduleKind:      ScheduleKindInterval,
+		IntervalSec:       3600,
+		Timezone:          "UTC",
+		ExecutorKind:      ExecutorKindCommand,
+		PayloadJSON:       json.RawMessage(`{"command":"echo hi"}`),
+		MisfirePolicy:     MisfireSkip,
+		ConcurrencyPolicy: ConcurrencyForbid,
+		TimeoutSec:        60,
+		NextRunAt:         &t0,
+	}
+	require.NoError(t, cs.UpsertScheduledJob(job2))
+	run := &ScheduledRunRecord{
+		ID:          "run-stale",
+		JobID:       job2.ID,
+		UserID:      u1.ID,
+		TriggerKind: RunTriggerManual,
+		Status:      RunStatusRunning,
+		StartedAt:   t0,
+	}
+	ok, err := cs.BeginScheduledRun(run, nil, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, cs.UpdateScheduledJobLastRun(job2.ID, run.ID, RunStatusRunning, "", t0))
+
+	_, err = cs.db.Exec(`CREATE TRIGGER block_stale_job_update BEFORE UPDATE ON scheduled_jobs
+		BEGIN SELECT RAISE(ABORT, 'stale job update blocked'); END`)
+	require.NoError(t, err)
+
+	_, err = cs.MarkStaleRunningRunsFailed(t0.Add(time.Minute))
+	require.ErrorContains(t, err, "stale job update blocked")
+
+	gotRun, err := cs.GetScheduledRunForUser(u1.ID, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, RunStatusRunning, gotRun.Status, "scheduled_runs update must roll back if scheduled_jobs update fails")
+
+	_, err = cs.db.Exec(`DROP TRIGGER block_stale_job_update`)
+	require.NoError(t, err)
+
+	n, err := cs.MarkStaleRunningRunsFailed(t0.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+	gotRun, err = cs.GetScheduledRunForUser(u1.ID, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, RunStatusFailed, gotRun.Status)
+	gotJob, err := cs.GetScheduledJobForUser(u1.ID, job2.ID)
+	require.NoError(t, err)
+	require.Equal(t, RunStatusFailed, gotJob.LastStatus)
+}

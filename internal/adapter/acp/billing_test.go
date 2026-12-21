@@ -15,7 +15,7 @@ func TestSessionCostBaselines(t *testing.T) {
 		t.Helper()
 		turn := c.beginTurn(actor.RunRequest{})
 		if amount >= 0 {
-			require.NoError(t, c.SessionUpdate(context.Background(), sdk.SessionNotification{Update: sdk.SessionUpdate{UsageUpdate: &sdk.SessionUsageUpdate{Cost: &sdk.Cost{Amount: amount, Currency: "USD"}}}}))
+			require.NoError(t, c.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: sdk.SessionId(c.sessionIDValue()), Update: sdk.SessionUpdate{UsageUpdate: &sdk.SessionUsageUpdate{Cost: &sdk.Cost{Amount: amount, Currency: "USD"}}}}))
 		}
 		got := turn.snapshot()
 		c.endTurn()
@@ -121,7 +121,7 @@ func TestResumedSessionCostUsesSecondReadingAsTurnDelta(t *testing.T) {
 	turn := c.beginTurn(actor.RunRequest{})
 	update := func(amount float64) {
 		t.Helper()
-		err := c.SessionUpdate(context.Background(), sdk.SessionNotification{Update: sdk.SessionUpdate{
+		err := c.SessionUpdate(context.Background(), sdk.SessionNotification{SessionId: sdk.SessionId(c.sessionIDValue()), Update: sdk.SessionUpdate{
 			UsageUpdate: &sdk.SessionUsageUpdate{Cost: &sdk.Cost{Amount: amount, Currency: "USD"}},
 		}})
 		require.NoError(t, err)

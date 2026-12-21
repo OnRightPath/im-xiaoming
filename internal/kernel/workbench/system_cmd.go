@@ -10,7 +10,6 @@ import (
 
 	"im-xiaoming/internal/adapter/embedding"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacy"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -39,17 +38,13 @@ func (s *Service) UserSystemSnapshot(ctx context.Context, id int64) map[string]a
 	return m
 }
 
-// SystemSnapshot returns the live admin system configuration, container status, and runtime resource metrics.
+// SystemSnapshot returns the live admin system configuration and runtime resource metrics.
 func (s *Service) SystemSnapshot(ctx context.Context) map[string]any {
-	privacyEnabled := s.privacy != nil && s.privacy.Enabled()
-	privacyFailClosed := s.privacy != nil && s.privacy.FailClosed()
-	privacyFUSENER := s.cfg.PrivacyFUSENER
 	nonAdminAuthPolicy := s.cfg.NonAdminAuthPolicy
 	acpIdleTTL := s.cfg.ACPIdleTTL
 	acpTotal, acpInFlight := 0, 0
 
 	if s.sysRuntime != nil {
-		privacyFUSENER = s.sysRuntime.PrivacyFUSENER()
 		nonAdminAuthPolicy = s.sysRuntime.NonAdminAuthPolicy()
 		acpIdleTTL = s.sysRuntime.IdleTTL()
 		acpTotal, acpInFlight = s.sysRuntime.PoolStats()
@@ -58,32 +53,6 @@ func (s *Service) SystemSnapshot(ctx context.Context) map[string]any {
 	acpIdleMinutes := int(acpIdleTTL / time.Minute)
 	if acpIdleMinutes < 1 {
 		acpIdleMinutes = 1
-	}
-
-	activePrivacyUsers, totalActiveUsers := 0, 0
-	if s.control != nil {
-		if users, err := s.control.ListUsers(); err == nil {
-			for _, u := range users {
-				if u == nil || u.Disabled {
-					continue
-				}
-				totalActiveUsers++
-				if u.PrivacyEnabled {
-					activePrivacyUsers++
-				}
-			}
-		}
-	}
-
-	var containerStat privacy.ContainerStatus
-	if s.containerCtrl != nil {
-		containerStat = s.containerCtrl.Status(ctx)
-	} else {
-		containerStat = privacy.ContainerStatus{
-			Managed:       false,
-			ContainerName: privacy.DefaultPasteGuardContainer,
-			State:         "unmanaged",
-		}
 	}
 
 	var sandboxStat any
@@ -95,12 +64,6 @@ func (s *Service) SystemSnapshot(ctx context.Context) map[string]any {
 		"semanticEnabled":        s.SemanticEnabled(),
 		"embeddingConfigured":    embedding.Cloud.Ready(),
 		"embeddingModel":         embedding.Model,
-		"privacyEnabled":         privacyEnabled,
-		"privacyFailClosed":      privacyFailClosed,
-		"privacyFUSENER":         privacyFUSENER,
-		"privacyActiveUsers":     activePrivacyUsers,
-		"privacyTotalUsers":      totalActiveUsers,
-		"privacyContainer":       containerStat,
 		"acpIdleMinutes":         acpIdleMinutes,
 		"acpActiveConnections":   acpTotal,
 		"acpInFlightConnections": acpInFlight,
@@ -117,9 +80,6 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 	var p struct {
 		BackgroundIndex       *bool   `json:"backgroundIndex"`
 		SemanticEnabled       *bool   `json:"semanticEnabled"`
-		PrivacyEnabled        *bool   `json:"privacyEnabled"`
-		PrivacyFailClosed     *bool   `json:"privacyFailClosed"`
-		PrivacyFUSENER        *bool   `json:"privacyFUSENER"`
 		ACPIdleMinutes        *int    `json:"acpIdleMinutes"`
 		ThreadAutoArchiveDays *int    `json:"threadAutoArchiveDays"`
 		NonAdminAuthPolicy    *string `json:"nonAdminAuthPolicy"`
@@ -142,12 +102,6 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 	var acpIdleSecs int
 	var authPolicy string
 
-	if p.PrivacyFailClosed != nil {
-		settings[store.SettingPrivacyFailClosed] = strconv.FormatBool(*p.PrivacyFailClosed)
-	}
-	if p.PrivacyFUSENER != nil {
-		settings[store.SettingPrivacyFUSENER] = strconv.FormatBool(*p.PrivacyFUSENER)
-	}
 	if p.ACPIdleMinutes != nil {
 		mins := *p.ACPIdleMinutes
 		if mins < 1 || mins > 1440 {
@@ -171,20 +125,11 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 		authPolicy = pol
 		settings[store.SettingNonAdminAuthPolicy] = pol
 	}
-	if p.PrivacyEnabled != nil {
-		settings[store.SettingPrivacyEnabled] = strconv.FormatBool(*p.PrivacyEnabled)
-	}
 
 	if len(settings) > 0 {
 		s.systemUpdateMu.Lock()
 		err := s.control.SetSystemSettings(settings)
 		if err == nil {
-			if p.PrivacyFailClosed != nil && s.privacy != nil {
-				s.privacy.SetFailClosed(*p.PrivacyFailClosed)
-			}
-			if p.PrivacyFUSENER != nil && s.sysRuntime != nil {
-				s.sysRuntime.SetPrivacyFUSENER(*p.PrivacyFUSENER)
-			}
 			if p.ACPIdleMinutes != nil && s.sysRuntime != nil {
 				s.sysRuntime.SetIdleTTL(time.Duration(acpIdleSecs) * time.Second)
 			}
@@ -194,9 +139,6 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 			if p.NonAdminAuthPolicy != nil && s.sysRuntime != nil {
 				s.sysRuntime.SetNonAdminAuthPolicy(authPolicy)
 			}
-			if p.PrivacyEnabled != nil && s.privacy != nil {
-				s.privacy.SetEnabled(*p.PrivacyEnabled)
-			}
 		}
 		s.systemUpdateMu.Unlock()
 		if err != nil {
@@ -204,40 +146,9 @@ func (s *Service) adminSystemUpdate(ctx context.Context, tc *tenant.Context, raw
 		}
 	}
 
-	var warnings []string
-	evicted := 0
-
-	if p.PrivacyEnabled != nil {
-		val := *p.PrivacyEnabled
-		if s.privacy != nil {
-			val = s.privacy.Enabled()
-		}
-		if s.actor != nil {
-			evicted += s.actor.RefreshAllPrivacy()
-		}
-		if s.containerCtrl != nil {
-			var ctrlErr error
-			if val {
-				_, ctrlErr = s.containerCtrl.EnableAndStart(ctx)
-			} else {
-				_, ctrlErr = s.containerCtrl.StopAndDisable(ctx)
-			}
-			if ctrlErr != nil {
-				warnings = append(warnings, ctrlErr.Error())
-			}
-		}
-	}
-
 	res := map[string]any{
-		"ok":                 true,
-		"evictedConnections": evicted,
-		"system":             s.UserSystemSnapshot(ctx, tc.UserID),
-	}
-	if s.privacy != nil {
-		res["privacy"] = s.privacy.StatusForUser(ctx, tc.UserID)
-	}
-	if len(warnings) > 0 {
-		res["warning"] = strings.Join(warnings, "; ")
+		"ok":     true,
+		"system": s.UserSystemSnapshot(ctx, tc.UserID),
 	}
 	return res, nil
 }

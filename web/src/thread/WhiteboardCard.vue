@@ -1,34 +1,3 @@
-<script lang="ts">
-// Single shared theme MutationObserver across all interactive WhiteboardCard instances
-// (observes only data-theme/data-theme-base, avoiding per-card observers & class-attr churn).
-const wbThemeSubscribers = new Set<() => void>()
-let wbSharedThemeObserver: MutationObserver | null = null
-
-function subscribeWbTheme(cb: () => void): () => void {
-  wbThemeSubscribers.add(cb)
-  if (
-    !wbSharedThemeObserver &&
-    typeof MutationObserver !== 'undefined' &&
-    typeof document !== 'undefined'
-  ) {
-    wbSharedThemeObserver = new MutationObserver(() => {
-      for (const fn of wbThemeSubscribers) fn()
-    })
-    wbSharedThemeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'data-theme-base'],
-    })
-  }
-  return () => {
-    wbThemeSubscribers.delete(cb)
-    if (wbThemeSubscribers.size === 0 && wbSharedThemeObserver) {
-      wbSharedThemeObserver.disconnect()
-      wbSharedThemeObserver = null
-    }
-  }
-}
-</script>
-
 <script setup lang="ts">
 import GraphBoard from '@/learning/GraphBoard.vue'
 import { t as tr } from '@/i18n'
@@ -60,7 +29,6 @@ import {
 } from 'lucide-vue-next'
 import { hasMathDelimiters, renderMarkdown, renderMathText, renderTexBlock, sanitizeSVG } from '@/kernel/markdown'
 import {
-  MAX_WHITEBOARD_HTML_CHARS,
   MAX_WHITEBOARD_SVG_CHARS,
   applySvgStepState,
   stampSvgStepClasses,
@@ -72,6 +40,7 @@ import { whiteboardReflection } from '@/kernel/whiteboardReflection'
 import WhiteboardPath from './WhiteboardPath.vue'
 import WhiteboardStepActions from './WhiteboardStepActions.vue'
 import WhiteboardStepCaption from './WhiteboardStepCaption.vue'
+import { useWhiteboardSandbox } from './useWhiteboardSandbox'
 import { drillQuestion, lessonKey, type Drill } from '@/kernel/whiteboardLesson'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -94,142 +63,33 @@ const cardEl = ref<HTMLElement | null>(null)
 const graphBoard = ref<InstanceType<typeof GraphBoard> | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
 const zoomStageEl = ref<HTMLElement | null>(null)
-const sandboxFrameEl = ref<HTMLIFrameElement | null>(null)
-const zoomSandboxFrameEl = ref<HTMLIFrameElement | null>(null)
 
-// Interactive sandbox state
-const sandboxKey = ref(0)
-const zoomSandboxKey = ref(0)
-const sandboxHeight = ref(props.data.height || 440)
-const sandboxReady = ref(false)
-const sandboxError = ref('')
-const iframeMounted = ref(typeof IntersectionObserver === 'undefined')
-const inlineNonce = `wb-in-${Math.random().toString(36).slice(2, 10)}`
-const zoomNonce = `wb-zm-${Math.random().toString(36).slice(2, 10)}`
-let lastSandboxState: Record<string, unknown> | null = null
-let unsubscribeTheme: (() => void) | null = null
-let visibilityObserver: IntersectionObserver | null = null
-let sandboxBound = false
+// Start on Step 1 for genuine Mayer segmented "边讲边画" pacing!
+const activeStep = ref(1)
+const zoomed = ref(false)
+const magnified = ref(false)
+
 let unregisterZoomCloser: (() => void) | null = null
 let unregisterStepShortcuts: (() => void)[] = []
 
-const WB_THEME_VARS = [
-  '--ink',
-  '--ink-2',
-  '--ink-3',
-  '--rule',
-  '--sheet',
-  '--paper',
-  '--code-bg',
-  '--accent',
-  '--accent-solid',
-  '--accent-soft',
-  '--marker',
-  '--ok',
-  '--r-causes',
-  '--r-contrast',
-  '--font-sans',
-  '--font-mono',
-]
-
-function readThemePayload(): { themeVars: Record<string, string>; dark: boolean } {
-  const root = document.documentElement
-  const dark =
-    root.getAttribute('data-theme') === 'dark' ||
-    root.getAttribute('data-theme-base') === 'dark'
-  const themeVars: Record<string, string> = {}
-  const target = cardEl.value || root
-  const cs = window.getComputedStyle(target)
-  for (const name of WB_THEME_VARS) {
-    const val = cs.getPropertyValue(name).trim()
-    if (val) themeVars[name] = val
-  }
-  return { themeVars, dark }
-}
-
-const isHtmlOversized = computed(
-  () => props.data.kind === 'interactive' && (props.data.html?.length || 0) > MAX_WHITEBOARD_HTML_CHARS,
-)
-
-function sendRenderToSandbox(frame: HTMLIFrameElement | null, nonce: string) {
-  if (!frame?.contentWindow || props.data.kind !== 'interactive' || !props.data.html || isHtmlOversized.value) return
-  const { themeVars, dark } = readThemePayload()
-  frame.contentWindow.postMessage(
-    {
-      type: 'wb:render',
-      nonce,
-      html: props.data.html,
-      themeVars,
-      dark,
-      initialState: lastSandboxState,
-    },
-    '*',
-  )
-}
-
-function broadcastThemeToSandboxes() {
-  if (props.data.kind !== 'interactive') return
-  const { themeVars, dark } = readThemePayload()
-  if (sandboxFrameEl.value?.contentWindow) {
-    sandboxFrameEl.value.contentWindow.postMessage(
-      { type: 'wb:theme', nonce: inlineNonce, themeVars, dark },
-      '*',
-    )
-  }
-  if (zoomSandboxFrameEl.value?.contentWindow) {
-    zoomSandboxFrameEl.value.contentWindow.postMessage(
-      { type: 'wb:theme', nonce: zoomNonce, themeVars, dark },
-      '*',
-    )
-  }
-}
-
-function onSandboxMessage(ev: MessageEvent) {
-  if (props.data.kind !== 'interactive') return
-  const d = ev.data
-  if (!d || typeof d !== 'object') return
-
-  const isInline = Boolean(sandboxFrameEl.value && ev.source === sandboxFrameEl.value.contentWindow)
-  const isZoom = Boolean(zoomSandboxFrameEl.value && ev.source === zoomSandboxFrameEl.value.contentWindow)
-  if (!isInline && !isZoom) return
-
-  if (d.type === 'wb:ready') {
-    if (isInline) {
-      sandboxReady.value = true
-      sendRenderToSandbox(sandboxFrameEl.value, inlineNonce)
-    } else if (isZoom) {
-      sendRenderToSandbox(zoomSandboxFrameEl.value, zoomNonce)
-    }
-    return
-  }
-
-  const expectedNonce = isInline ? inlineNonce : zoomNonce
-  if (d.nonce !== expectedNonce) return
-
-  if (d.type === 'wb:resize' && isInline) {
-    const h = Number(d.height)
-    if (Number.isFinite(h) && h >= 180) {
-      sandboxHeight.value = Math.max(220, Math.min(920, Math.round(h)))
-    }
-  } else if (d.type === 'wb:state' && d.state && typeof d.state === 'object') {
-    lastSandboxState = d.state as Record<string, unknown>
-  } else if (d.type === 'wb:error') {
-    sandboxError.value = String(d.message || tr("交互实验脚本运行出错")).slice(0, 260)
-  } else if (d.type === 'wb:ask' && typeof d.prompt === 'string' && d.prompt.trim()) {
-    askFollowUp(d.prompt.trim().slice(0, 600))
-  }
-}
-
-function resetInteractive() {
-  lastSandboxState = null
-  sandboxError.value = ''
-  sandboxReady.value = false
-  sandboxHeight.value = props.data.height || 440
-  sandboxKey.value++
-  if (zoomed.value) {
-    zoomSandboxKey.value++
-  }
-}
+const {
+  sandboxFrameEl,
+  zoomSandboxFrameEl,
+  sandboxKey,
+  zoomSandboxKey,
+  sandboxHeight,
+  sandboxReady,
+  sandboxError,
+  iframeMounted,
+  isHtmlOversized,
+  resetInteractive,
+  syncZoomStateToInline,
+} = useWhiteboardSandbox({
+  getData: () => props.data,
+  cardEl,
+  zoomed,
+  onAsk: askFollowUp,
+})
 
 function askSimplifyOversized() {
   const kindLabel = props.data.kind === 'interactive' ? tr("交互实验白板") : tr("白板 SVG 图示")
@@ -243,11 +103,6 @@ function askFixInteractiveError() {
     tr("交互实验白板「{0}」运行时报错：`{1}`。请修复这个交互白板并重新给出可正常交互的版本。", [props.data.title, sandboxError.value]),
   )
 }
-
-// Start on Step 1 for genuine Mayer segmented "边讲边画" pacing!
-const activeStep = ref(1)
-const zoomed = ref(false)
-const magnified = ref(false)
 const playing = ref(false)
 const showHint = ref(false)
 const showAnswer = ref(false)
@@ -503,13 +358,8 @@ watch(zoomed, (open, wasOpen) => {
       window.removeEventListener('keydown', onZoomKeydown)
     }
   }
-  if (wasOpen && !open && props.data.kind === 'interactive' && lastSandboxState) {
-    if (sandboxFrameEl.value?.contentWindow) {
-      sandboxFrameEl.value.contentWindow.postMessage(
-        { type: 'wb:apply-state', nonce: inlineNonce, state: lastSandboxState },
-        '*',
-      )
-    }
+  if (wasOpen && !open) {
+    syncZoomStateToInline()
   }
 })
 
@@ -523,66 +373,8 @@ watch(
   },
 )
 
-watch(
-  () => props.data.html,
-  () => {
-    if (props.data.kind === 'interactive') {
-      resetInteractive()
-    }
-  },
-)
-
-function bindInteractiveListeners() {
-  if (sandboxBound || typeof window === 'undefined') return
-  sandboxBound = true
-  window.addEventListener('message', onSandboxMessage)
-  unsubscribeTheme = subscribeWbTheme(() => {
-    void nextTick(broadcastThemeToSandboxes)
-  })
-  if (typeof IntersectionObserver !== 'undefined' && cardEl.value) {
-    visibilityObserver = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.some((e) => e.isIntersecting)
-        if (visible && !iframeMounted.value) {
-          iframeMounted.value = true
-        }
-        if (sandboxReady.value && sandboxFrameEl.value?.contentWindow) {
-          sandboxFrameEl.value.contentWindow.postMessage(
-            { type: 'wb:visibility', nonce: inlineNonce, visible },
-            '*',
-          )
-        }
-      },
-      { rootMargin: '240px 0px' },
-    )
-    visibilityObserver.observe(cardEl.value)
-  } else {
-    iframeMounted.value = true
-  }
-}
-
-function unbindInteractiveListeners() {
-  if (!sandboxBound) return
-  sandboxBound = false
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('message', onSandboxMessage)
-  }
-  unsubscribeTheme?.()
-  unsubscribeTheme = null
-  visibilityObserver?.disconnect()
-  visibilityObserver = null
-}
-
 const quizAnswerHtml = computed(() =>
   showAnswer.value && props.data.answer ? renderMarkdown(props.data.answer) : '',
-)
-
-watch(
-  () => props.data.kind === 'interactive',
-  (isInteractive) => {
-    if (isInteractive) bindInteractiveListeners()
-    else unbindInteractiveListeners()
-  },
 )
 
 watch(zoomed, (open) => {
@@ -608,9 +400,6 @@ onMounted(() => {
       registerCommand('board.next', nextStep, cardEl.value),
     ]
   }
-  if (props.data.kind === 'interactive') {
-    bindInteractiveListeners()
-  }
 })
 
 function stopPlay() {
@@ -630,7 +419,6 @@ onBeforeUnmount(() => {
     clearTimeout(svgThrottleTimer)
     svgThrottleTimer = null
   }
-  unbindInteractiveListeners()
   if (unregisterZoomCloser) {
     unregisterZoomCloser()
     unregisterZoomCloser = null

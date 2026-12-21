@@ -656,4 +656,34 @@ describe('Event-Sourced Client Projector', () => {
     expect(state.threads[0].lastCompletedStatus).toBe('cancelled')
     expect(state.turnsByThread.th[0].status).toBe('cancelled')
   })
+
+  it('updates actionContext and parentToolCallId on turn.tool updates and allows turn.queue_revised to clear the queue', () => {
+    const state = createEmptyState()
+    const ts = new Date().toISOString()
+    reduceEvent(state, { seq: 1, id: 'e1', kind: 'thread.created', threadId: 'th-1', payload: { id: 'th-1' }, ts })
+    reduceEvent(state, { seq: 2, id: 'e2', kind: 'turn.started', threadId: 'th-1', turnId: 't-1', actorId: 'a1', payload: {}, ts })
+    reduceEvent(state, {
+      seq: 3, id: 'e3', kind: 'turn.tool', threadId: 'th-1', turnId: 't-1',
+      payload: { toolCallId: 'tc-1', title: 'bash', kind: 'execute', status: 'in_progress' }, ts,
+    })
+    reduceEvent(state, {
+      seq: 4, id: 'e4', kind: 'turn.tool', threadId: 'th-1', turnId: 't-1',
+      payload: {
+        toolCallId: 'tc-1',
+        status: 'completed',
+        parentToolCallId: 'tc-parent',
+        actionContext: { workdir: '/tmp/ws', command: 'npm test', paths: [{ path: 'src/a.ts', write: false }] },
+      },
+      ts,
+    })
+    expect(state.turnsByThread['th-1'][0].tools?.[0]).toMatchObject({
+      parentToolCallId: 'tc-parent',
+      actionContext: { workdir: '/tmp/ws', command: 'npm test', paths: [{ path: 'src/a.ts', write: false }] },
+    })
+
+    reduceEvent(state, { seq: 5, id: 'e5', kind: 'turn.queued', threadId: 'th-1', payload: { id: 'q1', content: 'first' }, ts })
+    expect(state.threads[0].queue).toHaveLength(1)
+    reduceEvent(state, { seq: 6, id: 'e6', kind: 'turn.queue_revised', threadId: 'th-1', payload: { items: [] }, ts })
+    expect(state.threads[0].queue).toEqual([])
+  })
 })

@@ -116,8 +116,11 @@ func run() error {
 	go func() { io.Copy(input, acp); input.Close() }()
 	go func() { cmd.Wait(); acp.Close() }()
 	var op [1]byte
-	if _, err = io.ReadFull(control, op[:]); err != nil || op[0] != 1 {
+	if _, err = io.ReadFull(control, op[:]); err != nil {
 		return err
+	}
+	if op[0] != 1 {
+		return fmt.Errorf("unexpected control op %d", op[0])
 	}
 	if start.Access == runner.Shared || start.Access == runner.Empty {
 		return errors.New("patch collection disabled")

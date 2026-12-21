@@ -22,7 +22,6 @@ import {
 import { useHostMetrics } from '@/utils/useHostMetrics'
 
 const emit = defineEmits<{
-  (e: 'close'): void
   (e: 'open-detail'): void
 }>()
 

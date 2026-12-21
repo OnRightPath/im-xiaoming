@@ -44,11 +44,61 @@ export function discard(session: TaskSession) {
   void dispatchCommand('learn.episode', { action: 'discard', workspaceId: session.workspaceId, id: session.episode.id }).catch(() => {})
 }
 
-export const attributionLabel = {
-  unknown: '独立性待确认', assisted: '得到过帮助', unaided: '首次改对，本人确认未获提示', conflict: '首次修改与约定不符',
+export function translateMapped(
+  map: Record<string, string>,
+  key?: string,
+  fallback?: string,
+): string {
+  if (!key) return fallback ? t(fallback) : ''
+  const raw = Object.hasOwn(map, key) ? map[key] : (fallback ?? key)
+  return raw ? t(raw) : ''
 }
-export const resultLabel = {
-  match: '首次修改符合约定', mismatch: '首次修改与约定不符', unknown: '已保存文件，无法核对这一步',
+
+export const attributionLabel: Record<string, string> = {
+  unknown: '独立性待确认',
+  assisted: '得到过帮助',
+  unaided: '首次改对，本人确认未获提示',
+  conflict: '首次修改与约定不符',
+}
+
+export const resultLabel: Record<string, string> = {
+  match: '首次修改符合约定',
+  mismatch: '首次修改与约定不符',
+  unknown: '已保存文件，无法核对这一步',
+}
+
+export const episodeMethodLabels: Record<string, string> = {
+  explain: '白板讲解',
+  solve: '直接说结论',
+  guide: '让我推一步',
+  probe: '换条件试试',
+  clarify: '核对前提',
+  explore: '比较两种解释',
+}
+
+export const noteMethodLabels: Record<string, string> = {
+  hint: '提示',
+  example: '示范',
+  reveal: '揭晓',
+  ask: '对话求助',
+  mixed: '多种帮助',
+  guide: '引导推导',
+  review: '变式核对',
+  probe: '变式核对',
+  solve: '直接给结论',
+  clarify: '核对前提',
+  explore: '共同探索',
+  explain: '白板讲解',
+}
+
+export const noteResultLabels: Record<string, string> = {
+  unaided: '本次首次独立完成',
+  assisted: '有帮助或见过同题',
+  conflict: '首次尝试与要求不符',
+  recognition: '选项辨认',
+  demonstration: '固定示例',
+  ambiguous: '思路仍有歧义',
+  unknown: '不能判断',
 }
 
 // Thread history may be paged. Never follow a stale selection into another

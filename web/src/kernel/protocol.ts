@@ -4,8 +4,12 @@ import type { JournalEvent } from './types'
 
 async function parseResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || `HTTP ${res.status}`)
+    const data: unknown = await res.json().catch(() => ({}))
+    const errorMsg =
+      data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : ''
+    throw new Error(errorMsg || `HTTP ${res.status}`)
   }
   if (res.status === 204) {
     return {} as T
@@ -18,7 +22,7 @@ async function parseResponse<T>(res: Response): Promise<T> {
   }
 }
 
-export async function apiPost<T = any>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+export async function apiPost<T = unknown>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
     signal,
@@ -53,7 +57,7 @@ export function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError')
 }
 
-export async function apiPostForm<T = any>(
+export async function apiPostForm<T = unknown>(
   path: string,
   form: FormData,
   opts: UploadOptions = {},
@@ -176,7 +180,7 @@ export async function apiPostForm<T = any>(
     }
 
     xhr.onload = () => {
-      let data: any = {}
+      let data: unknown = {}
       try {
         data = xhr.status === 204 ? {} : JSON.parse(xhr.responseText)
       } catch {
@@ -208,7 +212,7 @@ export async function apiPostForm<T = any>(
   })
 }
 
-export async function apiGet<T = any>(path: string, opts?: { signal?: AbortSignal }): Promise<T> {
+export async function apiGet<T = unknown>(path: string, opts?: { signal?: AbortSignal }): Promise<T> {
   const res = await fetch(path, { credentials: 'include', signal: opts?.signal })
   return parseResponse<T>(res)
 }
@@ -348,7 +352,17 @@ export class SeqEventStream {
     this.clearReconnectTimer()
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const url = `${proto}//${window.location.host}/api/stream?afterSeq=${this.getSeq()}`
-    const ws = new WebSocket(url)
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(url)
+    } catch {
+      this.ws = null
+      this.onStatus(false)
+      if (!this.closed) {
+        this.timer = setTimeout(() => this.open(), this.nextRetryDelayMs())
+      }
+      return
+    }
     this.ws = ws
 
     ws.onopen = () => {

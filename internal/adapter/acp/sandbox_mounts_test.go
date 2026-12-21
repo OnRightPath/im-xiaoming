@@ -262,7 +262,7 @@ func TestLiveNonAdminAgentProbesInStrictBwrap(t *testing.T) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		meta, err := ad.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "", "")
+		meta, err := ad.ProbeAgent(ctx, tc, ag, tc.WorkspaceRoot, "", "", actor.ProbeCached)
 		cancel()
 		require.NoError(t, err, "agent %s (%s) failed non-admin bwrap probe", ag.ID, ag.Name)
 		t.Logf("OK %s (%s): modes=%d opts=%d", ag.ID, ag.Name, len(meta.Modes), len(meta.ConfigOptions))

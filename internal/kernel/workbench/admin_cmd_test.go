@@ -87,24 +87,22 @@ func TestAdminAgentReorder_PersistsOrderAndEnforcesAdminOnly(t *testing.T) {
 	require.Equal(t, []string{"codex-relay", "antigravity", "codex", "kimi"}, gotIDs)
 }
 
-func TestAdminUserUpdate_AtomicPatchAndPreservesPrivacy(t *testing.T) {
+func TestAdminUserUpdate_AtomicPatchAndPreservesWorkspace(t *testing.T) {
 	dir := t.TempDir()
 	ctrl, err := store.NewControlStore(dir)
 	require.NoError(t, err)
 	defer ctrl.Close()
 
 	member := &store.UserRecord{
-		Username:       "bob",
-		PasswordHash:   "initial-hash",
-		DisplayName:    "Bob",
-		Role:           tenant.RoleUser,
-		WorkspaceRoot:  filepath.Join(dir, "workspaces", "bob"),
-		SkillsRoot:     filepath.Join(dir, "skills", "bob"),
-		PrivacyEnabled: true,
+		Username:      "bob",
+		PasswordHash:  "initial-hash",
+		DisplayName:   "Bob",
+		Role:          tenant.RoleUser,
+		WorkspaceRoot: filepath.Join(dir, "workspaces", "bob"),
+		SkillsRoot:    filepath.Join(dir, "skills", "bob"),
 	}
 	require.NoError(t, ctrl.CreateUser(member))
 	require.NoError(t, ctrl.SaveToken("bob-tok", member.ID, time.Now().UTC().Add(time.Hour)))
-	require.NoError(t, ctrl.SetUserPrivacyEnabled(member.ID, false))
 
 	j := journal.NewEngine(dir)
 	defer j.Close()
@@ -119,7 +117,6 @@ func TestAdminUserUpdate_AtomicPatchAndPreservesPrivacy(t *testing.T) {
 	svc := workbench.NewService(config.Default(), ctrl, j, p, ws, gate, rt, nil)
 	adminTC := &tenant.Context{UserID: 999, Username: "admin", Role: tenant.RoleAdmin, WorkspaceRoot: dir}
 
-	// Updating display name must preserve member's privacy_enabled=false.
 	_, err = svc.Dispatch(context.Background(), adminTC, "admin.user.update", json.RawMessage(
 		fmt.Sprintf(`{"id":%d,"displayName":"Bob Renamed"}`, member.ID),
 	))
@@ -127,7 +124,7 @@ func TestAdminUserUpdate_AtomicPatchAndPreservesPrivacy(t *testing.T) {
 	got, err := ctrl.GetUserByID(member.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Bob Renamed", got.DisplayName)
-	require.False(t, got.PrivacyEnabled)
+	require.Equal(t, member.WorkspaceRoot, got.WorkspaceRoot)
 
 	// Rejecting token revocation must fail the command and roll back profile + password changes.
 	rawDB, err := sql.Open("sqlite", filepath.Join(dir, "control.db"))

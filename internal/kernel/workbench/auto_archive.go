@@ -8,7 +8,6 @@ import (
 )
 
 const (
-	DefaultThreadAutoArchiveDays     = 15
 	DefaultThreadAutoArchiveInterval = time.Hour
 )
 

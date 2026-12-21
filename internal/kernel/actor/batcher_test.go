@@ -127,3 +127,124 @@ func TestDeltaBatcher_PreservesOrderAcrossTextAndThoughtSwitches(t *testing.T) {
 		{kind: "text", text: "final answer"},
 	}, emitted)
 }
+
+func TestToolEventBatcher_ConcurrentPushAndFlushPreservesOrdering(t *testing.T) {
+	t.Run("first_seen_emits_before_buffered_flush", func(t *testing.T) {
+		var mu sync.Mutex
+		var emitted []map[string]any
+		inFirstEmit := make(chan struct{})
+		releaseFirstEmit := make(chan struct{})
+		firstOnce := sync.Once{}
+
+		tb := &toolEventBatcher{
+			seen:    make(map[string]*toolEmitState),
+			pending: make(map[string]map[string]any),
+			now:     func() time.Time { return time.Unix(1700000000, 0) },
+			window:  time.Hour,
+			stopCh:  make(chan struct{}),
+			doneCh:  make(chan struct{}),
+		}
+		tb.emit = func(m map[string]any) {
+			if m["status"] == "in_progress" && m["rawOutput"] == nil {
+				firstOnce.Do(func() {
+					close(inFirstEmit)
+					<-releaseFirstEmit
+				})
+			}
+			mu.Lock()
+			emitted = append(emitted, m)
+			mu.Unlock()
+		}
+
+		firstDone := make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			tb.Push(map[string]any{"toolCallId": "t1", "title": "Bash", "status": "in_progress"})
+		}()
+
+		<-inFirstEmit
+		// Buffered update succeeds on the fast path while first emit is in progress.
+		tb.Push(map[string]any{"toolCallId": "t1", "status": "in_progress", "rawOutput": "chunk-1"})
+		// Flush must wait until the first emit finishes so chunk-1 cannot overtake it.
+		flushDone := make(chan struct{})
+		go func() {
+			defer close(flushDone)
+			tb.Flush()
+		}()
+		// Terminal push must also serialize strictly after the in-progress emits.
+		completeDone := make(chan struct{})
+		go func() {
+			defer close(completeDone)
+			tb.Push(map[string]any{"toolCallId": "t1", "status": "completed", "rawOutput": "final"})
+		}()
+
+		time.Sleep(15 * time.Millisecond)
+		close(releaseFirstEmit)
+		<-firstDone
+		<-flushDone
+		<-completeDone
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.GreaterOrEqual(t, len(emitted), 2)
+		require.Equal(t, "in_progress", emitted[0]["status"])
+		require.Nil(t, emitted[0]["rawOutput"])
+		last := emitted[len(emitted)-1]
+		require.Equal(t, "completed", last["status"])
+		require.Equal(t, "final", last["rawOutput"])
+	})
+
+	t.Run("stress_flush_never_overwrites_completed", func(t *testing.T) {
+		for iter := 0; iter < 50; iter++ {
+			var mu sync.Mutex
+			var emitted []map[string]any
+			tb := newToolEventBatcher(func(m map[string]any) {
+				// Tiny jitter widens the race window between mu unlock and emit.
+				time.Sleep(50 * time.Microsecond)
+				mu.Lock()
+				emitted = append(emitted, m)
+				mu.Unlock()
+			})
+
+			stopFlush := make(chan struct{})
+			var flusherWG sync.WaitGroup
+			flusherWG.Add(1)
+			go func() {
+				defer flusherWG.Done()
+				for {
+					select {
+					case <-stopFlush:
+						return
+					default:
+						tb.Flush()
+					}
+				}
+			}()
+
+			tb.Push(map[string]any{"toolCallId": "t1", "title": "Bash", "status": "pending"})
+			tb.Push(map[string]any{"toolCallId": "t1", "status": "in_progress", "rawInput": map[string]any{"cmd": "ls"}})
+			tb.Push(map[string]any{"toolCallId": "t1", "status": "in_progress", "rawOutput": "line1"})
+			tb.Push(map[string]any{"toolCallId": "t1", "status": "in_progress", "rawOutput": "line1\nline2"})
+			tb.Push(map[string]any{"toolCallId": "t1", "status": "completed", "rawOutput": "done"})
+
+			close(stopFlush)
+			flusherWG.Wait()
+			tb.Close()
+
+			mu.Lock()
+			require.NotEmpty(t, emitted)
+			seenCompleted := false
+			for _, ev := range emitted {
+				if seenCompleted {
+					t.Fatalf("iter %d: received event %#v after completed", iter, ev)
+				}
+				if ev["status"] == "completed" {
+					seenCompleted = true
+					require.Equal(t, "done", ev["rawOutput"])
+				}
+			}
+			require.True(t, seenCompleted, "iter %d: expected completed event", iter)
+			mu.Unlock()
+		}
+	})
+}

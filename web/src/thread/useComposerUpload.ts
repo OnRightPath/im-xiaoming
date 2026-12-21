@@ -2,15 +2,9 @@ import { t as tr } from '@/i18n'
 import { onScopeDispose, ref, watch } from 'vue'
 import { apiPostForm, isAbortError, type UploadProgress } from '@/kernel/protocol'
 import { PartialUploadError, type UploadedFile } from '@/kernel/upload'
+export { formatFileBytes as formatFileSize } from '@/utils/formatters'
 
 export type UploadedFileChip = UploadedFile
-
-export function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
 
 export function useComposerUpload(opts: {
   managed?: boolean

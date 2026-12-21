@@ -64,4 +64,24 @@ describe('graph projections',()=>{
     expect(selectedEdits(changes,new Set(['s'])).map(c=>c.id)).toEqual(['other'])
     expect(selectedEdits(changes,new Set())).toHaveLength(4)
   })
+
+  it('guards missing endpoints and unknown enums, and computes transitive closure in selectedEdits', () => {
+    const d = fixture()
+    d.graph.relations.dangling = { id: 'dangling', from: 'missing-a', to: 'x', source: '我', kind: '需要先理解' }
+    expect(Object.keys(projectNetwork(d, 'prerequisite').relations)).toEqual(['pre'])
+
+    d.graph.mentions.custom = { id: 'custom', name: '未知尺度', statement: '测试', source: '我', scale: 'future_scale' }
+    d.graph.notes!.unknownKind = { id: 'unknownKind', point: 'x', kind: 'future_kind', text: '内容', source: '我' }
+    const items = revisionItems(d)
+    expect(items.get('custom')).toContain('future_scale')
+    expect(items.get('unknownKind')).toContain('future_kind')
+
+    const chained: GraphEdit[] = [
+      { id: 'n1', action: 'note', note: { id: 'n1', point: 'x', text: '经历一', source: '我' } },
+      { id: 'n2', action: 'note', note: { id: 'n2', point: 'x', experiences: ['n1'], text: '反思一', source: '我' } },
+      { id: 'n3', action: 'note', note: { id: 'n3', point: 'x', experiences: ['n2'], text: '再反思', source: '我' } },
+      { id: 'keep', action: 'note', note: { id: 'keep', point: 'y', text: '保留', source: '我' } },
+    ]
+    expect(selectedEdits(chained, new Set(['n1'])).map((c) => c.id)).toEqual(['keep'])
+  })
 })

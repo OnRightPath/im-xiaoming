@@ -3,6 +3,7 @@ import { t as tr } from '@/i18n'
 import { computed } from 'vue'
 import { Loader2, Upload, X } from 'lucide-vue-next'
 import type { UploadProgress } from '@/kernel/protocol'
+import { formatFileBytes as formatBytes } from '@/utils/formatters'
 
 const props = defineProps<{
   progress: UploadProgress
@@ -14,14 +15,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   cancel: []
 }>()
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${Math.round(bytes)} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
 
 const fileSummary = computed(() => {
   if (props.fileCount <= 1) {
@@ -40,7 +33,7 @@ const statusTitle = computed(() =>
 
 const speedText = computed(() => {
   if (isProcessing.value || props.progress.speedBps <= 0) return ''
-  return `${formatBytes(props.progress.speedBps)}/s`
+  return `${formatBytes(Math.round(props.progress.speedBps))}/s`
 })
 </script>
 

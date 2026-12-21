@@ -214,7 +214,6 @@ export function normalizeAskToolInput(raw: unknown): AskCardItem[] {
   return single ? [single] : []
 }
 
-const OPTION_LINE_RE = /^(?:[-*•]\s*)?(?:\[(\d+|x|X|\s)\]\s*|\d+[.)]\s+)?(.+)$/
 const NUMBERED_OR_BULLET_OPTION_RE = /^(?:[-*•]\s*(?:\[\d+\]\s*|\[\s*\]\s*)?|\[\d+\]\s+)(.+)$/
 const INVOKE_PREAMBLE_RE = /^let['’]s invoke\s+`?ask_question`?\s+now\.?$/i
 
@@ -296,12 +295,12 @@ function parseQuestionBody(body: string): AskCardItem[] {
  * 2) native ask-question tools in `turn.tools` (excluding resumed prior-turn IDs),
  * 3) plain-text `<ask_question>` fallback (non-streaming turns only).
  */
-const EMPTY_ASK_CARDS: AskCardItem[] = Object.freeze([]) as unknown as AskCardItem[]
+const EMPTY_ASK_CARDS: readonly AskCardItem[] = Object.freeze([])
 
 interface ToolAskCacheEntry {
   askCardsRef: unknown
   askCardsLen: number
-  askToolSnap: unknown[]
+  askToolSnap: readonly unknown[]
   result: AskCardItem[]
 }
 
@@ -313,7 +312,7 @@ interface ContentAskCacheEntry {
 const toolAskCache = new WeakMap<object, ToolAskCacheEntry>()
 const contentAskCache = new WeakMap<object, ContentAskCacheEntry>()
 
-function snapshotsEqual(a: unknown[], b: unknown[]): boolean {
+function snapshotsEqual(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false
@@ -350,7 +349,7 @@ export function resolveToolAskCards(
   }
 
   const tools = turn.tools
-  if (!tools || tools.length === 0) return EMPTY_ASK_CARDS
+  if (!tools || tools.length === 0) return EMPTY_ASK_CARDS as AskCardItem[]
 
   let askToolSnap: unknown[] | null = null
   for (let i = 0; i < tools.length; i++) {
@@ -361,7 +360,7 @@ export function resolveToolAskCards(
     askToolSnap.push(tool.toolCallId, tool.rawInput)
   }
 
-  if (!askToolSnap) return EMPTY_ASK_CARDS
+  if (!askToolSnap) return EMPTY_ASK_CARDS as AskCardItem[]
 
   if (cached && cached.askCardsRef === null && snapshotsEqual(cached.askToolSnap, askToolSnap)) {
     return cached.result
@@ -372,7 +371,7 @@ export function resolveToolAskCards(
     const items = normalizeAskToolInput(askToolSnap[i])
     if (items.length > 0) fromTools.push(...items)
   }
-  const result = fromTools.length > 0 ? fromTools : EMPTY_ASK_CARDS
+  const result: AskCardItem[] = fromTools.length > 0 ? fromTools : (EMPTY_ASK_CARDS as AskCardItem[])
   toolAskCache.set(turn, {
     askCardsRef: null,
     askCardsLen: 0,
@@ -388,17 +387,17 @@ export function resolveTurnAskCards(turn: TurnView, priorAskToolIds?: Set<string
 
   // Skip plain-text <ask_question> fallback while streaming so 60Hz text deltas never
   // trigger full-content regex scans or unstable array invalidations.
-  if (turn.status === 'streaming') return EMPTY_ASK_CARDS
+  if (turn.status === 'streaming') return EMPTY_ASK_CARDS as AskCardItem[]
 
   const content = turn.content
-  if (!content || turn.role === 'user') return EMPTY_ASK_CARDS
+  if (!content || turn.role === 'user') return EMPTY_ASK_CARDS as AskCardItem[]
 
   const cached = contentAskCache.get(turn)
   if (cached && cached.content === content) {
     return cached.result
   }
 
-  let result = EMPTY_ASK_CARDS
+  let result: AskCardItem[] = EMPTY_ASK_CARDS as AskCardItem[]
   if (content.includes('<') && /<ask_question\b/i.test(content)) {
     const parsed = parsePlainTextAskBlocks(content)
     if (parsed.length > 0) result = parsed
@@ -427,7 +426,7 @@ function stripOptionBulletPrefix(line: string): string | null {
  * Antigravity's duplicated plain-text question/option echo when those questions
  * are already rendered by AskQuestionCard, preserving all real surrounding prose.
  */
-export function stripAskQuestionEcho(raw: string, cards: AskCardItem[]): string {
+export function stripAskQuestionEcho(raw: string, cards: readonly AskCardItem[]): string {
   if (!raw || cards.length === 0) return raw
 
   const placeholders: string[] = []
@@ -557,5 +556,3 @@ export function formatAskOption(opt: AskOption): FormattedAskOption {
 
   return { label: label || rawLabel, description, recommended, rawLabel }
 }
-
-export { OPTION_LINE_RE }

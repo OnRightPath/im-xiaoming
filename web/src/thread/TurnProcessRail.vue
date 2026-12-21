@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, markRaw, ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,9 +12,9 @@ import {
   Sparkles,
 } from 'lucide-vue-next'
 import { hasMathDelimiters, katexVersion, renderMarkdown, renderMathText } from '@/kernel/markdown'
-import { apiGet } from '@/kernel/protocol'
 import type { ProcessRailItem } from '@/kernel/turnLayout'
 import type { ToolView, TurnView } from '@/kernel/types'
+import { oneLine, prettyValue, useThinkingLoader, useToolDetailLoader } from './useTurnDetails'
 
 const props = defineProps<{
   turn: TurnView
@@ -41,16 +41,17 @@ function toggleRail() {
   manualOpen.value = next
 }
 
-// Per-tool detail expansion & lazy fetch (mirrors ToolTree.vue)
-const expandedTools = ref<Record<string, boolean>>({})
-const loadingToolDetail = ref<Record<string, boolean>>({})
-const toolDetailError = ref<Record<string, string>>({})
-const loadedToolTitle = ref<Record<string, string>>({})
+const {
+  expanded: expandedTools,
+  loadingDetail: loadingToolDetail,
+  detailError: toolDetailError,
+  loadedTitle: loadedToolTitle,
+  fetchToolDetail,
+  toggleTool,
+} = useToolDetailLoader(() => ({ threadId: props.turn.threadId, turnId: props.turn.id }))
 
-// Per-thought expansion & lazy fetch
 const expandedThoughts = ref<Record<number, boolean>>({})
-const loadingThinking = ref(false)
-const thinkingError = ref('')
+const { loadingThinking, thinkingError, loadFullThinking } = useThinkingLoader(() => props.turn)
 
 const allTools = computed(() => {
   const out: ToolView[] = []
@@ -76,10 +77,6 @@ const failedToolCount = computed(
 const completedToolCount = computed(
   () => allTools.value.filter((t) => t.status === 'completed').length,
 )
-
-function oneLine(raw?: string): string {
-  return (raw || '').replace(/\s+/g, ' ').trim()
-}
 
 function stripMarkdownPreview(raw: string): string {
   return raw
@@ -134,95 +131,6 @@ const barTitle = computed(() =>
   summaryMeta.value ? `${summaryLabel.value} · ${summaryMeta.value}` : summaryLabel.value,
 )
 
-function markRawSafe<T>(val: T): T {
-  if (val !== null && typeof val === 'object') {
-    return markRaw(val as object) as T
-  }
-  return val
-}
-
-function needsDetailFetch(t: ToolView): boolean {
-  return Boolean(
-    t.hasDetails &&
-      t.rawInput === undefined &&
-      t.rawOutput === undefined &&
-      !loadedToolTitle.value[t.toolCallId],
-  )
-}
-
-async function fetchToolDetail(t: ToolView) {
-  const id = t.toolCallId
-  if (!id || (!props.turn.id && !props.turn.threadId) || loadingToolDetail.value[id]) return
-  loadingToolDetail.value[id] = true
-  toolDetailError.value[id] = ''
-  try {
-    const params = new URLSearchParams({ toolCallId: id })
-    if (props.turn.threadId) params.set('threadId', props.turn.threadId)
-    if (props.turn.id) params.set('turnId', props.turn.id)
-    const res = await apiGet<{ tool?: ToolView }>(`/api/query/thread/tool?${params.toString()}`)
-    const full = res.tool
-    if (full) {
-      if (full.title) {
-        loadedToolTitle.value[id] = full.title
-        if (full.title.length > t.title.length) {
-          t.title = full.title
-        }
-      }
-      if (full.rawInput !== undefined) t.rawInput = markRawSafe(full.rawInput)
-      if (full.rawOutput !== undefined) t.rawOutput = markRawSafe(full.rawOutput)
-      t.hasDetails = false
-    }
-  } catch (e: unknown) {
-    toolDetailError.value[id] = (e instanceof Error && e.message) || tr('加载工具详情失败')
-  } finally {
-    loadingToolDetail.value[id] = false
-  }
-}
-
-function toggleTool(t: ToolView) {
-  const id = t.toolCallId
-  const next = !expandedTools.value[id]
-  expandedTools.value[id] = next
-  if (next && needsDetailFetch(t)) {
-    void fetchToolDetail(t)
-  }
-}
-
-async function loadFullThinking() {
-  const t = props.turn
-  if (!t || loadingThinking.value) return
-  loadingThinking.value = true
-  thinkingError.value = ''
-  try {
-    const params = new URLSearchParams({ turnId: t.id })
-    if (t.threadId) params.set('threadId', t.threadId)
-    const res = await apiGet<{ thinking?: string; thoughtBlocks?: string[] }>(
-      `/api/query/thread/thinking?${params.toString()}`,
-    )
-    t.thinking = res.thinking || ''
-    t.thinkingOmitted = false
-    t.hasThinking = Boolean(t.thinking)
-    if (t.blocks?.length) {
-      let thoughtIdx = 0
-      const list = res.thoughtBlocks || []
-      for (const b of t.blocks) {
-        if (b.kind !== 'thought') continue
-        if (thoughtIdx < list.length) {
-          b.text = list[thoughtIdx]
-        } else if (thoughtIdx === 0 && t.thinking) {
-          b.text = t.thinking
-        }
-        b.omitted = false
-        thoughtIdx++
-      }
-    }
-  } catch (e: unknown) {
-    thinkingError.value = (e instanceof Error && e.message) || tr('加载推理过程失败')
-  } finally {
-    loadingThinking.value = false
-  }
-}
-
 function toggleThought(thoughtIndex: number, omitted: boolean, hasText: boolean) {
   const next = !expandedThoughts.value[thoughtIndex]
   expandedThoughts.value[thoughtIndex] = next
@@ -235,14 +143,7 @@ function renderNarrationHtml(text: string): string {
   return renderMarkdown(text, false, false)
 }
 
-function pretty(val: unknown): string {
-  if (typeof val === 'string') return val
-  try {
-    return JSON.stringify(val, null, 2)
-  } catch {
-    return String(val)
-  }
-}
+const pretty = prettyValue
 
 function isStepActive(idx: number): boolean {
   return Boolean(props.streaming && idx === props.items.length - 1)

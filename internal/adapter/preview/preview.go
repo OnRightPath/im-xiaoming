@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -28,20 +29,21 @@ import (
 )
 
 const (
-	maxPreviewSourceBytes   = 32 * 1024 * 1024 // 32 MiB source cap for Office conversion
-	maxPreviewPDFBytes      = 64 * 1024 * 1024 // 64 MiB generated PDF output cap
-	maxConverterOutputBytes = 64 * 1024        // 64 KiB cap for converter stdout/stderr diagnostics
-	maxArchiveInspectBytes  = 64 * 1024 * 1024 // 64 MiB cap for archive listing
-	maxArchiveEntries       = 2000
-	convertTimeout          = 45 * time.Second
-	converterWaitDelay      = 2 * time.Second
-	maxCacheEntries         = 120
-	pruneCacheTarget        = 80
+	maxPreviewSourceBytes       = 32 * 1024 * 1024  // 32 MiB source cap for Office conversion
+	maxPreviewPDFBytes          = 64 * 1024 * 1024  // 64 MiB generated PDF output cap
+	maxConverterOutputBytes     = 64 * 1024         // 64 KiB cap for converter stdout/stderr diagnostics
+	maxArchiveInspectBytes      = 64 * 1024 * 1024  // 64 MiB cap for archive listing
+	maxArchiveDecompressedBytes = 256 * 1024 * 1024 // 256 MiB cap for decompressed tar.gz stream
+	maxArchiveEntries           = 2000
+	convertTimeout              = 45 * time.Second
+	converterWaitDelay          = 2 * time.Second
+	maxCacheEntries             = 120
+	pruneCacheTarget            = 80
 )
 
 var (
-	ErrConverterUnavailable = errors.New("document preview converter (LibreOffice) is not installed")
-	ErrUnsupportedFormat    = errors.New("unsupported preview format")
+	ErrConverterUnavailable  = errors.New("document preview converter (LibreOffice) is not installed")
+	ErrUnsupportedFormat     = errors.New("unsupported preview format")
 	ErrPreviewOutputTooLarge = errors.New("generated preview pdf exceeds size limit")
 )
 
@@ -62,6 +64,7 @@ type Converter struct {
 	mu       sync.Mutex
 	inflight map[string]*inflightCall
 	sem      chan struct{}
+	pruning  atomic.Bool
 }
 
 // NewConverter creates a Converter using cacheDir for converted PDF previews.
@@ -197,10 +200,25 @@ func (c *Converter) RenderPDFRoot(ctx context.Context, safeRoot, relInside strin
 			return "", ctx.Err()
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return "", err
+	}
 	call := &inflightCall{done: make(chan struct{})}
 	c.inflight[key] = call
 	c.mu.Unlock()
 
+	go c.runRenderPDF(context.WithoutCancel(ctx), key, call, safeRoot, relInside, cachedPDF)
+
+	select {
+	case <-call.done:
+		return call.path, call.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (c *Converter) runRenderPDF(baseCtx context.Context, key string, call *inflightCall, safeRoot, relInside, cachedPDF string) {
 	defer func() {
 		c.mu.Lock()
 		delete(c.inflight, key)
@@ -208,63 +226,74 @@ func (c *Converter) RenderPDFRoot(ctx context.Context, safeRoot, relInside strin
 		close(call.done)
 	}()
 
+	timeout := c.timeout
+	if timeout <= 0 {
+		timeout = convertTimeout
+	}
+	semCtx, semCancel := context.WithTimeout(baseCtx, timeout)
+	defer semCancel()
+
 	// Acquire conversion concurrency slot.
 	select {
 	case c.sem <- struct{}{}:
 		defer func() { <-c.sem }()
-	case <-ctx.Done():
-		call.err = ctx.Err()
-		return "", call.err
+	case <-semCtx.Done():
+		call.err = semCtx.Err()
+		return
 	}
 
 	// Double-check cache after acquiring semaphore.
 	if st, err := os.Stat(cachedPDF); err == nil && !st.IsDir() && st.Size() > 0 {
 		call.path = cachedPDF
-		return cachedPDF, nil
+		return
 	}
 
 	raw, _, err := tenant.ReadRegularFileInRoot(safeRoot, relInside, maxPreviewSourceBytes)
 	if err != nil {
 		call.err = err
-		return "", err
+		return
 	}
 
-	pdfBytes, err := c.convertBytesToPDF(ctx, filepath.Ext(relInside), raw)
+	pdfBytes, err := c.convertBytesToPDF(baseCtx, filepath.Ext(relInside), raw)
 	if err != nil {
 		call.err = err
-		return "", err
+		return
 	}
 
 	if err := os.MkdirAll(c.cacheDir, 0o755); err != nil {
 		call.err = err
-		return "", err
+		return
 	}
 	tmp, err := os.CreateTemp(c.cacheDir, ".preview-*.pdf.tmp")
 	if err != nil {
 		call.err = err
-		return "", err
+		return
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(pdfBytes); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		call.err = err
-		return "", err
+		return
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		call.err = err
-		return "", err
+		return
 	}
 	if err := os.Rename(tmpName, cachedPDF); err != nil {
 		_ = os.Remove(tmpName)
 		call.err = err
-		return "", err
+		return
 	}
 
-	go c.pruneCache()
+	if c.pruning.CompareAndSwap(false, true) {
+		go func() {
+			defer c.pruning.Store(false)
+			c.pruneCache()
+		}()
+	}
 	call.path = cachedPDF
-	return cachedPDF, nil
 }
 
 type cappedOutputBuffer struct {
@@ -501,7 +530,7 @@ func inspectZip(raw []byte) (*ArchiveListing, error) {
 	out := &ArchiveListing{
 		Format:  "zip",
 		Total:   len(zr.File),
-		Entries: make([]ArchiveEntry, 0, minInt(len(zr.File), maxArchiveEntries)),
+		Entries: make([]ArchiveEntry, 0, min(len(zr.File), maxArchiveEntries)),
 	}
 	for i, f := range zr.File {
 		if i >= maxArchiveEntries {
@@ -529,7 +558,7 @@ func inspectTarGz(raw []byte) (*ArchiveListing, error) {
 		return nil, err
 	}
 	defer gr.Close()
-	return inspectTar(gr, "tar.gz")
+	return inspectTar(io.LimitReader(gr, maxArchiveDecompressedBytes), "tar.gz")
 }
 
 func inspectTar(r io.Reader, format string) (*ArchiveListing, error) {
@@ -546,11 +575,11 @@ func inspectTar(r io.Reader, format string) (*ArchiveListing, error) {
 		if err != nil {
 			return nil, err
 		}
-		out.Total++
 		if len(out.Entries) >= maxArchiveEntries {
 			out.Truncated = true
-			continue
+			break
 		}
+		out.Total++
 		isDir := hdr.Typeflag == tar.TypeDir || strings.HasSuffix(hdr.Name, "/")
 		mod := ""
 		if !hdr.ModTime.IsZero() {
@@ -564,11 +593,4 @@ func inspectTar(r io.Reader, format string) (*ArchiveListing, error) {
 		})
 	}
 	return out, nil
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

@@ -17,8 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
@@ -76,97 +74,6 @@ type AuthResponse struct {
 	Data          string            `json:"data"`
 	Key           string            `json:"key"`
 	Action        string            `json:"action"`
-}
-
-type authFlow struct {
-	mu        sync.Mutex
-	state     AuthFlowState
-	user      int64
-	agent     string
-	binding   string
-	cancel    context.CancelFunc
-	response  chan AuthResponse
-	submitted bool
-}
-
-func (f *authFlow) snapshot() AuthFlowState {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	s := f.state
-	if s.Interaction != nil {
-		copy := *s.Interaction
-		s.Interaction = &copy
-	}
-	return s
-}
-
-func (f *authFlow) waitFor(interaction AuthInteraction) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	interaction.ID = uuid.NewString()
-	f.state.Phase = "waiting"
-	f.state.Interaction = &interaction
-	f.submitted = false
-}
-
-func (f *authFlow) phase(phase, message string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.state.Phase = phase
-	f.state.Message = message
-	f.state.Interaction = nil
-}
-
-func (f *authFlow) respond(v AuthResponse) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	i := f.state.Interaction
-	if f.state.Phase != "waiting" || i == nil || i.ID != v.InteractionID {
-		return ErrAuthInput
-	}
-	switch i.Type {
-	case "credentials":
-		if f.submitted || len(v.Values) != len(i.Fields) {
-			return ErrAuthInput
-		}
-		for _, field := range i.Fields {
-			value := strings.TrimSpace(v.Values[field.Name])
-			if len(value) == 0 || len(value) > 4096 || strings.ContainsAny(value, "\x00\r\n") {
-				return ErrAuthInput
-			}
-			v.Values[field.Name] = value
-		}
-	case "terminal":
-		if v.Key != "" {
-			if v.Data != "" || terminalKeys[v.Key] == "" {
-				return ErrAuthInput
-			}
-		} else if len(v.Data) == 0 || len(v.Data) > 4096 || strings.ContainsAny(strings.TrimRight(v.Data, "\r\n"), "\x00\r\n\x1b") {
-			return ErrAuthInput
-		}
-	case "browser":
-		if f.submitted || (v.Action != "accept" && v.Action != "decline") {
-			return ErrAuthInput
-		}
-	default:
-		return ErrAuthInput
-	}
-	select {
-	case f.response <- v:
-		f.submitted = true
-		return nil
-	default:
-		return ErrAuthBusy
-	}
-}
-
-func (f *authFlow) input(ctx context.Context) (AuthResponse, error) {
-	select {
-	case v := <-f.response:
-		return v, nil
-	case <-ctx.Done():
-		return AuthResponse{}, ctx.Err()
-	}
 }
 
 type AgentAuth struct {
@@ -242,259 +149,6 @@ func (s *AgentAuth) Close() {
 
 func (s *AgentAuth) writable(tc *tenant.Context) bool {
 	return tc.IsAdmin() || (s.adapter.NonAdminAuthPolicy() == AuthPolicyIsolated && s.adapter.sandbox != nil)
-}
-
-var (
-	minimaxSecretLineRe = regexp.MustCompile(`(?im)^\s*(?:api_?key|access_?token|auth_?token|token)\s*:\s*['"]?([^\s'"#]+)`)
-	codexProviderRe     = regexp.MustCompile(`(?m)^\s*model_provider\s*=\s*["']([^"']+)["']`)
-	codexRequireOAIRe   = regexp.MustCompile(`(?m)^\s*requires_openai_auth\s*=\s*true\b`)
-)
-
-// QuickState inspects local credential artifacts and live ACP probe cache without
-// spawning subprocesses, returning the agent's auth state, optional display detail
-// (such as active relay name), and whether the caller can manage credentials.
-func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (string, string, bool) {
-	if s == nil || tc == nil || ag == nil {
-		return "unknown", "", false
-	}
-	if ag.RelayID != "" {
-		if tc.IsAdmin() && ag.AdminOnly {
-			if relay, err := SavedRelay(s.control, "claude", ag.RelayID); err == nil {
-				return "configured", relay.Name, false
-			}
-		}
-		return "unknown", "", false
-	}
-	if ag.IsIsolated() {
-		state, _, manage := s.isolatedState(tc, ag)
-		return state, "", manage
-	}
-	canManage := s.writable(tc)
-	if !ag.Enabled && !tc.IsAdmin() {
-		return "unknown", "", canManage
-	}
-
-	policy := s.adapter.NonAdminAuthPolicy()
-	hostHome, _ := os.UserHomeDir()
-	var homeDir, xdgConfig, xdgData string
-	if tc.IsAdmin() || policy == AuthPolicySharedRO {
-		homeDir = hostHome
-		xdgConfig = filepath.Join(hostHome, ".config")
-		xdgData = filepath.Join(hostHome, ".local", "share")
-		if tc.IsAdmin() {
-			if isolated := strings.TrimSpace(ag.Env["HOME"]); isolated != "" && isManagedAccountPath(isolated) {
-				homeDir = isolated
-				xdgConfig = filepath.Join(isolated, ".config")
-				xdgData = filepath.Join(isolated, ".local", "share")
-			}
-			if xc := strings.TrimSpace(ag.Env["XDG_CONFIG_HOME"]); xc != "" && isManagedAccountPath(xc) {
-				xdgConfig = xc
-			}
-			if xd := strings.TrimSpace(ag.Env["XDG_DATA_HOME"]); xd != "" && isManagedAccountPath(xd) {
-				xdgData = xd
-			}
-		}
-	} else if tc.RuntimeRoot != "" {
-		if safe, err := tenant.ResolveInside(tc.RuntimeRoot, "home"); err == nil {
-			homeDir = safe
-		}
-		if safe, err := tenant.ResolveInside(tc.RuntimeRoot, "xdg-config"); err == nil {
-			xdgConfig = safe
-		}
-		if safe, err := tenant.ResolveInside(tc.RuntimeRoot, "xdg-data"); err == nil {
-			xdgData = safe
-		}
-	}
-
-	hasEnvKey := hasAuthEnv(ag.Env)
-	hasExtraSecrets := len(s.extraSecrets(tc, ag)) > 0
-	hasLiveMeta := s.adapter != nil && s.adapter.HasLiveMeta(tc, ag.ID)
-
-	desc := LookupProvider(ag)
-	if desc != nil && desc.ID == "codex" {
-		codexHome := ""
-		if tc.IsAdmin() {
-			codexHome = codexAuthHome(tc, ag)
-		} else if policy == AuthPolicySharedRO {
-			if p := strings.TrimSpace(ag.Env["CODEX_HOME"]); p != "" && !isManagedAccountPath(p) {
-				codexHome = p
-			} else if hostHome != "" {
-				codexHome = filepath.Join(hostHome, ".codex")
-			}
-		} else {
-			if safe, err := s.validateCodexHome(tc, ag); err == nil {
-				codexHome = safe
-			}
-		}
-		if relay := readCodexRelayConfig(codexHome); relay != nil {
-			s.matchRelayProfile(tc, relay)
-			return "configured", relay.Name, canManage
-		}
-		if st := quickCodexState(codexHome, ag.Env); st != "" {
-			return st, "", canManage
-		}
-		if hasLiveMeta {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-	}
-
-	if desc != nil && desc.ID != "custom-acp" {
-		if desc.ID == "kimi" {
-			if hasEnvKey || hasExtraSecrets {
-				return "configured", "", canManage
-			}
-			if state := kimiLoginState(homeDir); state != "" {
-				return state, "", canManage
-			}
-		}
-		foundLocal := false
-		for _, rel := range desc.QuickAuthHomeFiles {
-			if anyNonEmptyFile(filepath.Join(homeDir, rel)) {
-				foundLocal = true
-				break
-			}
-		}
-		if !foundLocal {
-			for _, rel := range desc.QuickAuthXDGConfig {
-				if anyNonEmptyFile(filepath.Join(xdgConfig, rel)) {
-					foundLocal = true
-					break
-				}
-			}
-		}
-		if !foundLocal {
-			for _, rel := range desc.QuickAuthXDGData {
-				if anyNonEmptyFile(filepath.Join(xdgData, rel)) {
-					foundLocal = true
-					break
-				}
-			}
-		}
-		if !foundLocal {
-			for _, rel := range desc.QuickAuthSecretYAML {
-				if fileMatchesSecretYAML(filepath.Join(homeDir, rel)) {
-					foundLocal = true
-					break
-				}
-			}
-		}
-		if foundLocal {
-			st := desc.QuickAuthState
-			if st == "" {
-				st = "connected"
-			}
-			return st, "", canManage
-		}
-		if hasExtraSecrets || hasEnvKey {
-			return "configured", "", canManage
-		}
-		if hasLiveMeta && desc.ID != "kimi" && desc.ID != "minimax" {
-			return "connected", "", canManage
-		}
-		return "signedOut", "", canManage
-	}
-
-	if hasExtraSecrets || hasEnvKey {
-		return "configured", "", canManage
-	}
-	if hasLiveMeta {
-		return "connected", "", canManage
-	}
-	return "unknown", "", canManage
-}
-
-func quickCodexState(codexHome string, env map[string]string) string {
-	hasCustomProvider := false
-	requiresOpenAI := false
-	if codexHome != "" {
-		if rawCfg, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil && len(rawCfg) <= 256<<10 {
-			if m := codexProviderRe.FindSubmatch(rawCfg); len(m) == 2 {
-				provider := strings.ToLower(strings.TrimSpace(string(m[1])))
-				if provider != "" && provider != "openai" {
-					hasCustomProvider = true
-					requiresOpenAI = codexRequireOAIRe.Match(rawCfg)
-				}
-			}
-		}
-	}
-
-	hasChatGPTTokens := false
-	hasAPIKey := strings.TrimSpace(env["OPENAI_API_KEY"]) != "" || strings.TrimSpace(env["CODEX_API_KEY"]) != ""
-	if codexHome != "" {
-		if rawAuth, err := os.ReadFile(filepath.Join(codexHome, "auth.json")); err == nil && len(rawAuth) <= 256<<10 {
-			var auth struct {
-				AuthMode     string `json:"auth_mode"`
-				OpenAIAPIKey string `json:"OPENAI_API_KEY"`
-				CodexAPIKey  string `json:"CODEX_API_KEY"`
-				Tokens       *struct {
-					AccessToken string `json:"access_token"`
-					IDToken     string `json:"id_token"`
-				} `json:"tokens"`
-			}
-			if json.Unmarshal(rawAuth, &auth) == nil {
-				if auth.AuthMode == "chatgpt" && auth.Tokens != nil &&
-					(strings.TrimSpace(auth.Tokens.AccessToken) != "" || strings.TrimSpace(auth.Tokens.IDToken) != "") {
-					hasChatGPTTokens = true
-				}
-				if strings.TrimSpace(auth.OpenAIAPIKey) != "" || strings.TrimSpace(auth.CodexAPIKey) != "" {
-					hasAPIKey = true
-				}
-			}
-		}
-	}
-
-	if hasCustomProvider && !requiresOpenAI {
-		return "noAuthRequired"
-	}
-	if hasChatGPTTokens {
-		return "connected"
-	}
-	if hasAPIKey {
-		return "configured"
-	}
-	return ""
-}
-
-func hasAuthEnv(env map[string]string) bool {
-	for k, v := range env {
-		if authEnvName.MatchString(k) && strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func hasArgContaining(args []string, needle string) bool {
-	for _, a := range args {
-		if strings.Contains(strings.ToLower(a), needle) {
-			return true
-		}
-	}
-	return false
-}
-
-func anyNonEmptyFile(paths ...string) bool {
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func fileMatchesSecretYAML(path string) bool {
-	if path == "" {
-		return false
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) == 0 || len(raw) > 256<<10 {
-		return false
-	}
-	return minimaxSecretLineRe.Match(raw)
 }
 
 func codexAuthHome(tc *tenant.Context, ag *store.AgentRecord) string {
@@ -673,53 +327,6 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 	return status
 }
 
-func (s *AgentAuth) latest(user int64, agent string) *authFlow {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var latest *authFlow
-	for _, flow := range s.flows {
-		if flow.user == user && flow.agent == agent && (latest == nil || flow.state.ExpiresAt.After(latest.state.ExpiresAt)) {
-			latest = flow
-		}
-	}
-	return latest
-}
-
-func (s *AgentAuth) Flow(tc *tenant.Context, ag *store.AgentRecord, id string) (*authFlow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f := s.flows[id]
-	if f == nil || f.user != tc.UserID || f.agent != ag.ID || f.binding != s.binding(tc, ag) {
-		return nil, ErrAuthFlow
-	}
-	return f, nil
-}
-
-func (s *AgentAuth) ReadFlow(tc *tenant.Context, ag *store.AgentRecord, id string) (AuthFlowState, error) {
-	f, err := s.Flow(tc, ag, id)
-	if err != nil {
-		return AuthFlowState{}, err
-	}
-	return f.snapshot(), nil
-}
-
-func (s *AgentAuth) Respond(tc *tenant.Context, ag *store.AgentRecord, id string, v AuthResponse) error {
-	f, err := s.Flow(tc, ag, id)
-	if err != nil {
-		return err
-	}
-	return f.respond(v)
-}
-
-func (s *AgentAuth) Cancel(tc *tenant.Context, ag *store.AgentRecord, id string) error {
-	f, err := s.Flow(tc, ag, id)
-	if err != nil {
-		return err
-	}
-	f.cancel()
-	return nil
-}
-
 func (s *AgentAuth) Start(tc *tenant.Context, ag *store.AgentRecord, method string) (AuthFlowState, error) {
 	if ag.RelayID != "" {
 		return AuthFlowState{}, ErrAuthUnsupported
@@ -762,70 +369,6 @@ func (s *AgentAuth) Logout(tc *tenant.Context, ag *store.AgentRecord) (AuthFlowS
 		}
 		return s.acpLogout(ctx, tc, ag)
 	})
-}
-
-func (s *AgentAuth) run(tc *tenant.Context, ag *store.AgentRecord, work func(context.Context, *authFlow) error) (AuthFlowState, error) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return AuthFlowState{}, ErrAuthUnsupported
-	}
-	for id, f := range s.flows {
-		if time.Now().After(f.state.ExpiresAt.Add(5 * time.Minute)) {
-			delete(s.flows, id)
-		}
-	}
-	if len(s.flows) >= 128 {
-		s.mu.Unlock()
-		return AuthFlowState{}, ErrAuthBusy
-	}
-	binding := s.binding(tc, ag)
-	finish, err := s.adapter.beginAuthChange(binding, ag.ID)
-	if err != nil {
-		s.mu.Unlock()
-		return AuthFlowState{}, err
-	}
-	expires := time.Now().Add(12 * time.Minute)
-	ctx, cancel := context.WithDeadline(context.Background(), expires)
-	f := &authFlow{state: AuthFlowState{ID: uuid.NewString(), Phase: "starting", ExpiresAt: expires}, user: tc.UserID, agent: ag.ID, binding: binding, cancel: cancel, response: make(chan AuthResponse, 1)}
-	s.flows[f.state.ID] = f
-	s.wg.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.wg.Done()
-		defer cancel()
-		var err error
-		if d := LookupProvider(ag); tc.IsAdmin() && d != nil {
-			var unlock func()
-			unlock, err = account.Lock(ctx, d.ID, ag.Env)
-			if err == nil {
-				err = work(ctx, f)
-				unlock()
-			}
-		} else {
-			err = work(ctx, f)
-		}
-		finish()
-		if s.onChange != nil {
-			s.onChange(ag.ID)
-		}
-		switch {
-		case err == nil:
-			f.phase("succeeded", "")
-		case errors.Is(ctx.Err(), context.Canceled):
-			f.phase("cancelled", "登录已取消")
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			f.phase("failed", "登录已超时，请重试")
-		default:
-			f.phase("failed", err.Error())
-		}
-		select {
-		case discarded := <-f.response:
-			clear(discarded.Values)
-		default:
-		}
-	}()
-	return f.snapshot(), nil
 }
 
 var authEnvName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,62}_(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|TOKEN|SECRET_KEY|PASSWORD)$`)
@@ -879,13 +422,6 @@ func (s *AgentAuth) saveSecrets(tc *tenant.Context, ag *store.AgentRecord, value
 	return os.Rename(tmp.Name(), s.credentialsPath(tc, ag))
 }
 
-func agentMetaKey(tc *tenant.Context, agentID string) string {
-	if tc == nil {
-		return agentID
-	}
-	return fmt.Sprintf("%s\x00%d", agentID, tc.UserID)
-}
-
 func (a *Adapter) beginAuthChange(binding, agentID string) (func(), error) {
 	a.mu.Lock()
 	if a.authChanging[binding] {
@@ -900,14 +436,13 @@ func (a *Adapter) beginAuthChange(binding, agentID string) (func(), error) {
 		}
 	}
 	affected := map[string]bool{agentID: true}
-	var retired []*connClient
-	for key, conn := range a.conns {
-		if conn != nil && conn.authBinding == binding {
-			retired = append(retired, conn)
+	retired := a.detachConnsLocked(func(key poolKey, conn *connClient) bool {
+		if conn.authBinding == binding {
 			affected[key.agentID] = true
-			delete(a.conns, key)
+			return true
 		}
-	}
+		return false
+	})
 	a.mu.Unlock()
 	for _, conn := range retired {
 		if a.policy != nil {
@@ -918,8 +453,7 @@ func (a *Adapter) beginAuthChange(binding, agentID string) (func(), error) {
 	return func() {
 		a.mu.Lock()
 		for key, entry := range a.metaCache {
-			id, _, _ := strings.Cut(key, "\x00")
-			if affected[id] || entry.binding == binding {
+			if affected[key.agentID] || entry.binding == binding {
 				delete(a.metaCache, key)
 			}
 		}

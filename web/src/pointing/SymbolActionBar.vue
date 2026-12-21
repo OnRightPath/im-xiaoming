@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   AlignCenter,
   BookmarkPlus,
@@ -38,12 +38,21 @@ const TOP_CLEARANCE = 104
 const expanded = ref(false)
 const note = ref('')
 const openedAt = ref(0)
+const barEl = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLInputElement | null>(null)
-const unregisterShortcuts = [
-  registerCommand('note.add', () => submitNote(false)),
-  registerCommand('note.apply', () => submitNote(true)),
-]
-onBeforeUnmount(() => unregisterShortcuts.forEach(unregister => unregister()))
+
+watch(
+  barEl,
+  (el, _prev, onCleanup) => {
+    if (!el) return
+    const unregisterShortcuts = [
+      registerCommand('note.add', () => submitNote(false), el),
+      registerCommand('note.apply', () => submitNote(true), el),
+    ]
+    onCleanup(() => unregisterShortcuts.forEach((unregister) => unregister()))
+  },
+  { flush: 'sync' },
+)
 
 watch(
   () => props.pick,
@@ -145,6 +154,7 @@ function onNoteKeydown(e: KeyboardEvent) {
   <Teleport to="body">
     <div
       v-if="pick"
+      ref="barEl"
       class="sym-bar"
       :class="{ expanded, below: placeBelow }"
       :style="posStyle"

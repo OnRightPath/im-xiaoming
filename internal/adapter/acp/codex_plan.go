@@ -25,8 +25,7 @@ func useCodexPlan(req actor.RunRequest) bool {
 	return provider != nil && provider.ID == "codex" && req.IsStandardChat()
 }
 
-// Only a marked prefix of Codex commentary can supply a fallback plan. Buffer
-// the prefix before privacy unmasking so restored quotes cannot break JSON.
+// Only a marked prefix of Codex commentary can supply a fallback plan.
 type codexPlanStream struct {
 	mu        sync.Mutex
 	messageID sdk.MessageId

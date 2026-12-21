@@ -3,14 +3,12 @@ package transport
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,10 +21,10 @@ import (
 )
 
 const (
-	sessionCookieName      = "imx_session"
-	loginRateLimitMax      = 10
-	loginRateLimitWindow   = time.Minute
-	maxRateLimitBuckets    = 4096
+	sessionCookieName    = "imx_session"
+	loginRateLimitMax    = 10
+	loginRateLimitWindow = time.Minute
+	maxRateLimitBuckets  = 4096
 )
 
 type loginLimiter struct {
@@ -43,10 +41,32 @@ func (l *loginLimiter) allow(key string) bool {
 	cutoff := now.Add(-loginRateLimitWindow)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.buckets) > maxRateLimitBuckets {
+	if _, exists := l.buckets[key]; !exists && len(l.buckets) >= maxRateLimitBuckets {
 		for k, ts := range l.buckets {
-			if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
 				delete(l.buckets, k)
+			}
+		}
+		if len(l.buckets) >= maxRateLimitBuckets {
+			type bucketAge struct {
+				key  string
+				last time.Time
+			}
+			ages := make([]bucketAge, 0, len(l.buckets))
+			for k, ts := range l.buckets {
+				var last time.Time
+				if len(ts) > 0 {
+					last = ts[len(ts)-1]
+				}
+				ages = append(ages, bucketAge{key: k, last: last})
+			}
+			sort.Slice(ages, func(i, j int) bool { return ages[i].last.Before(ages[j].last) })
+			target := maxRateLimitBuckets - maxRateLimitBuckets/16
+			if target >= maxRateLimitBuckets {
+				target = maxRateLimitBuckets - 1
+			}
+			for i := 0; i < len(ages) && len(l.buckets) > target; i++ {
+				delete(l.buckets, ages[i].key)
 			}
 		}
 	}
@@ -89,10 +109,12 @@ func (a *AuthService) EnsureBootstrapAdmin() (*store.UserRecord, error) {
 			return u, nil
 		}
 		list, err := a.control.ListUsers()
-		if err != nil || len(list) == 0 {
+		if err != nil {
 			return nil, err
 		}
-		return list[0], nil
+		if len(list) > 0 {
+			return list[0], nil
+		}
 	}
 
 	pass := strings.TrimSpace(a.cfg.BootstrapPass)
@@ -117,9 +139,8 @@ func (a *AuthService) EnsureBootstrapAdmin() (*store.UserRecord, error) {
 		Role:          tenant.RoleAdmin,
 		WorkspaceRoot: filepath.Join(a.cfg.WorkspaceBaseDir, a.cfg.BootstrapAdmin),
 		SkillsRoot:    filepath.Join(a.cfg.DataDir, "skills", a.cfg.BootstrapAdmin),
-		AllowedAgents:  []string{"*"},
-		AllowedModels:  []string{"*"},
-		PrivacyEnabled: true,
+		AllowedAgents: []string{"*"},
+		AllowedModels: []string{"*"},
 	}
 	if err := a.control.CreateUser(u); err != nil {
 		return nil, err
@@ -239,23 +260,11 @@ func (a *AuthService) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return
-		}
-		writeErr(w, http.StatusBadRequest, "invalid json")
-		return
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		writeErr(w, http.StatusBadRequest, "invalid json")
+	if !decodeJSONBody(w, r, 64*1024, false, &req, "request body too large", "invalid json") {
 		return
 	}
 	username := strings.TrimSpace(req.Username)

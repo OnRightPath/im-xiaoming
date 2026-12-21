@@ -3,19 +3,15 @@ package acp
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"sync"
 	"time"
 
 	sdk "github.com/coder/acp-go-sdk"
 
 	"im-xiaoming/internal/adapter/isolated"
-	"im-xiaoming/internal/kernel/actor"
+	"im-xiaoming/internal/kernel/native"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacy"
-	"im-xiaoming/internal/kernel/privacyexec"
 	"im-xiaoming/internal/kernel/sandbox"
-	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
 
@@ -28,19 +24,17 @@ type poolKey struct {
 // Adapter implements actor.Transport using pure ACP 1.0 JSON-RPC over stdio,
 // honoring PolicyGate and OS-level bubblewrap sandboxing for non-admin tenants.
 type Adapter struct {
-	native             NativeService
-	profiles           map[string]isolated.Profile
-	profilesFile       string
-	profileEpoch       map[string]uint64
-	policy             *policy.Gate
-	sandbox            *sandbox.Engine
-	privacy            *privacy.Guard
-	privacyExec        *privacyexec.Broker
-	privacyFSMountRoot string
+	native       NativeService
+	profiles     map[string]isolated.Profile
+	profilesFile string
+	profileEpoch map[string]uint64
+	policy       *policy.Gate
+	sandbox      *sandbox.Engine
+	nativeBroker *native.Broker
 
 	cfgMu              sync.RWMutex
+	profilesWriteMu    sync.Mutex
 	control            *store.ControlStore
-	privacyFUSENER     bool
 	nonAdminAuthPolicy string
 	idleTTL            time.Duration
 	cancelTimeout      time.Duration
@@ -56,42 +50,14 @@ type Adapter struct {
 	authEpoch    map[string]uint64
 	lastErrors   map[string]string
 
-	// Keep only the latest workspace per tenant/agent. Protected by mu so
-	// auth invalidation and publishing fresh metadata are serialized.
-	metaCache map[string]cachedAgentMeta
-}
-
-type cachedAgentMeta struct {
-	cwd     string
-	binding string
-	meta    *actor.AgentMeta
-}
-
-func (a *Adapter) SetPrivacyGuard(g *privacy.Guard, mountRoot ...string) {
-	a.privacy = g
-	if len(mountRoot) > 0 {
-		a.privacyFSMountRoot = mountRoot[0]
-	}
-}
-
-func (a *Adapter) SetPrivacyFUSENER(enabled bool) {
-	a.cfgMu.Lock()
-	a.privacyFUSENER = enabled
-	a.cfgMu.Unlock()
-}
-
-func (a *Adapter) PrivacyFUSENER() bool {
-	if a == nil {
-		return false
-	}
-	a.cfgMu.RLock()
-	v := a.privacyFUSENER
-	a.cfgMu.RUnlock()
-	return v
-}
-
-func (a *Adapter) SetPrivacyExecBroker(b *privacyexec.Broker) {
-	a.privacyExec = b
+	// Process reservations and catalogue updates share one invalidation boundary.
+	metaCache        map[catalogueKey]cachedAgentMeta
+	probes           map[catalogueKey]*metaProbe
+	agentEpoch       map[string]uint64
+	closed           bool
+	background       context.Context
+	cancelBackground context.CancelFunc
+	workers          sync.WaitGroup
 }
 
 func (a *Adapter) SetNonAdminAuthPolicy(policy string) {
@@ -148,34 +114,24 @@ func (a *Adapter) PoolStats() (total, inFlight int) {
 	return total, inFlight
 }
 
-func (a *Adapter) privacyEnabledFor(tc *tenant.Context) bool {
-	if a == nil || a.privacy == nil || tc == nil {
-		return false
-	}
-	return a.privacy.EnabledForUser(tc.UserID)
-}
-
-// EvictUserPrivacyMismatch closes and removes idle pooled connections for userID
-// whose FUSE/MCP privacy state no longer matches the user's current privacy toggle.
-// In-flight connections continue uninterrupted and are evicted as soon as their turn finishes.
-func (a *Adapter) EvictUserPrivacyMismatch(userID int64) int {
-	want := a.privacy != nil && a.privacy.EnabledForUser(userID)
-	a.mu.Lock()
+func (a *Adapter) detachConnsLocked(pred func(poolKey, *connClient) bool) []*connClient {
 	var evicted []*connClient
 	for k, c := range a.conns {
-		if k.userID != userID {
-			continue
-		}
 		if c == nil {
 			delete(a.conns, k)
 			continue
 		}
-		if c.privacyActive == want || c.inFlight.Load() > 0 {
-			continue
+		if pred(k, c) {
+			evicted = append(evicted, c)
+			delete(a.conns, k)
 		}
-		evicted = append(evicted, c)
-		delete(a.conns, k)
 	}
+	return evicted
+}
+
+func (a *Adapter) evictConns(pred func(poolKey, *connClient) bool) int {
+	a.mu.Lock()
+	evicted := a.detachConnsLocked(pred)
 	a.mu.Unlock()
 	for _, c := range evicted {
 		c.close()
@@ -188,14 +144,19 @@ func NewAdapter(gate *policy.Gate, sb *sandbox.Engine, idleTTL ...time.Duration)
 	if len(idleTTL) > 0 && idleTTL[0] > 0 {
 		ttl = idleTTL[0]
 	}
+	bg, cancel := context.WithCancel(context.Background())
 	return &Adapter{
+		background:         bg,
+		cancelBackground:   cancel,
+		probes:             make(map[catalogueKey]*metaProbe),
+		agentEpoch:         make(map[string]uint64),
 		policy:             gate,
 		sandbox:            sb,
 		nonAdminAuthPolicy: AuthPolicyIsolated,
 		idleTTL:            ttl,
 		conns:              make(map[poolKey]*connClient),
 		guestRuns:          make(map[*guestRun]struct{}),
-		metaCache:          make(map[string]cachedAgentMeta),
+		metaCache:          make(map[catalogueKey]cachedAgentMeta),
 		authChanging:       make(map[string]bool),
 		authEpoch:          make(map[string]uint64),
 		lastErrors:         make(map[string]string),
@@ -224,6 +185,9 @@ func (a *Adapter) CancelThread(userID int64, threadID, agentID string) {
 	key := poolKey{userID: userID, threadID: threadID, agentID: agentID}
 	a.mu.Lock()
 	c := a.conns[key]
+	if c != nil {
+		c.retired = true
+	}
 	a.mu.Unlock()
 	if c == nil {
 		return
@@ -262,71 +226,19 @@ func (a *Adapter) ResetThread(userID int64, threadID string) {
 	if a.policy != nil {
 		a.policy.CancelThreadApprovals(userID, threadID)
 	}
-	if a.privacy != nil {
-		a.privacy.ResetThread(userID, threadID)
-	}
-	a.mu.Lock()
-	var evicted []*connClient
-	for k, c := range a.conns {
-		if k.userID == userID && k.threadID == threadID {
-			evicted = append(evicted, c)
-			delete(a.conns, k)
-		}
-	}
-	a.mu.Unlock()
-	for _, c := range evicted {
-		c.close()
-	}
-}
-
-// EvictAllPrivacyMismatch closes idle pooled connections across all users whose
-// mounted privacy state no longer matches the effective privacy policy.
-func (a *Adapter) EvictAllPrivacyMismatch() int {
-	a.mu.Lock()
-	var evicted []*connClient
-	for k, c := range a.conns {
-		if c == nil {
-			delete(a.conns, k)
-			continue
-		}
-		want := a.privacy != nil && a.privacy.EnabledForUser(k.userID)
-		if c.privacyActive == want || c.inFlight.Load() > 0 {
-			continue
-		}
-		evicted = append(evicted, c)
-		delete(a.conns, k)
-	}
-	a.mu.Unlock()
-	for _, c := range evicted {
-		c.close()
-	}
-	return len(evicted)
+	a.evictConns(func(k poolKey, _ *connClient) bool {
+		return k.userID == userID && k.threadID == threadID
+	})
 }
 
 // EvictIdleNow immediately closes all pooled ACP connections with zero in-flight turns.
 func (a *Adapter) EvictIdleNow() int {
-	a.mu.Lock()
-	var evicted []*connClient
-	for k, c := range a.conns {
-		if c == nil {
-			delete(a.conns, k)
-			continue
-		}
-		if c.inFlight.Load() > 0 {
-			continue
-		}
-		evicted = append(evicted, c)
-		delete(a.conns, k)
-	}
-	a.mu.Unlock()
-	for _, c := range evicted {
-		c.close()
-	}
-	return len(evicted)
+	return a.evictConns(func(_ poolKey, c *connClient) bool {
+		return c.inFlight.Load() == 0
+	})
 }
 
-// EvictIdle closes and removes idle or dead ACP subprocesses (together with their FUSE mounts
-// and privacy-exec sessions) that have no in-flight turns and have exceeded maxIdle.
+// EvictIdle retires dead or expired processes between turns.
 func (a *Adapter) EvictIdle(maxIdle time.Duration) int {
 	if maxIdle <= 0 {
 		maxIdle = a.IdleTTL()
@@ -335,36 +247,21 @@ func (a *Adapter) EvictIdle(maxIdle time.Duration) int {
 		return 0
 	}
 	cutoff := time.Now().Add(-maxIdle).UnixNano()
-	a.mu.Lock()
-	var evicted []*connClient
-	for k, c := range a.conns {
-		if c == nil {
-			delete(a.conns, k)
-			continue
-		}
-		if c.inFlight.Load() > 0 {
-			continue
-		}
-		if !c.isAlive() || c.lastUsed.Load() < cutoff {
-			evicted = append(evicted, c)
-			delete(a.conns, k)
-		}
-	}
-	a.mu.Unlock()
-	for _, c := range evicted {
-		c.close()
-	}
-	return len(evicted)
+	return a.evictConns(func(_ poolKey, c *connClient) bool {
+		return c.inFlight.Load() == 0 && (c.retired || !c.isAlive() || c.lastUsed.Load() < cutoff || c.expired())
+	})
 }
 
 func (a *Adapter) CloseAll() {
 	if a.agentAuth != nil {
 		a.agentAuth.Close()
 	}
-	if a.privacy != nil {
-		a.privacy.Close()
-	}
 	a.mu.Lock()
+	a.closed = true
+	if a.cancelBackground != nil {
+		a.cancelBackground()
+	}
+	clear(a.metaCache)
 	for run := range a.guestRuns {
 		run.cancel()
 	}
@@ -377,90 +274,10 @@ func (a *Adapter) CloseAll() {
 	for _, c := range all {
 		c.close()
 	}
+	a.workers.Wait()
 }
 
 var errTurnBusy = errors.New("ACP session already has an active turn")
-
-func sessionCWD(tc *tenant.Context, cwd string) string {
-	if cwd == "" {
-		cwd = tc.WorkspaceRoot
-	}
-	return filepath.Clean(cwd)
-}
-
-func (a *Adapter) acquireConn(ctx context.Context, req actor.RunRequest) (*connClient, error) {
-	key := poolKey{userID: req.Tenant.UserID, threadID: req.ThreadID, agentID: req.Agent.ID}
-	wantPrivacy := a.privacyEnabledFor(req.Tenant)
-	cleanWantCWD := sessionCWD(req.Tenant, req.CWD)
-	if _, err := req.Tenant.ResolveWorkspacePath(req.CWD); err != nil {
-		return nil, err
-	}
-	policy := a.NonAdminAuthPolicy()
-	revision, err := a.syncSharedAuth(ctx, req.Tenant, req.Agent, policy)
-	if err != nil {
-		return nil, err
-	}
-	wantCfgHash := a.computeConnConfigHash(req.Agent) + policy + revision + string(req.Profile)
-	binding := ""
-	if a.agentAuth != nil {
-		binding = a.agentAuth.binding(req.Tenant, req.Agent)
-	}
-	a.mu.Lock()
-	if a.authChanging[binding] {
-		a.mu.Unlock()
-		return nil, ErrAuthBusy
-	}
-	epoch := a.authEpoch[binding]
-	existing := a.conns[key]
-	if existing != nil && existing.inFlight.Load() > 0 {
-		a.mu.Unlock()
-		return nil, errTurnBusy
-	}
-	if !req.Agent.IsIsolated() && existing != nil && existing.isAlive() && existing.privacyActive == wantPrivacy &&
-		existing.titleOnly == (req.Profile == actor.ProfileTitle) &&
-		filepath.Clean(existing.cwd) == cleanWantCWD && (existing.configHash == "" || existing.configHash == wantCfgHash) {
-		existing.inFlight.Add(1)
-		existing.touch()
-		a.mu.Unlock()
-		return existing, nil
-	}
-	if existing != nil {
-		delete(a.conns, key)
-	}
-	a.mu.Unlock()
-	if existing != nil {
-		existing.close()
-	}
-	c, err := a.spawnPrepared(ctx, req, wantPrivacy, policy)
-	if err != nil {
-		a.recordAgentError(req.Agent.ID, err)
-		return nil, err
-	}
-	c.configHash = wantCfgHash
-	a.clearAgentError(req.Agent.ID)
-	a.mu.Lock()
-	if a.authChanging[binding] || a.authEpoch[binding] != epoch {
-		a.mu.Unlock()
-		c.close()
-		return nil, ErrAuthBusy
-	}
-	// Another cold start may have installed a connection while we spawned.
-	// A connClient has exactly one turn slot and cannot multiplex prompts.
-	if a.conns[key] != nil || ctx.Err() != nil {
-		a.mu.Unlock()
-		c.close()
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, errTurnBusy
-	}
-	c.authBinding = binding
-	c.inFlight.Add(1)
-	c.touch()
-	a.conns[key] = c
-	a.mu.Unlock()
-	return c, nil
-}
 
 func (a *Adapter) evictIfSame(key poolKey, target *connClient) {
 	a.mu.Lock()
@@ -468,16 +285,4 @@ func (a *Adapter) evictIfSame(key poolKey, target *connClient) {
 		delete(a.conns, key)
 	}
 	a.mu.Unlock()
-}
-
-// HasLiveMeta reports whether this adapter already has a cached live ACP probe
-// result for the tenant and agent, confirming the agent can start sessions.
-func (a *Adapter) HasLiveMeta(tc *tenant.Context, agentID string) bool {
-	if a == nil || agentID == "" {
-		return false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	entry, ok := a.metaCache[agentMetaKey(tc, agentID)]
-	return ok && !a.authChanging[entry.binding]
 }

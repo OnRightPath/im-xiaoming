@@ -124,22 +124,6 @@ a {
     0 4px 12px -2px color-mix(in srgb, var(--accent-solid) 54%, transparent);
 }
 
-.btn-accent {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--accent-solid) 90%, #ffffff) 0%,
-    var(--accent-solid) 100%
-  );
-  color: #ffffff;
-  border: 1px solid var(--accent-solid-border);
-  box-shadow:
-    inset 0 1px 0 var(--accent-solid-highlight),
-    0 2px 8px -2px color-mix(in srgb, var(--accent-solid) 44%, transparent);
-}
-.btn-accent:hover:not(:disabled) {
-  filter: brightness(1.05);
-}
-
 .btn-ghost {
   color: var(--vibrancy-text-secondary, var(--ink-secondary));
   border: 1px solid transparent;
@@ -320,12 +304,6 @@ time {
   box-shadow: var(--glass-inline-chip-shadow);
 }
 
-.pill-accent {
-  background: color-mix(in srgb, var(--accent-color) 13%, transparent);
-  color: var(--accent-color);
-  border-color: color-mix(in srgb, var(--accent-color) 28%, transparent);
-  box-shadow: inset 0 1px 0 var(--glass-light-diffuse);
-}
 .pill-success {
   background: var(--success-soft);
   color: var(--success);
@@ -571,7 +549,6 @@ html[data-kyant-refract='svg'] .login-page.is-exiting .login-card[data-kyant-fil
 .mobile-title-island,
 .archived-restore-pill,
 .lens-seg,
-.canvas-seg,
 .scratch-entry-pill,
 .thread-run-pill,
 .mobile-run-pill,
@@ -597,9 +574,7 @@ html[data-kyant-refract='svg'] .login-page.is-exiting .login-card[data-kyant-fil
 .mobile-title-island::before,
 .archived-restore-pill::before,
 .lens-seg::before,
-.canvas-seg::before,
 .seg-slider::before,
-.canvas-seg-slider::before,
 .scratch-entry-pill::before,
 .thread-run-pill::before,
 .mobile-run-pill::before,

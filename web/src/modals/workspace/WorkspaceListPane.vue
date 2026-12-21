@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import {
   Archive,
   ArchiveRestore,
@@ -19,7 +19,9 @@ import {
 } from 'lucide-vue-next'
 import type { WorkspaceView } from '@/kernel/types'
 import { useStudioStore } from '@/stores/studio'
+import { compareIsoDesc } from '@/utils/formatters'
 import { handleEnterKey } from '@/utils/imeGuard'
+import { useConfirmAction } from '@/utils/useConfirmAction'
 import { formatCompactPath, type WorkspaceToast } from './workspacePath'
 
 const props = defineProps<{
@@ -60,10 +62,10 @@ function setRenameInputEl(el: unknown) {
 }
 
 // Inline two-step confirm state
-const confirmDeleteId = ref('')
-const confirmArchiveId = ref('')
-let confirmDeleteTimer: ReturnType<typeof setTimeout> | null = null
-let confirmArchiveTimer: ReturnType<typeof setTimeout> | null = null
+const confirmDelete = useConfirmAction(3500)
+const confirmArchive = useConfirmAction(3500)
+const confirmDeleteId = confirmDelete.armedId
+const confirmArchiveId = confirmArchive.armedId
 
 function updateSelection(next: string[]) {
   selectedIds.value = next
@@ -101,13 +103,6 @@ const trulyEmptyIdleIds = computed(() =>
     )
     .map((w) => w.id),
 )
-
-function compareIsoDesc(a?: string, b?: string): number {
-  const sa = a || ''
-  const sb = b || ''
-  if (sb === sa) return 0
-  return sb > sa ? 1 : -1
-}
 
 const displayedList = computed<WorkspaceView[]>(() => {
   const source =
@@ -203,16 +198,8 @@ function markBusy(id: string, on: boolean) {
 }
 
 function clearConfirmTimers() {
-  confirmDeleteId.value = ''
-  confirmArchiveId.value = ''
-  if (confirmDeleteTimer) {
-    clearTimeout(confirmDeleteTimer)
-    confirmDeleteTimer = null
-  }
-  if (confirmArchiveTimer) {
-    clearTimeout(confirmArchiveTimer)
-    confirmArchiveTimer = null
-  }
+  confirmDelete.reset()
+  confirmArchive.reset()
 }
 
 function switchView(next: ViewKind) {
@@ -314,18 +301,12 @@ async function onClickArchiveToggle(w: WorkspaceView) {
   const nextArchived = !w.archived
   const running = studio.runningCountByWorkspace[w.id] || 0
 
-  if (nextArchived && running > 0 && confirmArchiveId.value !== w.id) {
-    confirmDeleteId.value = ''
-    confirmArchiveId.value = w.id
-    if (confirmArchiveTimer) clearTimeout(confirmArchiveTimer)
-    confirmArchiveTimer = setTimeout(() => {
-      if (confirmArchiveId.value === w.id) confirmArchiveId.value = ''
-      confirmArchiveTimer = null
-    }, 3500)
-    return
+  if (nextArchived && running > 0) {
+    confirmDelete.reset()
+    if (!confirmArchive.armOrConfirm(w.id)) return
+  } else {
+    confirmArchive.reset()
   }
-
-  confirmArchiveId.value = ''
   markBusy(w.id, true)
   try {
     const ok = await studio.setWorkspaceArchived(w.id, nextArchived)
@@ -360,17 +341,8 @@ async function onClickArchiveToggle(w: WorkspaceView) {
 // ── Single Remove (Two-Step Inline Confirm) ──
 async function onClickRemove(w: WorkspaceView) {
   if (studio.projected.workspaces.length <= 1 || busyIds.value.has(w.id)) return
-  if (confirmDeleteId.value !== w.id) {
-    confirmArchiveId.value = ''
-    confirmDeleteId.value = w.id
-    if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer)
-    confirmDeleteTimer = setTimeout(() => {
-      if (confirmDeleteId.value === w.id) confirmDeleteId.value = ''
-      confirmDeleteTimer = null
-    }, 3500)
-    return
-  }
-  confirmDeleteId.value = ''
+  confirmArchive.reset()
+  if (!confirmDelete.armOrConfirm(w.id)) return
   markBusy(w.id, true)
   try {
     const ok = await studio.deleteWorkspace(w.id)
@@ -423,10 +395,6 @@ async function runBatchArchive(archived: boolean) {
     batchBusy.value = false
   }
 }
-
-onBeforeUnmount(() => {
-  clearConfirmTimers()
-})
 
 defineExpose({
   hasActiveEdit: () => Boolean(editingId.value),

@@ -37,7 +37,7 @@ func TestIsolatedCapabilitiesDeniedEvenForAdmin(t *testing.T) {
 	}
 	a := NewAdapter(policy.NewGate(nil), nil)
 	ag := &store.AgentRecord{ID: "isolated-missing", Command: "true", Enabled: true}
-	if _, err := a.ProbeAgent(t.Context(), c.tc, ag, dir, "", ""); err == nil {
+	if _, err := a.ProbeAgent(t.Context(), c.tc, ag, dir, "", "", actor.ProbeCached); err == nil {
 		t.Fatal("missing profile fell back to native")
 	}
 }
@@ -117,7 +117,7 @@ func TestIsolationRevisionAndLaunchInvalidation(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	release()
-	_, err = a.spawnIsolated(t.Context(), req, false)
+	_, err = a.spawnIsolated(t.Context(), req)
 	require.ErrorContains(t, err, "重新授权")
 	_, err = a.UpdateIsolatedProfile(old)
 	require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestRelayBindingAndSharedSandbox(t *testing.T) {
 	require.NoError(t, ctrl.UpsertRelayProfile(relay))
 	require.NotEqual(t, hash, a.computeConnConfigHash(local))
 	req := actor.RunRequest{Tenant: admin, Agent: ag, Profile: actor.ProfileChat, IsolationRevision: target.Revision}
-	_, err = a.spawnIsolated(t.Context(), req, false)
+	_, err = a.spawnIsolated(t.Context(), req)
 	require.ErrorContains(t, err, "重新授权")
 	ctx, release, err := a.beginGuest(t.Context(), req)
 	require.NoError(t, err)

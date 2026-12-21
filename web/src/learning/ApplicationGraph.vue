@@ -1,31 +1,55 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { t } from '@/i18n'
 import ConceptGraph from './ConceptGraph.vue'
 import type { Application, Graph } from './graph'
+
 const props = defineProps<{ applications: Application[]; domain: Graph; focus: string }>()
 const emit = defineEmits<{ select: [id: string] }>()
-const task = ref(props.applications.find(a => a.points.includes(props.focus)) ?? props.applications[0])
-const industries = computed(() => [...new Set(props.applications.map(a => a.industry))])
-const tasks = computed(() => props.applications.filter(a => a.industry === task.value.industry))
+
+function pickInitialTask(): Application | undefined {
+  return props.applications.find((a) => a.points.includes(props.focus)) ?? props.applications[0]
+}
+
+const task = ref<Application | undefined>(pickInitialTask())
+watch(
+  () => props.applications,
+  (list) => {
+    if (!task.value || !list.includes(task.value)) {
+      task.value = pickInitialTask()
+    }
+  },
+)
+
+const industries = computed(() => [...new Set(props.applications.map((a) => a.industry))])
+const tasks = computed(() => (task.value ? props.applications.filter((a) => a.industry === task.value!.industry) : []))
 const graph = computed(() => {
   const g: Graph = { mentions: {}, mappings: {}, relations: {} }
-  const name = task.value.task
-  g.mentions.task = { id: 'task', name, source: task.value.industry, statement: name }
-  for (const id of task.value.points) {
-    g.mentions[id] = props.domain.mentions[id]
-    g.relations[id] = { id, from: 'task', to: id, kind: t('用到'), source: task.value.industry }
+  const current = task.value
+  if (!current) return g
+  const name = current.task
+  g.mentions.task = { id: 'task', name, source: current.industry, statement: name }
+  for (const id of current.points) {
+    const mention = props.domain.mentions[id]
+    if (!mention) continue
+    g.mentions[id] = mention
+    g.relations[id] = { id, from: 'task', to: id, kind: t('用到'), source: current.industry }
   }
   return g
 })
+const validPointIds = computed(() =>
+  task.value ? task.value.points.filter((id) => Boolean(graph.value.mentions[id])) : [],
+)
+
 function change(industry: string) {
-  task.value = props.applications.find(a => a.industry === industry)!
+  const next = props.applications.find((a) => a.industry === industry)
+  if (next) task.value = next
 }
 </script>
 <template>
-  <div class="applications">
+  <div v-if="task" class="applications">
     <div class="view">
-      <ConceptGraph :graph="graph" :start-depth="1" focus="task" @select="$event !== 'task' && emit('select',$event)" @inspect="emit('select',$event.to)" />
+      <ConceptGraph :graph="graph" :start-depth="1" focus="task" @select="$event !== 'task' && emit('select', $event)" @inspect="emit('select', $event.to)" />
     </div>
     <aside>
       <select :aria-label="t('行业')" :value="task.industry" @change="change(($event.target as HTMLSelectElement).value)">
@@ -35,8 +59,8 @@ function change(industry: string) {
         <option v-for="a in tasks" :key="a.task" :value="a">{{ a.task }}</option>
       </select>
       <strong>{{ t('用到的知识点') }}</strong>
-      <button v-for="id in task.points" :key="id" type="button" @click="emit('select',id)">
-        {{ graph.mentions[id].name }} <small>{{ graph.mentions[id].subject }} →</small>
+      <button v-for="id in validPointIds" :key="id" type="button" @click="emit('select', id)">
+        {{ graph.mentions[id]?.name }} <small>{{ graph.mentions[id]?.subject }} →</small>
       </button>
     </aside>
   </div>

@@ -163,11 +163,5 @@ func TestSandbox_RejectsEscapingTenantBinarySymlinkAndInvalidMounts(t *testing.T
 	if bwrapOK {
 		_, err := eng.WrapCommand(tc, ws, escapeLink, nil, nil)
 		require.ErrorIs(t, err, tenant.ErrPathEscape)
-
-		// WrapOverlay must refuse root-path or relative targets.
-		_, ok := eng.WrapOverlay(ws, ws, "/", "/bin/true", nil, nil)
-		require.False(t, ok)
-		_, ok = eng.WrapOverlay(ws, "relative", ws, "/bin/true", nil, nil)
-		require.False(t, ok)
 	}
 }

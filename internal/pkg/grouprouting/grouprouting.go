@@ -425,15 +425,6 @@ func stripAllMentionSpans(text string) string {
 	return replaceMentionSpans(text, func(*MentionEntry) string { return "" })
 }
 
-// ReplaceMentions rewrites every mention-like span (well-formed or not) in text
-// using fn: fn receives the parsed entry (nil when the span is malformed) and
-// returns the replacement text. It is the seam the injection layer uses to
-// render mentions as readable "@name" prose (public) while dropping private
-// notes (fail-closed), and to derive the prose around tags.
-func ReplaceMentions(text string, fn func(*MentionEntry) string) string {
-	return replaceMentionSpans(text, fn)
-}
-
 // splitNames splits a comma-separated target list, trimming each name and
 // dropping empties. Order is preserved.
 func splitNames(s string) []string {

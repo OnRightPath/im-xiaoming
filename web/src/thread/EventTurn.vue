@@ -13,6 +13,7 @@ import type { TurnView } from '@/kernel/types'
 import { useStudioStore } from '@/stores/studio'
 import { extractCleanSelectionText, extractSurroundingContext } from '@/utils/selectionText'
 import { createSelectionCapture } from '@/utils/selectionCapture'
+import { useCopyFeedback } from '@/utils/useCopyFeedback'
 import ThoughtBlock from './ThoughtBlock.vue'
 import ToolTree from './ToolTree.vue'
 import TurnProcessRail from './TurnProcessRail.vue'
@@ -30,7 +31,7 @@ const props = defineProps<{
   whiteboardAskHandler?: (prompt: string) => void
 }>()
 const studio = useStudioStore()
-const copied = ref(false)
+const { copied, copy: copyWithFeedback } = useCopyFeedback(1500)
 const editing = ref(false)
 const editedText = ref('')
 const editBusy = ref(false)
@@ -55,8 +56,6 @@ async function sendEdited() {
     editBusy.value = false
   }
 }
-let copyTimer: ReturnType<typeof setTimeout> | undefined
-let disposed = false
 
 const actorAgent = computed(() => studio.agentById.get(props.turn.actorId) || null)
 
@@ -205,11 +204,7 @@ function quoteTurnContent() {
 async function copyAll() {
   const content = copyableText.value
   if (!content) return
-  await navigator.clipboard?.writeText(content).catch(() => {})
-  if (disposed) return
-  copied.value = true
-  clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => { copied.value = false }, 1500)
+  await copyWithFeedback(content)
 }
 
 function onProseClick(e: MouseEvent) {
@@ -294,8 +289,6 @@ function onTextTouchEnd() {
 }
 
 onBeforeUnmount(() => {
-  disposed = true
-  clearTimeout(copyTimer)
   clearTouchSelectionTimer()
   selectionCapture.cancel()
 })

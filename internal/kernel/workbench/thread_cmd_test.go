@@ -78,7 +78,7 @@ func TestThreadUpdate_SwitchAgentHotSwapsAndWorkspaceResets(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "sid-codex", th.ACPSessionID)
 
-	// Hot-swapping agent codex -> antigravity must NOT call ResetThread (preserves Privacy Vault & pooled conns),
+	// Hot-swapping agent codex -> antigravity must NOT call ResetThread (preserves pooled connections),
 	// preserves codex's session in ACPSessions, and leaves ACPSessionID empty for first-time antigravity.
 	_, err = svc.Dispatch(context.Background(), tc, "thread.update", json.RawMessage(`{"threadId":"th1","agentId":"antigravity"}`))
 	require.NoError(t, err)

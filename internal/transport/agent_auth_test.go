@@ -22,7 +22,6 @@ func TestTransportAgentAuthRequiresOwnerAndExactAgent(t *testing.T) {
 	cfg.WorkspaceBaseDir = filepath.Join(root, "workspaces")
 	cfg.BootstrapPass = "test-admin-login-only"
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
-	cfg.PrivacyEnabled = false
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
 	c, err := app.Build(cfg)

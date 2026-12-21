@@ -5,7 +5,8 @@ import { t } from '@/i18n'
 import { useStudioStore } from '@/stores/studio'
 import { useStageStore } from '@/stores/stageStore'
 import { dispatchCommand } from '@/kernel/protocol'
-import { discard, episodeStep, resultLabel, type TaskSession } from './episode'
+import { extractErrorMessage } from '@/utils/errorMessage'
+import { discard, episodeStep, resultLabel, translateMapped, type TaskSession } from './episode'
 
 const props = defineProps<{ session: TaskSession; path?: string; version?: string; line?: number; saving?: boolean }>()
 const studio = useStudioStore()
@@ -25,11 +26,26 @@ const axis = ref('')
 const size = ref<number>()
 const hasHelp = computed(() => e.value.actions?.includes('solve'))
 const heading = computed(() => {
-  if (e.value.first) return t(resultLabel[e.value.first.result])
+  if (e.value.first) return translateMapped(resultLabel, e.value.first.result)
   if (e.value.target) return t('等待首次保存 · {0}', [e.value.target.path])
   return e.value.topic || t('回到任务')
 })
 
+watch(
+  () => props.session.episode.id,
+  () => {
+    open.value = Boolean(e.value.first)
+    error.value = ''
+    topic.value = e.value.topic || ''
+    report.value = 'unknown'
+    includeHypothesis.value = false
+    axisMode.value = false
+    line.value = props.line || 1
+    names.value = ''
+    axis.value = ''
+    size.value = undefined
+  },
+)
 watch(() => props.path, () => { line.value = props.line || 1 })
 watch(() => e.value.first, first => { if (first) open.value = true })
 
@@ -61,7 +77,7 @@ async function act(action: 'bind' | 'save') {
       if (current()) stage.taskSession = null
     }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
+    error.value = extractErrorMessage(cause, t('操作失败'))
   } finally { busy.value = false }
 }
 </script>

@@ -93,19 +93,38 @@ describe('useStudioStore + useUiStore decomposition', () => {
     }
   })
 
-  it('creates the file before its first annotation and sends the requested edit to the active chat', async () => {
+  it('preserves skipRestoreThread across WebSocket resync so standalone views never hijack thread selection', async () => {
     const studio = useStudioStore()
-    studio.activeThreadId = 'th-1'
-    dispatchCommandMock.mockResolvedValueOnce({}).mockResolvedValueOnce({ anchor: { id: 'anchor' } })
-    expect(await studio.addFileAnnotation('notes.md', 'old text', '  revise  ', 4)).toEqual({ id: 'anchor' })
-    expect(dispatchCommandMock).toHaveBeenNthCalledWith(1, 'artifact.upsert', expect.objectContaining({ id: 'file:notes.md' }))
-    expect(dispatchCommandMock).toHaveBeenNthCalledWith(2, 'anchor.create', expect.objectContaining({
-      artifactId: 'file:notes.md', note: 'revise', line: 4,
-    }))
-    await studio.sendFileEditToChat('notes.md', [{ quote: 'old text', note: 'revise', line: 4 }])
-    expect(dispatchCommandMock).toHaveBeenCalledWith('thread.send', expect.objectContaining({
-      threadId: 'th-1', content: expect.stringContaining('notes.md'),
-    }))
+    const ts = '2026-12-12T10:00:00Z'
+    let threadFetches = 0
+    apiGetMock.mockImplementation((path: string) => {
+      if (path === '/api/query/bootstrap') {
+        return Promise.resolve({
+          bootstrap: {
+            seq: 1,
+            workspaces: [{ id: 'ws-1', name: 'Demo', path: '/tmp/ws-1', archived: false, createdAt: ts }],
+            threads: [{ id: 'th-1', workspaceId: 'ws-1', kind: 'direct', title: 'T1', agentId: 'codex', updatedAt: ts }],
+          },
+          agents: [{ id: 'codex', name: 'Codex' }],
+        })
+      }
+      if (path.startsWith('/api/query/thread')) threadFetches++
+      return Promise.resolve({ seq: 1, turns: [] })
+    })
+
+    await studio.boot({ skipRestoreThread: true })
+    expect(studio.activeThreadId).toBe('')
+    expect(threadFetches).toBe(0)
+
+    const bootCallsBefore = apiGetMock.mock.calls.filter(([p]) => p === '/api/query/bootstrap').length
+    lastStreamOnEvent!({ seq: 2, id: 'resync', kind: '__resync__', payload: {}, ts })
+    await vi.waitFor(() =>
+      expect(apiGetMock.mock.calls.filter(([p]) => p === '/api/query/bootstrap').length).toBe(bootCallsBefore + 1),
+    )
+    expect(studio.activeThreadId).toBe('')
+    expect(threadFetches).toBe(0)
+
+    studio.shutdown()
   })
 
   it('closes overlays in strict visual z-order via uiStore.closeTopOverlay', () => {
@@ -849,7 +868,6 @@ describe('useStudioStore + useUiStore decomposition', () => {
     const oldProbe = studio.loadAgentMeta('a')
     dispatchCommandMock.mockResolvedValueOnce({ thread: { id: 'old' } })
     const create = studio.createThread({ workspaceId: 'ws' })
-    const privacy = studio.setPrivacyEnabled(true)
     const promote = scratch.promoteToDialogue({ id: 's', content: 'private', status: 'open' } as any, true)
     const defaults = studio.setAgentDefaults('a', { defaultModel: 'private' })
     studio.reset()
@@ -858,7 +876,7 @@ describe('useStudioStore + useUiStore decomposition', () => {
     apiGetMock.mockReturnValueOnce(new Promise(resolve => { resolveNew = resolve }))
     const newProbe = studio.loadAgentMeta('a')
     resolveOld({ meta: { agentId: 'a', currentMode: 'old' } })
-    await Promise.all([oldProbe, create, privacy, promote, defaults])
+    await Promise.all([oldProbe, create, promote, defaults])
     expect(studio.probingAgent).toBe(true)
     expect(studio.agentMetaById).toEqual({})
     expect(studio.agentAuthNeeded).toEqual({})
@@ -867,9 +885,8 @@ describe('useStudioStore + useUiStore decomposition', () => {
     expect(studio.draftModel).toBe('')
     expect(studio.getAgentPref('a')).toEqual({})
     expect(studio.projected.threads).toEqual([])
-    expect(auth.user?.privacyEnabled).toBeUndefined()
     expect(scratch.composerDraft).toBe('')
-    expect(dispatchCommandMock).toHaveBeenCalledTimes(4)
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(3)
     resolveNew({ meta: { agentId: 'a', currentMode: 'new' } })
     await newProbe
     expect(studio.probingAgent).toBe(false)
@@ -923,6 +940,84 @@ describe('useStudioStore + useUiStore decomposition', () => {
     await studio.loadAgentMeta('relay')
     expect(apiGetMock).toHaveBeenCalledTimes(3)
     expect(studio.activeAgentMeta?.configOptions).toEqual([])
+  })
+
+  it('keeps model choices visible across switches and refreshes older threads without reusing commands', async () => {
+    const studio = useStudioStore()
+    studio.draftAgentId = 'agent'
+    studio.draftModel = 'm1'
+    const meta = (model: string) => ({
+      agentId: 'agent',
+      configOptions: [{ id: 'model', currentValue: model, options: [{ value: 'm1' }, { value: 'm2' }] }],
+      commands: [{ name: 'only-' + model }],
+    })
+    apiGetMock.mockResolvedValueOnce({ meta: meta('m1') })
+    await studio.loadAgentMeta('agent')
+    studio.draftModel = 'm2'
+    let resolve!: (v: unknown) => void
+    apiGetMock.mockReturnValueOnce(new Promise(r => { resolve = r }))
+    const switching = studio.loadAgentMeta('agent')
+    expect(studio.activeAgentMeta?.configOptions?.[0]?.options).toHaveLength(2)
+    expect(studio.activeAgentMeta?.commands).toBeUndefined()
+    expect(studio.probingAgent).toBe(false)
+    resolve({ meta: meta('m2') })
+    await switching
+    studio.draftModel = 'm1'
+    await studio.loadAgentMeta('agent')
+    expect(apiGetMock).toHaveBeenCalledTimes(2)
+    expect(studio.activeAgentMeta?.commands?.[0]?.name).toBe('only-m1')
+    apiGetMock.mockResolvedValueOnce({ meta: meta('m1') })
+    await studio.loadAgentMeta('agent', false, true)
+    expect(apiGetMock.mock.lastCall?.[0]).not.toContain('force=1')
+    apiGetMock.mockResolvedValueOnce({ meta: meta('m1') })
+    await studio.loadAgentMeta('agent', true)
+    expect(apiGetMock.mock.lastCall?.[0]).toContain('force=1')
+  })
+
+  it('shows soft-expired models while awaiting the server refresh and expires hard-old options', async () => {
+    const studio = useStudioStore()
+    studio.draftAgentId = 'agent'
+    let resolve!: (v: unknown) => void
+    apiGetMock.mockResolvedValueOnce({ meta: { agentId: 'agent', refreshing: true, currentMode: 'stale' } })
+      .mockReturnValueOnce(new Promise(r => { resolve = r }))
+    const refreshing = studio.loadAgentMeta('agent')
+    await nextTick()
+    expect(studio.activeAgentMeta?.currentMode).toBe('stale')
+    expect(studio.probingAgent).toBe(false)
+    expect(apiGetMock.mock.lastCall?.[0]).toContain('wait=1')
+    resolve({ meta: { agentId: 'agent', currentMode: 'fresh' } })
+    await refreshing
+    expect(studio.activeAgentMeta?.currentMode).toBe('fresh')
+    const now = Date.now()
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 61 * 60_000)
+    try {
+      apiGetMock.mockResolvedValueOnce({ meta: { agentId: 'agent', currentMode: 'new' } })
+      const expired = studio.loadAgentMeta('agent')
+      expect(studio.probingAgent).toBe(true)
+      await expired
+      expect(studio.activeAgentMeta?.currentMode).toBe('new')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('reloads the selected model when a manual refresh finishes after a switch', async () => {
+    const studio = useStudioStore()
+    studio.draftAgentId = 'agent'
+    studio.draftModel = 'm2'
+    apiGetMock.mockResolvedValueOnce({ meta: { agentId: 'agent', currentMode: 'old' } })
+    await studio.loadAgentMeta('agent')
+    studio.draftModel = 'm1'
+    let finish!: (v: unknown) => void
+    apiGetMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const refresh = studio.loadAgentMeta('agent', true)
+    studio.draftModel = 'm2'
+    apiGetMock.mockResolvedValueOnce({ meta: { agentId: 'agent', currentMode: 'updated' } })
+    finish({ meta: { agentId: 'agent', currentMode: 'other-model' } })
+    await refresh
+    await nextTick()
+    expect(apiGetMock.mock.lastCall?.[0]).toContain('model=m2')
+    expect(studio.activeAgentMeta?.currentMode).toBe('updated')
   })
 
   it('keeps the latest force refresh and discards old workspace metadata', async () => {

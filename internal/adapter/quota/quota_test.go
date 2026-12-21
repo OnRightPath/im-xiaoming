@@ -3,6 +3,7 @@ package quota
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -319,4 +320,117 @@ func TestReader_InvalidationGenerationPreventsStaleInflightPublish(t *testing.T)
 	require.NoError(t, err)
 	require.InDelta(t, 100.0, cachedRes.Groups[0].FiveHour.Remaining, 1e-6)
 	require.Equal(t, int32(2), calls.Load(), "cache hit should not invoke a third probe")
+}
+
+func TestReader_SingleflightCancelDecoupled(t *testing.T) {
+	r := NewReader()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	r.probeFunc = func(ctx context.Context, _ string, _ map[string]string) (Result, error) {
+		calls.Add(1)
+		close(started)
+		select {
+		case <-release:
+			return Result{Groups: []Group{{FiveHour: &Window{Remaining: 77}}}}, nil
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		}
+	}
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, e := r.Read(ctxA, "codex", "codex-shared", nil, false)
+		errA <- e
+	}()
+
+	<-started
+
+	resB := make(chan Result, 1)
+	errB := make(chan error, 1)
+	go func() {
+		res, e := r.Read(context.Background(), "codex", "codex-shared", nil, false)
+		resB <- res
+		errB <- e
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	cancelA()
+	require.ErrorIs(t, <-errA, context.Canceled)
+
+	close(release)
+	require.NoError(t, <-errB)
+	gotB := <-resB
+	require.Len(t, gotB.Groups, 1)
+	require.InDelta(t, 77.0, gotB.Groups[0].FiveHour.Remaining, 1e-6)
+	require.Equal(t, int32(1), calls.Load())
+}
+
+func TestMiniMaxQuotaPaginationTracksRawCount(t *testing.T) {
+	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/api/openplatform/coding_plan/remains":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model_remains": []map[string]any{{
+					"model_name":                         "general",
+					"current_interval_status":            1,
+					"current_interval_remaining_percent": 90,
+				}},
+				"base_resp": map[string]any{"status_code": 0},
+			})
+		case "/backend/account/reset_card/list":
+			page := r.URL.Query().Get("page")
+			cards := make([]map[string]any, 0, minimaxResetCardPerPage)
+			for i := 0; i < minimaxResetCardPerPage; i++ {
+				exp := now.Add(24 * time.Hour).UnixMilli()
+				if i == 0 {
+					// One expired card per page so filtered len(rawCards) < 100 while seenRaw == 100.
+					exp = now.Add(-time.Hour).UnixMilli()
+				}
+				cards = append(cards, map[string]any{
+					"card_id":     fmt.Sprintf("p%s-%d", page, i),
+					"expire_time": exp,
+					"create_time": now.Add(-2 * time.Hour).UnixMilli(),
+					"source_type": "mcode_signin",
+					"out_biz_no":  fmt.Sprintf("biz-%s-%d", page, i),
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cards":     cards,
+				"total":     125,
+				"base_resp": map[string]any{"status_code": 0},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldClient, oldNow, oldRemains, oldOpen := minimaxHTTPClient, minimaxNow, minimaxRemainsURL, minimaxOpenHost
+	t.Cleanup(func() {
+		minimaxHTTPClient = oldClient
+		minimaxNow = oldNow
+		minimaxRemainsURL = oldRemains
+		minimaxOpenHost = oldOpen
+	})
+	minimaxHTTPClient = srv.Client()
+	minimaxNow = func() time.Time { return now }
+	minimaxRemainsURL = func(string) string { return srv.URL + "/v1/api/openplatform/coding_plan/remains" }
+	minimaxOpenHost = func(string) string { return srv.URL }
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("minimax_api:\n  apiKey: sk-cp-test\n"), 0o600))
+	authDir := filepath.Join(dir, "auth", "prod", "cn", "mcode-public")
+	require.NoError(t, os.MkdirAll(authDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(authDir, "auth-state.json"), []byte(`{"status":"authenticated","storeKind":"file","clientId":"mcode-public"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(authDir, "auth.json"), []byte(`{"records":{"r1":{"accessToken":"tok","clientId":"mcode-public","expiresAtMs":9999999999999}}}`), 0o600))
+
+	res, err := readMiniMaxQuota(context.Background(), map[string]string{"MINIMAX_HOME": dir})
+	require.NoError(t, err)
+	require.NotNil(t, res.ResetCards)
+	require.Len(t, res.ResetCards.Cards, 95)
+	require.Equal(t, 125, res.ResetCards.AvailableCount)
 }

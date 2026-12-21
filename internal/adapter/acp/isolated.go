@@ -259,10 +259,12 @@ func (a *Adapter) RegisterIsolated(file string) error {
 			return err
 		}
 	}
+	a.profilesWriteMu.Lock()
 	a.cfgMu.Lock()
 	a.profilesFile = file
 	a.profiles = cloneIsolatedProfiles(profiles)
 	a.cfgMu.Unlock()
+	a.profilesWriteMu.Unlock()
 	return nil
 }
 
@@ -339,45 +341,50 @@ func (a *Adapter) UpdateIsolatedProfile(profile isolated.Profile) (int, error) {
 		return 0, err
 	}
 
-	a.cfgMu.Lock()
+	a.profilesWriteMu.Lock()
+	a.cfgMu.RLock()
 	current, ok := a.profiles[profile.ID]
+	profilesFile := a.profilesFile
+	profiles := cloneIsolatedProfiles(a.profiles)
+	a.cfgMu.RUnlock()
 	if !ok {
-		a.cfgMu.Unlock()
+		a.profilesWriteMu.Unlock()
 		return 0, fmt.Errorf("isolated agent profile not found: %s", profile.ID)
 	}
 	profile.Name = current.Name
 	if current.KVM != nil || profile.KVM != nil {
 		if current.KVM == nil || profile.SSH != current.SSH || profile.Image != current.Image || !slices.Equal(profile.Command, current.Command) {
-			a.cfgMu.Unlock()
+			a.profilesWriteMu.Unlock()
 			return 0, errors.New("KVM 运行位置、镜像和命令由部署清单管理")
 		}
 		profile.KVM = current.Clone().KVM
 		if err := profile.Validate(); err != nil {
-			a.cfgMu.Unlock()
+			a.profilesWriteMu.Unlock()
 			return 0, err
 		}
 	}
-	profiles := cloneIsolatedProfiles(a.profiles)
 	profiles[profile.ID] = profile.Clone()
 	list := make([]isolated.Profile, 0, len(profiles))
 	for _, item := range profiles {
 		list = append(list, item)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	if a.profilesFile == "" {
-		a.cfgMu.Unlock()
+	if profilesFile == "" {
+		a.profilesWriteMu.Unlock()
 		return 0, errors.New("isolated profile storage is unavailable")
 	}
-	if err := writeIsolatedProfiles(a.profilesFile, list); err != nil {
-		a.cfgMu.Unlock()
+	if err := writeIsolatedProfiles(profilesFile, list); err != nil {
+		a.profilesWriteMu.Unlock()
 		return 0, err
 	}
+	a.cfgMu.Lock()
 	a.profiles = profiles
 	if a.profileEpoch == nil {
 		a.profileEpoch = make(map[string]uint64)
 	}
 	a.profileEpoch[profile.ID]++
 	a.cfgMu.Unlock()
+	a.profilesWriteMu.Unlock()
 
 	evicted := a.EvictAgent(profile.ID, true)
 	if ctrl := a.controlStore(); ctrl != nil {
@@ -464,7 +471,7 @@ func (a *Adapter) awaitGuestStop(profile isolated.Profile, id string, release fu
 	}()
 }
 
-func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantPrivacy bool) (_ *connClient, err error) {
+func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest) (_ *connClient, err error) {
 	ctx, release, err := a.beginGuest(ctx, req)
 	if err != nil {
 		return nil, err
@@ -535,10 +542,10 @@ func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantP
 		session, err = isolated.Open(ctx, plan.profile, req.Files, plan.secret, stderr)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("启动隔离代理失败: %w (%.512s)", err, stderr.String())
+		return nil, fmt.Errorf("启动隔离代理失败: %w (%s)", err, truncateUTF8Tail(strings.TrimSpace(stderr.String()), 512))
 	}
 	c := &connClient{adapter: a, tc: req.Tenant, agent: req.Agent, threadID: req.ThreadID, cwd: runner.Workdir,
-		guest: session, releaseGuest: release, stdin: session, stdout: session, stderrBuf: stderr, privacyActive: wantPrivacy, meta: &actor.AgentMeta{AgentID: req.Agent.ID}}
+		guest: session, releaseGuest: release, stdin: session, stdout: session, stderrBuf: stderr, meta: &actor.AgentMeta{AgentID: req.Agent.ID}}
 	c.alive.Store(true)
 	if req.Guest != nil && req.Guest.Stopped != nil {
 		c.releaseGuest = func() {
@@ -549,7 +556,7 @@ func (a *Adapter) spawnIsolated(ctx context.Context, req actor.RunRequest, wantP
 		}
 	}
 	c.touch()
-	c.rpc = sdk.NewClientSideConnection(c, session, session)
+	c.rpc = sdk.NewClientSideConnection(sessionCallbacks{c}, session, session)
 	return c.initialize(ctx, req, sdk.ClientCapabilities{Plan: &sdk.PlanCapabilities{}})
 }
 

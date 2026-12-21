@@ -2,6 +2,8 @@ package transport
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -90,4 +92,37 @@ func TestThreadPageAndLegacyHistory(t *testing.T) {
 	require.False(t, older.HasMore)
 	get("&before=bad", 400)
 	get("&limit=201", 400)
+}
+
+func TestHandleQueryThreadThinkingRejectsScheduledThread(t *testing.T) {
+	j := journal.NewEngine(t.TempDir())
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+	server := &Server{journal: j, proj: p}
+
+	_, err := j.AppendForUser(1, journal.EventThreadCreated, "ws", "th-sched", "", "a", projection.ThreadView{
+		ID: "th-sched", WorkspaceID: "ws", ScheduledJobID: "job-1",
+	})
+	require.NoError(t, err)
+	_, err = j.AppendForUser(1, journal.EventTurnStarted, "ws", "th-sched", "turn-1", "a", nil)
+	require.NoError(t, err)
+	_, err = j.AppendForUser(1, journal.EventTurnThoughtDelta, "ws", "th-sched", "turn-1", "a", map[string]string{"text": "secret thought"})
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/query/thread/thinking?threadId=th-sched&turnId=turn-1", nil)
+	server.HandleQueryThreadThinking(w, req, &tenant.Context{UserID: 1})
+	require.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestLoginLimiterEnforcesHardCap(t *testing.T) {
+	l := newLoginLimiter()
+	for i := 0; i < maxRateLimitBuckets+500; i++ {
+		require.True(t, l.allow(fmt.Sprintf("ip:10.%d.%d.%d", (i>>16)&0xff, (i>>8)&0xff, i&0xff)))
+	}
+	l.mu.Lock()
+	n := len(l.buckets)
+	l.mu.Unlock()
+	require.LessOrEqual(t, n, maxRateLimitBuckets)
 }

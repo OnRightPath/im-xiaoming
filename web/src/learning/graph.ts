@@ -104,22 +104,29 @@ export function diagramChanges(graph: Graph, domain: boolean, source: string, ma
     ids.set(node.id, id)
     return { id, action: 'mention', mention: { ...node, id, domain, source: [source, node.source].filter(Boolean).join(' · ') } }
   })
-  const relations = Object.values(graph.relations).map(edge => {
+  const relations = Object.values(graph.relations).flatMap(edge => {
+    const from = ids.get(edge.from)
+    const to = ids.get(edge.to)
+    if (!from || !to) return []
     const id = makeId()
-    return { id, action: 'relation', relation: { ...edge, id, domain, from: ids.get(edge.from)!, to: ids.get(edge.to)!,
-      source: [source, edge.source].filter(Boolean).join(' · ') } }
+    return [{ id, action: 'relation', relation: { ...edge, id, domain, from, to,
+      source: [source, edge.source].filter(Boolean).join(' · ') } }]
   })
   return { ids, changes: [...mentions, ...relations] }
 }
 
 // Self-check is a transient view. It does not change a source or an assessment.
 export function rehearsal(graph: Graph, focus: string, reveal: boolean): Graph {
-  const mentions: Graph['mentions'] = { [focus]: graph.mentions[focus] }
+  const mentions: Graph['mentions'] = {}
+  if (graph.mentions[focus]) mentions[focus] = graph.mentions[focus]
   const relations: Graph['relations'] = {}
   for (const link of edges(graph)) {
     if (link.from !== focus && link.to !== focus) continue
-    mentions[link.from] = graph.mentions[link.from]
-    mentions[link.to] = graph.mentions[link.to]
+    const fromNode = graph.mentions[link.from]
+    const toNode = graph.mentions[link.to]
+    if (!fromNode || !toNode) continue
+    mentions[link.from] = fromNode
+    mentions[link.to] = toNode
     relations[link.id] = reveal ? link : { ...link, kind: '？', condition: '', source: '' }
   }
   return { mentions, relations, mappings: {} }

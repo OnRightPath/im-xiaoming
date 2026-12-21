@@ -1,24 +1,17 @@
 package quota
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 
 	"im-xiaoming/internal/adapter/account"
 )
@@ -270,6 +263,10 @@ func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv ma
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
+		return Result{}, err
+	}
 	call := &inflightCall{
 		gen:  r.currentGenLocked(cacheKey),
 		done: make(chan struct{}),
@@ -278,44 +275,52 @@ func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv ma
 	probeFn := r.probeFunc
 	r.mu.Unlock()
 
-	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+	envCopy := maps.Clone(extraEnv)
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
 
-	var res Result
-	var err error
-	if probeFn != nil {
-		res, err = probeFn(probeCtx, prov, extraEnv)
-	} else if unlock, lockErr := account.Lock(probeCtx, prov, extraEnv); lockErr != nil {
-		err = lockErr
-	} else {
-		switch prov {
-		case "codex":
-			res, err = readCodexQuota(probeCtx, extraEnv)
-		case "antigravity":
-			res, err = readAntigravityQuota(probeCtx)
-		case "kimi":
-			res, err = readKimiQuota(probeCtx)
-		case "minimax":
-			res, err = readMiniMaxQuota(probeCtx, extraEnv)
+		var res Result
+		var err error
+		if probeFn != nil {
+			res, err = probeFn(probeCtx, prov, envCopy)
+		} else if unlock, lockErr := account.Lock(probeCtx, prov, envCopy); lockErr != nil {
+			err = lockErr
+		} else {
+			switch prov {
+			case "codex":
+				res, err = readCodexQuota(probeCtx, envCopy)
+			case "antigravity":
+				res, err = readAntigravityQuota(probeCtx)
+			case "kimi":
+				res, err = readKimiQuota(probeCtx)
+			case "minimax":
+				res, err = readMiniMaxQuota(probeCtx, envCopy)
+			}
+			unlock()
 		}
-		unlock()
+
+		r.mu.Lock()
+		call.result = res
+		call.err = err
+		if r.currentGenLocked(cacheKey) == call.gen {
+			if err == nil {
+				r.cache[cacheKey] = cachedEntry{result: res, until: time.Now().Add(r.ttl)}
+			}
+			if r.inflight[cacheKey] == call {
+				delete(r.inflight, cacheKey)
+			}
+		}
+		close(call.done)
+		r.mu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return cloneResult(call.result), call.err
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
 	}
-
-	r.mu.Lock()
-	call.result = res
-	call.err = err
-	if r.currentGenLocked(cacheKey) == call.gen {
-		if err == nil {
-			r.cache[cacheKey] = cachedEntry{result: res, until: time.Now().Add(r.ttl)}
-		}
-		if r.inflight[cacheKey] == call {
-			delete(r.inflight, cacheKey)
-		}
-	}
-	close(call.done)
-	r.mu.Unlock()
-
-	return cloneResult(res), err
 }
 
 // ConsumeResetCard spends one available reset card for supported providers and refreshes cached quota.
@@ -373,6 +378,18 @@ func (r *Reader) ConsumeResetCard(ctx context.Context, provider, agentID string,
 	return out, nil
 }
 
+// RefreshHostLogin asks the native CLI to obtain a fresh access token without
+// sending a model prompt. Caller holds account.Lock and verifies the file after
+// the call, since usage decoding can fail even when renewal succeeded.
+func RefreshHostLogin(ctx context.Context, provider string) {
+	switch provider {
+	case "kimi":
+		_, _ = readKimiQuota(ctx)
+	case "antigravity":
+		_, _ = readAntigravityQuota(ctx)
+	}
+}
+
 func makeWindow(remaining float64, reset string) *Window {
 	if remaining < 0 || remaining > 100 {
 		return nil
@@ -425,388 +442,4 @@ func mergeEnv(base []string, overrides map[string]string) []string {
 		}
 	}
 	return out
-}
-
-func readCodexQuota(ctx context.Context, extraEnv map[string]string) (Result, error) {
-	bin := resolveBinary("CODEX_PATH", []string{"codex"})
-	cmd := exec.CommandContext(ctx, bin, "app-server")
-	if len(extraEnv) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), extraEnv)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return Result{}, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return Result{}, err
-	}
-	if err = cmd.Start(); err != nil {
-		return Result{}, err
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-
-	_, err = io.WriteString(stdin, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"im-xiaoming\",\"version\":\"1\"}}}\n{\"method\":\"initialized\",\"params\":{}}\n{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}\n")
-	if err != nil {
-		return Result{}, err
-	}
-
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 4096), 2<<20)
-	for scanner.Scan() {
-		res, matched, parseErr := parseCodexRateLimitLine(scanner.Bytes())
-		if !matched {
-			continue
-		}
-		return res, parseErr
-	}
-	return Result{}, errors.New("codex quota unavailable")
-}
-
-func parseCodexRateLimitLine(line []byte) (Result, bool, error) {
-	var reply struct {
-		ID     int `json:"id"`
-		Result struct {
-			RateLimits struct {
-				Primary *struct {
-					Used     *float64 `json:"usedPercent"`
-					Reset    int64    `json:"resetsAt"`
-					Duration int      `json:"windowDurationMins"`
-				} `json:"primary"`
-				Secondary *struct {
-					Used     *float64 `json:"usedPercent"`
-					Reset    int64    `json:"resetsAt"`
-					Duration int      `json:"windowDurationMins"`
-				} `json:"secondary"`
-			} `json:"rateLimits"`
-			RateLimitResetCredits *struct {
-				AvailableCount int `json:"availableCount"`
-				Credits        []struct {
-					ID          string  `json:"id"`
-					ResetType   string  `json:"resetType"`
-					Status      string  `json:"status"`
-					GrantedAt   int64   `json:"grantedAt"`
-					ExpiresAt   *int64  `json:"expiresAt"`
-					Title       *string `json:"title"`
-					Description *string `json:"description"`
-				} `json:"credits"`
-			} `json:"rateLimitResetCredits"`
-		} `json:"result"`
-		Error json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(line, &reply) != nil || reply.ID != 2 {
-		return Result{}, false, nil
-	}
-	if len(reply.Error) > 0 {
-		return Result{}, true, errors.New("codex quota unavailable")
-	}
-	g := Group{}
-	if v := reply.Result.RateLimits.Primary; v != nil && v.Used != nil && (v.Duration == 0 || v.Duration == 300) {
-		reset := ""
-		if v.Reset > 0 {
-			reset = time.Unix(v.Reset, 0).UTC().Format(time.RFC3339)
-		}
-		g.FiveHour = makeWindow(100-*v.Used, reset)
-	}
-	if v := reply.Result.RateLimits.Secondary; v != nil && v.Used != nil && (v.Duration == 0 || v.Duration == 10080) {
-		reset := ""
-		if v.Reset > 0 {
-			reset = time.Unix(v.Reset, 0).UTC().Format(time.RFC3339)
-		}
-		g.Week = makeWindow(100-*v.Used, reset)
-	}
-	if g.FiveHour == nil && g.Week == nil {
-		return Result{}, true, errors.New("codex quota missing")
-	}
-
-	resetCards := &ResetCards{
-		State:          "available",
-		AvailableCount: 0,
-	}
-	if rc := reply.Result.RateLimitResetCredits; rc != nil {
-		resetCards.AvailableCount = rc.AvailableCount
-		cards := make([]ResetCard, 0, len(rc.Credits))
-		avail := 0
-		for _, c := range rc.Credits {
-			id := strings.TrimSpace(c.ID)
-			if id == "" {
-				continue
-			}
-			status := strings.ToLower(strings.TrimSpace(c.Status))
-			if status == "" {
-				status = "available"
-			}
-			if status == "redeemed" {
-				continue
-			}
-			card := ResetCard{
-				ID:         id,
-				Status:     status,
-				Consumable: status == "available",
-			}
-			if c.Title != nil {
-				card.Title = strings.TrimSpace(*c.Title)
-			}
-			if c.Description != nil {
-				card.Description = strings.TrimSpace(*c.Description)
-			}
-			if c.GrantedAt > 0 {
-				card.GrantedAt = time.Unix(c.GrantedAt, 0).UTC().Format(time.RFC3339)
-			}
-			if c.ExpiresAt != nil && *c.ExpiresAt > 0 {
-				card.ExpiresAt = time.Unix(*c.ExpiresAt, 0).UTC().Format(time.RFC3339)
-			}
-			if card.Consumable {
-				avail++
-			}
-			cards = append(cards, card)
-		}
-		sortResetCards(cards)
-		resetCards.Cards = cards
-		if resetCards.AvailableCount < avail {
-			resetCards.AvailableCount = avail
-		}
-	}
-
-	return Result{Groups: []Group{g}, ResetCards: resetCards}, true, nil
-}
-
-func consumeCodexResetCard(ctx context.Context, extraEnv map[string]string, cardID string) (ConsumeResult, error) {
-	bin := resolveBinary("CODEX_PATH", []string{"codex"})
-	cmd := exec.CommandContext(ctx, bin, "app-server")
-	if len(extraEnv) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), extraEnv)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-	if err = cmd.Start(); err != nil {
-		return ConsumeResult{}, err
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-
-	params := map[string]any{
-		"idempotencyKey": uuid.NewString(),
-	}
-	if cardID != "" {
-		params["creditId"] = cardID
-	}
-	reqBytes, err := json.Marshal(map[string]any{
-		"id":     2,
-		"method": "account/rateLimitResetCredit/consume",
-		"params": params,
-	})
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-
-	payload := "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"im-xiaoming\",\"version\":\"1\"}}}\n{\"method\":\"initialized\",\"params\":{}}\n" + string(reqBytes) + "\n"
-	if _, err = io.WriteString(stdin, payload); err != nil {
-		return ConsumeResult{}, err
-	}
-
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 4096), 2<<20)
-	for scanner.Scan() {
-		res, matched, parseErr := parseCodexConsumeResetCardLine(scanner.Bytes())
-		if !matched {
-			continue
-		}
-		return res, parseErr
-	}
-	return ConsumeResult{}, errors.New("Codex 重置卡核销无响应")
-}
-
-func parseCodexConsumeResetCardLine(line []byte) (ConsumeResult, bool, error) {
-	var reply struct {
-		ID     int `json:"id"`
-		Result struct {
-			Outcome string `json:"outcome"`
-		} `json:"result"`
-		Error *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(line, &reply) != nil || reply.ID != 2 {
-		return ConsumeResult{}, false, nil
-	}
-	if reply.Error != nil {
-		msg := strings.TrimSpace(reply.Error.Message)
-		if msg == "" {
-			msg = "Codex 重置卡核销失败"
-		}
-		return ConsumeResult{}, true, errors.New(msg)
-	}
-	switch reply.Result.Outcome {
-	case "reset":
-		return ConsumeResult{Outcome: "reset", Message: "重置卡已使用，额度已刷新"}, true, nil
-	case "nothingToReset":
-		return ConsumeResult{Outcome: "nothing_to_reset", Message: "当前额度未消耗，无需重置"}, true, nil
-	case "noCredit":
-		return ConsumeResult{Outcome: "no_credit", Message: "当前没有可用重置卡"}, true, nil
-	case "alreadyRedeemed":
-		return ConsumeResult{Outcome: "already_redeemed", Message: "该重置卡已使用"}, true, nil
-	default:
-		return ConsumeResult{}, true, errors.New("重置卡核销结果未知")
-	}
-}
-
-func readAntigravityQuota(ctx context.Context) (Result, error) {
-	bin := resolveBinary("", []string{"agy"})
-	out, err := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json").Output()
-	if err != nil {
-		return Result{}, err
-	}
-	return parseAntigravityUsageJSON(out)
-}
-
-func parseAntigravityUsageJSON(out []byte) (Result, error) {
-	var data struct {
-		Command struct {
-			Data struct {
-				Groups []struct {
-					Name        string `json:"name"`
-					Description string `json:"description"`
-					Buckets     []struct {
-						Window    string   `json:"window"`
-						Remaining *float64 `json:"remaining_fraction"`
-						Reset     string   `json:"reset_time"`
-					} `json:"buckets"`
-				} `json:"groups"`
-			} `json:"data"`
-		} `json:"command"`
-	}
-	if err := json.Unmarshal(out, &data); err != nil {
-		return Result{}, err
-	}
-	result := Result{Groups: []Group{}}
-	for _, v := range data.Command.Data.Groups {
-		g := Group{Name: v.Name, Description: v.Description}
-		for _, b := range v.Buckets {
-			if b.Remaining == nil {
-				continue
-			}
-			switch strings.ToLower(b.Window) {
-			case "5h", "five_hour", "five-hour":
-				g.FiveHour = makeWindow(*b.Remaining*100, b.Reset)
-			case "weekly", "week", "7d":
-				g.Week = makeWindow(*b.Remaining*100, b.Reset)
-			}
-		}
-		if g.FiveHour != nil || g.Week != nil {
-			result.Groups = append(result.Groups, g)
-		}
-	}
-	if len(result.Groups) == 0 {
-		return result, errors.New("antigravity quota missing")
-	}
-	return result, nil
-}
-
-var kimiLocalURL = regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+/#token=([A-Za-z0-9_-]+)`)
-
-// RefreshHostLogin asks the native CLI to obtain a fresh access token without
-// sending a model prompt. Caller holds account.Lock and verifies the file after
-// the call, since usage decoding can fail even when renewal succeeded.
-func RefreshHostLogin(ctx context.Context, provider string) {
-	switch provider {
-	case "kimi":
-		_, _ = readKimiQuota(ctx)
-	case "antigravity":
-		_, _ = readAntigravityQuota(ctx)
-	}
-}
-
-func readKimiQuota(ctx context.Context) (Result, error) {
-	bin := resolveBinary("", []string{"kimi"})
-	cmd := exec.CommandContext(ctx, bin, "web", "--port", "0", "--no-open")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return Result{}, err
-	}
-	if err = cmd.Start(); err != nil {
-		return Result{}, err
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-
-	scanner := bufio.NewScanner(stdout)
-	var address, token string
-	for scanner.Scan() {
-		line := scanner.Text()
-		m := kimiLocalURL.FindStringSubmatch(line)
-		if len(m) == 2 {
-			parsed, e := url.Parse(m[0])
-			if e != nil {
-				return Result{}, e
-			}
-			address = parsed.Scheme + "://" + parsed.Host
-			token = m[1]
-			break
-		}
-	}
-	if address == "" {
-		return Result{}, errors.New("kimi server unavailable")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+"/api/v1/oauth/usage", nil)
-	if err != nil {
-		return Result{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return Result{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("kimi status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return Result{}, err
-	}
-	return parseKimiUsageJSON(body)
-}
-
-func parseKimiUsageJSON(raw []byte) (Result, error) {
-	var data struct {
-		Data struct {
-			Kind  string `json:"kind"`
-			Quota struct {
-				Usages struct {
-					Five *struct {
-						Used  *float64 `json:"usedRatio"`
-						Reset string   `json:"resetAt"`
-					} `json:"limit5h"`
-					Week *struct {
-						Used  *float64 `json:"usedRatio"`
-						Reset string   `json:"resetAt"`
-					} `json:"limit7d"`
-				} `json:"usages"`
-			} `json:"quota"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return Result{}, err
-	}
-	if data.Data.Kind != "ok" {
-		return Result{}, errors.New("kimi quota unavailable")
-	}
-	g := Group{}
-	if v := data.Data.Quota.Usages.Five; v != nil && v.Used != nil {
-		g.FiveHour = makeWindow((1-*v.Used)*100, v.Reset)
-	}
-	if v := data.Data.Quota.Usages.Week; v != nil && v.Used != nil {
-		g.Week = makeWindow((1-*v.Used)*100, v.Reset)
-	}
-	if g.FiveHour == nil && g.Week == nil {
-		return Result{}, errors.New("kimi quota missing")
-	}
-	return Result{Groups: []Group{g}}, nil
 }

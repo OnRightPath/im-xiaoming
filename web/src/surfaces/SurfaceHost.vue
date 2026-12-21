@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
+import { extractErrorMessage } from '@/utils/errorMessage'
 import { usePreviewRecovery } from '@/surfaces/usePreviewRecovery'
 import { computed, defineAsyncComponent, onBeforeUnmount, onErrorCaptured, onMounted, ref, watch } from 'vue'
 import {
@@ -230,8 +231,8 @@ async function submitCreate() {
     }
     createMode.value = null
     newPath.value = ''
-  } catch (e: any) {
-    if (current()) fileError.value = e?.message || tr("新建文件失败")
+  } catch (e: unknown) {
+    if (current()) fileError.value = extractErrorMessage(e, tr("新建文件失败"))
   } finally {
     if (workspaceVersion === version) creating.value = false
   }
@@ -613,7 +614,6 @@ onBeforeUnmount(() => {
 
           <ArchiveSurface
             v-else-if="fileKind === 'archive'"
-            :file-path="studio.activeFilePath"
             :file-size="fileSize"
             :raw-url="fileRawUrl"
             :archive="archiveListing"

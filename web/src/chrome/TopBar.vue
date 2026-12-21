@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import PersonalTools from './PersonalTools.vue'
 import { t as tr } from '@/i18n'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { CanvasLens } from '@/kernel/types'
@@ -52,7 +52,7 @@ async function cancelActiveThread() {
   }
 }
 
-const quickLenses = computed<{ id: CanvasLens; label: string; icon: any }[]>(() => [
+const quickLenses = computed<{ id: CanvasLens; label: string; icon: Component }[]>(() => [
   { id: 'files', label: tr("文件"), icon: FileCode2 },
   { id: 'terminal', label: tr("终端"), icon: TerminalSquare },
 ])
@@ -736,7 +736,6 @@ watch(activeQuickLensIdx, (next, prev) => {
         </button>
         <MonitorPopover
           v-if="monitorOpen"
-          @close="monitorOpen = false"
           @open-detail="openMonitorDetail"
         />
       </div>

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,10 +17,8 @@ import (
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/journal"
+	"im-xiaoming/internal/kernel/native"
 	"im-xiaoming/internal/kernel/policy"
-	"im-xiaoming/internal/kernel/privacy"
-	"im-xiaoming/internal/kernel/privacyexec"
-	"im-xiaoming/internal/kernel/privacyfs"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/scheduler"
@@ -33,23 +30,22 @@ import (
 
 // Container is the single composition root for im 小明.
 type Container struct {
-	Config      config.Config
-	Control     *store.ControlStore
-	Journal     *journal.Engine
-	Proj        *projection.Engine
-	Sandbox     *sandbox.Engine
-	Privacy     *privacy.Guard
-	PrivacyExec *privacyexec.Broker
-	Workspace   *workspace.Manager
-	Policy      *policy.Gate
-	ACP         *acp.Adapter
-	Pricing     *pricing.Syncer
-	Quota       *quota.Reader
-	Actor       *actor.Runtime
-	Workbench   *workbench.Service
-	Scheduler   *scheduler.Service
-	Auth        *transport.AuthService
-	Server      *transport.Server
+	Config       config.Config
+	Control      *store.ControlStore
+	Journal      *journal.Engine
+	Proj         *projection.Engine
+	Sandbox      *sandbox.Engine
+	NativeBroker *native.Broker
+	Workspace    *workspace.Manager
+	Policy       *policy.Gate
+	ACP          *acp.Adapter
+	Pricing      *pricing.Syncer
+	Quota        *quota.Reader
+	Actor        *actor.Runtime
+	Workbench    *workbench.Service
+	Scheduler    *scheduler.Service
+	Auth         *transport.AuthService
+	Server       *transport.Server
 
 	reaperStop     chan struct{}
 	stopIndexer    func()
@@ -83,28 +79,8 @@ func Build(cfg config.Config) (*Container, error) {
 	}
 	addCleanup(func() { _ = ctrl.Close() })
 
-	privacyEnabled := cfg.PrivacyEnabled
-	if cfg.StudioAgentBin != "" && os.Getenv("IM_XIAOMING_PRIVACY_ENABLED") == "" {
-		privacyEnabled = false
-	}
-
 	// Hydrate persisted admin system settings (taking precedence over env defaults).
 	if saved, err := ctrl.ListSystemSettings(); err == nil && len(saved) > 0 {
-		if raw, ok := saved[store.SettingPrivacyEnabled]; ok {
-			if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
-				privacyEnabled = b
-			}
-		}
-		if raw, ok := saved[store.SettingPrivacyFailClosed]; ok {
-			if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
-				cfg.PrivacyFailClosed = b
-			}
-		}
-		if raw, ok := saved[store.SettingPrivacyFUSENER]; ok {
-			if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
-				cfg.PrivacyFUSENER = b
-			}
-		}
 		if raw, ok := saved[store.SettingACPIdleSec]; ok {
 			if secs, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && secs >= 60 && secs <= 86400 {
 				cfg.ACPIdleTTL = time.Duration(secs) * time.Second
@@ -122,7 +98,6 @@ func Build(cfg config.Config) (*Container, error) {
 			}
 		}
 	}
-	cfg.PrivacyEnabled = privacyEnabled
 
 	j := journal.NewEngine(cfg.DataDir)
 	addCleanup(func() { _ = j.Close() })
@@ -135,32 +110,12 @@ func Build(cfg config.Config) (*Container, error) {
 	acpAdapter.SetControlStore(ctrl)
 	addCleanup(func() { acpAdapter.CloseAll() })
 	acpAdapter.SetNonAdminAuthPolicy(cfg.NonAdminAuthPolicy)
-	privacyMountRoot := filepath.Join(cfg.DataDir, "runtime", "privacyfs")
-	privacyfs.CleanupStaleMounts(privacyMountRoot)
-	privacyGuard := privacy.NewGuard(privacy.Config{
-		Enabled:    privacyEnabled,
-		Endpoint:   cfg.PrivacyEndpoint,
-		VaultDir:   filepath.Join(cfg.DataDir, "privacy-vaults"),
-		FailClosed: cfg.PrivacyFailClosed,
-	})
-	acpAdapter.SetPrivacyGuard(privacyGuard, privacyMountRoot)
-	acpAdapter.SetPrivacyFUSENER(cfg.PrivacyFUSENER)
-	// Native MCP also serves sessions without privacy masking.
-	execBroker, brkErr := privacyexec.NewBroker(filepath.Join(cfg.DataDir, "runtime", "privacy-exec.sock"), privacyGuard, sb)
-	if brkErr == nil {
-		addCleanup(func() { execBroker.Close() })
-		acpAdapter.SetPrivacyExecBroker(execBroker)
+	broker, err := native.NewBroker(filepath.Join(cfg.DataDir, "runtime", "native.sock"))
+	if err != nil {
+		slog.Warn("native MCP unavailable", "err", err)
 	} else {
-		slog.Warn("failed to initialize privacy-exec broker", "err", brkErr, "failClosed", cfg.PrivacyFailClosed)
-		if privacyEnabled && cfg.PrivacyFailClosed {
-			return nil, fmt.Errorf("init privacy-exec broker (fail-closed): %w", brkErr)
-		}
-	}
-	var containerCtrl *privacy.ContainerController
-	if cfg.StudioAgentBin == "" && !strings.EqualFold(strings.TrimSpace(os.Getenv("IM_XIAOMING_PRIVACY_CONTAINER_MANAGE")), "false") {
-		containerName := strings.TrimSpace(os.Getenv("IM_XIAOMING_PRIVACY_CONTAINER"))
-		runScript := filepath.Join(cfg.DataDir, "pasteguard", "run-container.sh")
-		containerCtrl = privacy.NewContainerController(containerName, runScript)
+		addCleanup(broker.Close)
+		acpAdapter.SetNativeBroker(broker)
 	}
 	pricingSync := pricing.NewSyncer(ctrl)
 	addCleanup(func() { pricingSync.Close() })
@@ -171,8 +126,7 @@ func Build(cfg config.Config) (*Container, error) {
 	addCleanup(func() { schedSvc.Close() })
 	wb := workbench.NewService(cfg, ctrl, j, proj, ws, gate, rt, pricingSync)
 	addCleanup(func() { wb.CloseAutoArchive() })
-	wb.SetPrivacyGuard(privacyGuard)
-	wb.SetSystemController(acpAdapter, containerCtrl, sb)
+	wb.SetSystemController(acpAdapter, sb)
 	wb.SetScheduler(schedSvc)
 	acpAdapter.SetNativeService(wb)
 	auth := transport.NewAuthService(cfg, ctrl)
@@ -182,23 +136,9 @@ func Build(cfg config.Config) (*Container, error) {
 		return nil, fmt.Errorf("bootstrap admin: %w", err)
 	}
 
-	if containerCtrl != nil && !privacyEnabled {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if _, err := containerCtrl.StopAndDisable(ctx); err != nil {
-				slog.Warn("reconcile stopped pasteguard container on boot failed", "err", err)
-			}
-		}()
-	}
-
-	// Hydrate persisted per-user privacy toggles into privacyGuard.
 	users, err := ctrl.ListUsers()
 	if err != nil {
 		return nil, fmt.Errorf("load tenant settings: %w", err)
-	}
-	for _, user := range users {
-		privacyGuard.SetUserEnabled(user.ID, user.PrivacyEnabled)
 	}
 
 	// Production seeds ONLY real verified host ACP agents; studio-agent is only seeded in tests.
@@ -208,7 +148,6 @@ func Build(cfg config.Config) (*Container, error) {
 	}
 	rt.SetPatchDir(filepath.Join(cfg.DataDir, "private-patches"))
 	if err := rt.RecoverGuestWrites(); err != nil {
-		rt.Close()
 		return nil, fmt.Errorf("recover isolated writes: %w", err)
 	}
 	acp.SeedRelayProfilesFromAgents(ctrl)
@@ -289,7 +228,7 @@ func Build(cfg config.Config) (*Container, error) {
 	agentAuth.SetControlStore(ctrl)
 	wb.SetAgentAuthInspector(agentAuth)
 	wb.SetQuotaInvalidator(quotaReader.Invalidate)
-	srv := transport.NewServer(cfg, auth, ctrl, j, proj, ws, gate, sb, privacyGuard, rt, wb, pricingSync, quotaReader)
+	srv := transport.NewServer(cfg, auth, ctrl, j, proj, ws, gate, sb, rt, wb, pricingSync, quotaReader)
 	srv.SetAgentAuth(agentAuth)
 	srv.SetScheduler(schedSvc)
 	for _, user := range users {
@@ -307,26 +246,25 @@ func Build(cfg config.Config) (*Container, error) {
 
 	built = true
 	return &Container{
-		Config:      cfg,
-		Control:     ctrl,
-		Journal:     j,
-		Proj:        proj,
-		Sandbox:     sb,
-		Privacy:     privacyGuard,
-		PrivacyExec: execBroker,
-		Workspace:   ws,
-		Policy:      gate,
-		ACP:         acpAdapter,
-		Pricing:     pricingSync,
-		Quota:       quotaReader,
-		Actor:       rt,
-		Workbench:   wb,
-		Scheduler:   schedSvc,
-		Auth:        auth,
-		Server:      srv,
-		reaperStop:  reaperStop,
-		stopIndexer: srv.StartSearchIndexer(),
-		reaperDone:  reaperDone,
+		Config:       cfg,
+		Control:      ctrl,
+		Journal:      j,
+		Proj:         proj,
+		Sandbox:      sb,
+		NativeBroker: broker,
+		Workspace:    ws,
+		Policy:       gate,
+		ACP:          acpAdapter,
+		Pricing:      pricingSync,
+		Quota:        quotaReader,
+		Actor:        rt,
+		Workbench:    wb,
+		Scheduler:    schedSvc,
+		Auth:         auth,
+		Server:       srv,
+		reaperStop:   reaperStop,
+		stopIndexer:  srv.StartSearchIndexer(),
+		reaperDone:   reaperDone,
 	}, nil
 }
 
@@ -423,8 +361,8 @@ func (c *Container) Close() {
 	} else if c.ACP != nil {
 		c.ACP.CloseAll()
 	}
-	if c.PrivacyExec != nil {
-		c.PrivacyExec.Close()
+	if c.NativeBroker != nil {
+		c.NativeBroker.Close()
 	}
 	if c.Proj != nil {
 		c.Proj.Close()

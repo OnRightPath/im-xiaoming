@@ -160,13 +160,6 @@ func parseRequiredTS(ns sql.NullString) time.Time {
 	return time.Time{}
 }
 
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 func normalizeJSONObject(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || !json.Valid([]byte(trimmed)) {
@@ -246,7 +239,7 @@ func (s *ControlStore) UpsertScheduledJob(j *ScheduledJobRecord) error {
 			updated_at = excluded.updated_at
 		WHERE scheduled_jobs.user_id = excluded.user_id AND NOT EXISTS (SELECT 1 FROM agenda_ownership WHERE job_id=scheduled_jobs.id AND phase!='legacy')
 	`,
-		j.ID, j.UserID, j.Name, j.Description, boolToInt(j.Enabled), j.ScheduleKind, j.CronExpr, j.IntervalSec,
+		j.ID, j.UserID, j.Name, j.Description, b2i(j.Enabled), j.ScheduleKind, j.CronExpr, j.IntervalSec,
 		formatNullableTS(j.RunAt), j.Timezone, j.ExecutorKind, j.WorkspaceID, payloadStr,
 		j.MisfirePolicy, j.ConcurrencyPolicy, j.TimeoutSec, formatNullableTS(j.NextRunAt),
 		now, now,
@@ -263,13 +256,6 @@ func (s *ControlStore) GetScheduledJobForUser(userID int64, id string) (*Schedul
 	return scanScheduledJob(s.db.QueryRow(
 		`SELECT `+scheduledJobSelectCols+` FROM scheduled_jobs WHERE user_id = ? AND id = ?`,
 		userID, strings.TrimSpace(id),
-	))
-}
-
-func (s *ControlStore) GetScheduledJobByID(id string) (*ScheduledJobRecord, error) {
-	return scanScheduledJob(s.db.QueryRow(
-		`SELECT `+scheduledJobSelectCols+` FROM scheduled_jobs WHERE id = ?`,
-		strings.TrimSpace(id),
 	))
 }
 
@@ -296,14 +282,31 @@ func (s *ControlStore) ListScheduledJobsForUser(userID int64) ([]*ScheduledJobRe
 func (s *ControlStore) DeleteScheduledJobForUser(userID int64, id string) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	res, err := s.db.Exec(`DELETE FROM scheduled_jobs WHERE user_id = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM agenda_ownership WHERE job_id=scheduled_jobs.id AND phase!='legacy')`, userID, strings.TrimSpace(id))
+	jobID := strings.TrimSpace(id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM scheduled_jobs WHERE user_id = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM agenda_ownership WHERE job_id=scheduled_jobs.id AND phase!='legacy')`, userID, jobID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var agendaOwned bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM scheduled_jobs j JOIN agenda_ownership o ON o.job_id=j.id WHERE j.user_id = ? AND j.id = ? AND o.phase != 'legacy')`, userID, jobID).Scan(&agendaOwned); err != nil {
+			return err
+		}
+		if agendaOwned {
+			return ErrAgendaOwned
+		}
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ListDueScheduledJobs returns enabled jobs whose next_run_at is at or before now.
@@ -342,7 +345,7 @@ func (s *ControlStore) UpdateScheduledJobState(jobID string, enabled bool, nextR
 	now := formatRequiredTS(time.Now().UTC())
 	result, err := s.db.Exec(
 		`UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM agenda_ownership WHERE job_id=scheduled_jobs.id AND phase!='legacy')`,
-		boolToInt(enabled), formatNullableTS(nextRunAt), now, jobID,
+		b2i(enabled), formatNullableTS(nextRunAt), now, jobID,
 	)
 	if err == nil {
 		if count, _ := result.RowsAffected(); count == 0 {
@@ -428,7 +431,7 @@ func (s *ControlStore) BeginScheduledRun(r *ScheduledRunRecord, expected, next *
 	if expected != nil {
 		result, err := tx.Exec(`UPDATE scheduled_jobs SET next_run_at = ?, enabled = ?, updated_at = ?
 			WHERE id = ? AND user_id = ? AND enabled = 1 AND next_run_at = ?`,
-			formatNullableTS(next), boolToInt(next != nil), formatRequiredTS(r.StartedAt), r.JobID, r.UserID, formatRequiredTS(*expected))
+			formatNullableTS(next), b2i(next != nil), formatRequiredTS(r.StartedAt), r.JobID, r.UserID, formatRequiredTS(*expected))
 		if err != nil {
 			return false, err
 		}
@@ -551,8 +554,13 @@ func (s *ControlStore) ListRecentScheduledRunsForUser(userID int64, limit int) (
 func (s *ControlStore) MarkStaleRunningRunsFailed(now time.Time) (int64, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	ts := formatRequiredTS(now)
-	res, err := s.db.Exec(
+	res, err := tx.Exec(
 		`UPDATE scheduled_runs
 		 SET status = ?, finished_at = ?, error_text = CASE WHEN error_text = '' THEN 'interrupted by server restart' ELSE error_text END
 		 WHERE status = ?`,
@@ -561,12 +569,20 @@ func (s *ControlStore) MarkStaleRunningRunsFailed(now time.Time) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	_, _ = s.db.Exec(
+	if _, err := tx.Exec(
 		`UPDATE scheduled_jobs
 		 SET last_status = ?, last_error = CASE WHEN last_error = '' THEN 'interrupted by server restart' ELSE last_error END, updated_at = ?
 		 WHERE last_status = ?`,
 		RunStatusFailed, ts, RunStatusRunning,
-	)
-	n, _ := res.RowsAffected()
+	); err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
 	return n, nil
 }
