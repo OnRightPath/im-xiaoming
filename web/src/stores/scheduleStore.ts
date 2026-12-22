@@ -8,12 +8,22 @@ import { useStudioStore } from './studio'
 import { makeClientId } from './threadModule'
 
 function editableFields(item: AgendaItem) {
-  const { title, description, owner, parentId, source, schedule, actions } = item
-  return { title, description, owner, parentId, source, schedule, actions: actions.map(action => {
-    const { nextAt, nextPosition, lastSuccess, baseline, contextId, revision, ...config } = action
-    if (config.executorKind === 'reminder') delete config.payload
-    return config
-  }) }
+  const { title, description, priority, tags, owner, parentId, source, schedule, actions } = item
+  return {
+    title,
+    description,
+    priority: priority || 0,
+    tags: tags || [],
+    owner,
+    parentId,
+    source,
+    schedule,
+    actions: (actions || []).map(action => {
+      const { nextAt, nextPosition, lastSuccess, baseline, contextId, revision, ...config } = action
+      if (config.executorKind === 'reminder') delete config.payload
+      return config
+    }),
+  }
 }
 
 export const useScheduleStore = defineStore('schedule', () => {

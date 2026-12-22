@@ -145,6 +145,8 @@ export interface AgendaItem {
   version: number
   title: string
   description?: string
+  priority?: number
+  tags?: string[]
   owner: string
   parentId?: string
   source?: AgendaSource

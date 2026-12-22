@@ -40,6 +40,8 @@ type Item struct {
 	Version     int               `json:"version"`
 	Title       string            `json:"title"`
 	Description string            `json:"description,omitempty"`
+	Priority    int               `json:"priority,omitempty"`
+	Tags        []string          `json:"tags,omitempty"`
 	Owner       string            `json:"owner"`
 	ParentID    string            `json:"parentId,omitempty"`
 	Source      *Source           `json:"source,omitempty"`
@@ -154,6 +156,9 @@ func (item Item) Copy() Item {
 		item.Actions = []Action{}
 	} else {
 		item.Actions = slices.Clone(item.Actions)
+	}
+	if item.Tags != nil {
+		item.Tags = slices.Clone(item.Tags)
 	}
 	item.Exceptions = maps.Clone(item.Exceptions)
 	item.Changes = maps.Clone(item.Changes)

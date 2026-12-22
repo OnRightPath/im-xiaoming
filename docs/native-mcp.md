@@ -11,7 +11,7 @@
 | `knowledge_list`、`knowledge_create`、`knowledge_update`、`knowledge_delete` | 当前工作区的个人知识点。先查询获取 revision，仅限当前普通对话写入。删除会撤回知识点并隐藏依赖它的关联，保留历史。内置课程只读 |
 | `whiteboard_guide` | 按 kind 获取教学规范。独立白板页使用 studio，返回 NDJSON 规范 |
 | `whiteboard_render`、`whiteboard_update` | 在当前回复中追加白板或修订版。旧版本保留在日志中 |
-| `agenda_list`、`agenda_create`、`agenda_update`、`agenda_delete` | 当前工作区对话来源的个人事项和提醒。修改、完成、重新打开和删除需提供最新版本号。排除迁移任务和非提醒动作 |
+| `agenda_list`、`agenda_create`、`agenda_update`、`agenda_delete` | 用户全部个人日程事项与提醒，支持优先级、标签、子事项和单次例外改期。修改、完成、重开和删除需提供最新版本号。编辑时自动保留已有非提醒自动化动作且脱敏返回，禁止经 `agenda_delete` 删除带非提醒动作或迁移任务 |
 | `schedule_list`、`schedule_create`、`schedule_update`、`schedule_run`、`schedule_delete` | 本人当前工作区和当前 Agent 的独立对话任务。排除命令、复用会话和自动批准的任务。创建、更新使用五段 cron 与 IANA 时区，更新默认启用任务，可传 `enabled="false"` 暂停 |
 | `scratch_list`、`scratch_create`、`scratch_update`、`scratch_delete` | 当前工作区的笔记 |
 | `canvas_list`、`canvas_annotate`、`canvas_annotations`、`canvas_annotation_update`、`canvas_annotation_delete` | 列出当前工作区作品，查看、添加、编辑和删除批注 |

@@ -80,6 +80,93 @@ func TestNativeToolsWorkspace(t *testing.T) {
 	fields["version"] = "2"
 	_, err = svc.NativeTool(ctx, r, "agenda_delete", fields)
 	require.NoError(t, err)
+
+	// Manually created items (including those with non-reminder automation actions) are visible
+	// and editable via MCP for scheduling/organization while preserving automation payloads.
+	secretPayload := json.RawMessage(`{"prompt":"secret check","sessionMode":"new_thread"}`)
+	manualReceipt, err := sched.AgendaCommand(tc, "agenda.save", agenda.Command{
+		RequestID: "manual-item",
+		Item: agenda.Item{
+			Title:    "周会",
+			Priority: 2,
+			Tags:     []string{"团队"},
+			Schedule: agenda.Schedule{
+				Timezone: "Asia/Shanghai",
+				Slot:     agenda.Slot{Start: "2035-03-04T10:00", End: "2035-03-04T11:00"},
+				Repeat:   "weekly",
+				Every:    1,
+			},
+			Actions: []agenda.Action{{
+				Name:              "会前整理",
+				Enabled:           true,
+				ExecutorKind:      store.ExecutorKindAgentTurn,
+				ScheduleKind:      "relative",
+				Anchor:            "start",
+				OffsetMinutes:     -60,
+				Timezone:          "Asia/Shanghai",
+				MisfirePolicy:     store.MisfireRunOnce,
+				ConcurrencyPolicy: store.ConcurrencyForbid,
+				TimeoutSec:        600,
+				Payload:           secretPayload,
+			}},
+		},
+	})
+	require.NoError(t, err)
+	listed, err = svc.NativeTool(ctx, r, "agenda_list", map[string]string{"status": "active", "query": "团队"})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	manual := listed.([]agenda.Item)[0]
+	require.Equal(t, manualReceipt.ItemID, manual.ID)
+	require.Equal(t, 2, manual.Priority)
+	require.Equal(t, []string{"团队"}, manual.Tags)
+	require.Len(t, manual.Actions, 1)
+	require.Nil(t, manual.Actions[0].Payload)
+
+	// Updating priority/tags/reminder must preserve existing agent_turn action untouched.
+	_, err = svc.NativeTool(ctx, r, "agenda_update", map[string]string{
+		"itemId":   manual.ID,
+		"version":  "1",
+		"priority": "high",
+		"tags":     "团队,重要",
+		"reminder": "true",
+	})
+	require.NoError(t, err)
+	// Occurrence move on recurring item via MCP.
+	_, err = svc.NativeTool(ctx, r, "agenda_update", map[string]string{
+		"itemId":    manual.ID,
+		"version":   "2",
+		"operation": "move",
+		"position":  "0",
+		"start":     "2035-03-06T15:00",
+		"end":       "2035-03-06T16:00",
+	})
+	require.NoError(t, err)
+	stCheck, err := p.StateFor(tc.UserID)
+	require.NoError(t, err)
+	agSnap, _ := stCheck.AgendaSnapshot()
+	updatedManual := agSnap.Items[manual.ID]
+	require.Equal(t, 3, updatedManual.Priority)
+	require.Equal(t, []string{"团队", "重要"}, updatedManual.Tags)
+	require.Len(t, updatedManual.Actions, 2)
+	require.Equal(t, store.ExecutorKindAgentTurn, updatedManual.Actions[0].ExecutorKind)
+	require.JSONEq(t, string(secretPayload), string(updatedManual.Actions[0].Payload))
+	require.Equal(t, "2035-03-06T15:00", updatedManual.Exceptions[0].Slot.Start)
+	// Cannot delete item with non-reminder automation actions via agenda_delete.
+	_, err = svc.NativeTool(ctx, r, "agenda_delete", map[string]string{"itemId": manual.ID, "version": "3"})
+	require.Error(t, err)
+
+	// Creating child subtask with parentId and deleting leaf item works.
+	childRes, err := svc.NativeTool(ctx, r, "agenda_create", map[string]string{
+		"title":    "准备PPT",
+		"timezone": "Asia/Shanghai",
+		"parentId": manual.ID,
+		"priority": "low",
+		"tags":     "材料",
+	})
+	require.NoError(t, err)
+	childReceipt := childRes.(agenda.Receipt)
+	_, err = svc.NativeTool(ctx, r, "agenda_delete", map[string]string{"itemId": childReceipt.ItemID, "version": "1"})
+	require.NoError(t, err)
 	lookup := native.Call{Name: "knowledge_lookup", Arguments: json.RawMessage(`{"query":"反向传播"}`)}
 	tool, args, err := lookup.Parse()
 	require.NoError(t, err)

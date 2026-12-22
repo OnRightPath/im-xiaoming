@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -34,6 +35,15 @@ func (state State) Edit(kind string, cmd Command, now time.Time) (*Item, error) 
 		if item.Title == "" || len(item.Title) > 1024 || len(draft.Description) > 65536 || len(draft.Actions) > 32 {
 			return nil, errors.New("请检查事项标题、说明长度和动作数量")
 		}
+		if draft.Priority < 0 || draft.Priority > 3 {
+			return nil, errors.New("优先级无效")
+		}
+		tags, err := normalizeTags(draft.Tags)
+		if err != nil {
+			return nil, err
+		}
+		item.Priority = draft.Priority
+		item.Tags = tags
 		item.Description, item.Owner, item.ParentID = draft.Description, draft.Owner, draft.ParentID
 		if item.Owner == "" {
 			item.Owner = "me"
@@ -104,4 +114,33 @@ func (state State) Edit(kind string, cmd Command, now time.Time) (*Item, error) 
 	item.Version++
 	item.UpdatedAt = now
 	return &item, nil
+}
+
+func normalizeTags(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		tag := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entry), "#"))
+		if tag == "" {
+			continue
+		}
+		if utf8.RuneCountInString(tag) > 32 {
+			return nil, errors.New("单个标签不能超过 32 个字符")
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+		if len(out) > 12 {
+			return nil, errors.New("标签数量不能超过 12 个")
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }

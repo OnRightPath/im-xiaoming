@@ -66,3 +66,33 @@ func TestWallClockDSTAndAfterCompletion(t *testing.T) {
 	require.Equal(t, "2027-11-09T12:00", item.Schedule.Slot.Due)
 	require.Len(t, item.Window(fall, fall.AddDate(0, 1, 0)), 2)
 }
+
+func TestPriorityAndTagsValidation(t *testing.T) {
+	state := NewState()
+	now := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	item, err := state.Edit("agenda.save", Command{
+		Item: Item{
+			Title:    "需求评审",
+			Priority: 3,
+			Tags:     []string{" #工作 ", "产品", "工作", ""},
+			Schedule: Schedule{Timezone: "Asia/Shanghai"},
+		},
+	}, now)
+	require.NoError(t, err)
+	require.Equal(t, 3, item.Priority)
+	require.Equal(t, []string{"工作", "产品"}, item.Tags)
+
+	_, err = state.Edit("agenda.save", Command{
+		Item: Item{Title: "bad prio", Priority: 4, Schedule: Schedule{Timezone: "UTC"}},
+	}, now)
+	require.Error(t, err)
+
+	tooMany := make([]string, 13)
+	for i := range tooMany {
+		tooMany[i] = string(rune('a' + i))
+	}
+	_, err = state.Edit("agenda.save", Command{
+		Item: Item{Title: "too many tags", Tags: tooMany, Schedule: Schedule{Timezone: "UTC"}},
+	}, now)
+	require.Error(t, err)
+}

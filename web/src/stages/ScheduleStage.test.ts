@@ -18,6 +18,7 @@ vi.mock('@/kernel/protocol', () => ({
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.resetAllMocks()
+  Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1280 })
   vi.mocked(apiGet).mockResolvedValue({ entries: [], seq: 0 })
   vi.mocked(dispatchCommand).mockResolvedValue({ receipt: { itemId: 'created', version: 1 } })
 })
@@ -98,10 +99,16 @@ it('projects approvals into the run, advancing the global cursor without dialogu
   expect(state.threads).toEqual([])
 })
 
-it('parses local plans, finds overlaps and suggests an unoccupied slot', () => {
+it('parses local plans with priority, tags, ranges, overlaps and free slots', () => {
   const now = new Date(2027, 0, 4, 8)
   expect(parsePlan('下周三下午三点半组会', now)?.slot.start).toBe('2027-01-13T15:30')
   expect(parsePlan('明天截止论文', now)?.slot.due).toBe('2027-01-05')
+  const rich = parsePlan('明天 14:00-15:30 产品评审 !高 #工作 #迭代', now)
+  expect(rich?.title).toBe('产品评审')
+  expect(rich?.slot.start).toBe('2027-01-05T14:00')
+  expect(rich?.slot.end).toBe('2027-01-05T15:30')
+  expect(rich?.priority).toBe(3)
+  expect(rich?.tags).toEqual(['工作', '迭代'])
   const times = [[9, 11], [10, 12]].map(([from, until]) => ({
     at: new Date(2027, 0, 4, from).toISOString(), end: new Date(2027, 0, 4, until).toISOString(),
   })) as AgendaEntry[]
@@ -110,14 +117,105 @@ it('parses local plans, finds overlaps and suggests an unoccupied slot', () => {
   expect(suggestSlot(times, now, 30, '2027-01-04T11:30')).toBeUndefined()
 })
 
-it('hands scheduling requests to dialogue without saving or opening a form', async () => {
-  useStageStore().openSchedule({ text: '明天下午三点提醒我组会' })
+it('supports full manual CRUD via quick-add, checkbox complete, inline edit, and delete', async () => {
+  const studio = useStudioStore()
+  const item = {
+    ...newItem({ text: '写周报' }),
+    id: 'item-1',
+    version: 1,
+    priority: 1,
+    tags: ['日常'],
+    schedule: { timezone: 'Asia/Shanghai', repeat: '', every: 1, slot: { start: new Date().toISOString().slice(0, 10) } },
+  }
+  studio.projected.agenda.items[item.id] = item
+  vi.mocked(apiGet).mockResolvedValue({
+    seq: 1,
+    entries: [{ itemId: item.id, position: 0, slot: item.schedule.slot, at: new Date().toISOString() }],
+  })
+
   const view = mount(ScheduleStage)
   await flushPromises()
-  expect(useStudioStore().quoteInsert).toContain('明天下午三点提醒我组会')
-  expect(view.find('input,textarea,select').exists()).toBe(false)
-  expect(view.text()).not.toContain('新建事项')
+
+  // 1. Quick-add with NLP priority and tag
+  const quickInput = view.get('.sch-quick-input')
+  await quickInput.setValue('明天下午3点 产品评审 !高 #工作')
+  await view.get('.sch-quick-box').trigger('submit')
+  await flushPromises()
+  expect(dispatchCommand).toHaveBeenCalledWith(
+    'agenda.save',
+    expect.objectContaining({
+      item: expect.objectContaining({
+        title: '产品评审',
+        priority: 3,
+        tags: ['工作'],
+      }),
+    }),
+  )
+
+  // 2. Complete via checkbox
+  await view.get('.sch-row .prio-check').trigger('click')
+  await flushPromises()
+  expect(dispatchCommand).toHaveBeenCalledWith(
+    'agenda.complete',
+    expect.objectContaining({ itemId: 'item-1', version: 1 }),
+  )
+
+  // 3. Select item, edit title inline, and delete with confirmation
+  await view.get('.open-item').trigger('click')
+  const titleEdit = view.get('.sch-title-edit')
+  await titleEdit.setValue('写完整周报')
+  await titleEdit.trigger('blur')
+  await flushPromises()
+  expect(dispatchCommand).toHaveBeenCalledWith(
+    'agenda.save',
+    expect.objectContaining({
+      itemId: 'item-1',
+      item: expect.objectContaining({ title: '写完整周报' }),
+    }),
+  )
+
+  await view.get('button[title="删除事项"]').trigger('click')
+  await view.get('.sch-danger-pill').trigger('click')
+  await flushPromises()
+  expect(dispatchCommand).toHaveBeenCalledWith(
+    'agenda.delete',
+    expect.objectContaining({ itemId: 'item-1', version: 1 }),
+  )
+  view.unmount()
+})
+
+it('prefills quick-add on seed and opens desktop AI companion side-by-side without closing schedule', async () => {
+  const stage = useStageStore()
+  const studio = useStudioStore()
+  stage.openSchedule({ text: '明天下午三点提醒我组会' })
+  const view = mount(ScheduleStage)
+  await flushPromises()
+
+  expect((view.get('.sch-quick-input').element as HTMLInputElement).value).toContain('组会')
   expect(dispatchCommand).not.toHaveBeenCalled()
+
+  // Trigger AI scheduling workflow -> opens companion dialogue while keeping schedule open
+  await view.get('.sch-ai-pill').trigger('click')
+  expect(studio.quoteInsert).toContain('agenda_list')
+  expect(stage.activeSpoke).toBe('schedule')
+  expect(stage.companionOpen).toBe(true)
+  view.unmount()
+})
+
+it('switches between calendar month, week, day and agenda sub-views cleanly', async () => {
+  const view = mount(ScheduleStage)
+  await flushPromises()
+  await view.get('[data-view-id="calendar"]').trigger('click')
+  await flushPromises()
+  expect(view.find('.sch-month-grid').exists()).toBe(true)
+
+  const tabs = view.findAll('.sch-seg-cal button')
+  await tabs[1].trigger('click') // week
+  expect(view.find('.sch-hours-grid').exists()).toBe(true)
+  await tabs[2].trigger('click') // day
+  expect(view.find('.sch-hours-grid').exists()).toBe(true)
+  await tabs[3].trigger('click') // agenda
+  expect(view.find('.sch-agenda-stream').exists()).toBe(true)
   view.unmount()
 })
 
