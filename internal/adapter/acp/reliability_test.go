@@ -301,7 +301,11 @@ func TestACPHelperProcess(t *testing.T) {
 
 			switch mode {
 			case "agy-denied":
-				for _, text := range []string{promptText, "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission\n"} {
+				warning := "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission\n"
+				if promptText == "expired" {
+					promptText, warning = "denied", "\n⚠ Authentication expired. Please log back in.\n"
+				}
+				for _, text := range []string{promptText, warning} {
 					if text != "denied" {
 						send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
 							"sessionId": p.SessionID, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": text}},
@@ -1332,6 +1336,9 @@ func TestAgyPermissionDeniedInEndTurn(t *testing.T) {
 	req := actor.RunRequest{Tenant: tc, ThreadID: "agy", Agent: ag, CWD: tc.WorkspaceRoot, Profile: actor.ProfileChat, Prompt: "denied"}
 	_, err := a.RunTurn(ctx, req)
 	require.ErrorContains(t, err, "403 PERMISSION_DENIED")
+	req.Prompt = "expired"
+	_, err = a.RunTurn(ctx, req)
+	require.ErrorContains(t, err, "登录已过期")
 	req.Prompt = "The message you quoted is:"
 	_, err = a.RunTurn(ctx, req)
 	require.NoError(t, err)

@@ -70,6 +70,7 @@ func (c *connClient) SessionUpdate(_ context.Context, n sdk.SessionNotification)
 		if curTurn.req.Agent != nil && curTurn.req.Agent.Backend == "antigravity" && strings.TrimSpace(txt) != "" {
 			curTurn.mu.Lock()
 			curTurn.agyDenied = !curTurn.agyHasText && strings.TrimSpace(txt) == "⚠ PERMISSION_DENIED (code 403): The caller does not have permission"
+			curTurn.agyExpired = !curTurn.agyHasText && strings.TrimSpace(txt) == "⚠ Authentication expired. Please log back in."
 			curTurn.agyHasText = true
 			curTurn.mu.Unlock()
 		}

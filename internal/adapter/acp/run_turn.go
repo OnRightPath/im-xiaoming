@@ -306,6 +306,9 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 	c.flushStream()
 	if err == nil && stopReason == "end_turn" && req.Agent.Backend == "antigravity" && resp.Usage == nil {
 		turn.mu.Lock()
+		if turn.agyExpired {
+			err = errors.New("Antigravity 登录已过期")
+		}
 		if turn.agyDenied {
 			err = errors.New("Antigravity 拒绝了模型请求（403 PERMISSION_DENIED），请检查账号授权和模型权限")
 		}

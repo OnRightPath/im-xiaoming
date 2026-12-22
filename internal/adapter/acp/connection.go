@@ -29,6 +29,7 @@ type turnTrack struct {
 	req              actor.RunRequest
 	agyHasText       bool
 	agyDenied        bool
+	agyExpired       bool
 	planToolCalls    map[string]string
 	lastPlan         []sdk.PlanEntry
 	codexPlan        *codexPlanStream

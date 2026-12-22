@@ -325,7 +325,7 @@ func TestSharedAgyUnifiedSession(t *testing.T) {
 	}
 	checkToken("old")
 	require.Equal(t, first, syncLogin())
-	writeLogin(t, home, unified, fmt.Sprintf(body, "old", time.Now().Add(-time.Minute).Format(time.RFC3339)))
+	writeLogin(t, home, unified, fmt.Sprintf(body, "old", time.Now().Add(4*time.Minute+55*time.Second).Format(time.RFC3339)))
 	a.refreshHost = func(context.Context, string, *store.AgentRecord) {
 		writeLogin(t, home, unified, fmt.Sprintf(body, "new", time.Now().Add(time.Hour).Format(time.RFC3339)))
 	}

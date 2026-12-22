@@ -176,6 +176,10 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 				root, _ := doc.(map[string]any)
 				token, _ := root["token"].(map[string]any)
 				refresh, _ := token["refresh_token"].(string)
+				// agy tries to refresh five minutes before expiry. Only the host can do so.
+				if deadline := tokenDeadline(token); refresh != "" && !deadline.IsZero() && deadline.Sub(now) <= 5*time.Minute {
+					s.renew = true
+				}
 				s.project(doc, now, false)
 				if root["unified"] == true && refresh != "" {
 					token["refresh_token"] = "managed-by-host"
