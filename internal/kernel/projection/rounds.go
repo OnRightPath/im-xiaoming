@@ -117,7 +117,7 @@ func (s *TenantState) RetryMessage(threadID, id string) (UserMessage, bool) {
 	defer s.mu.RUnlock()
 	for round, targets := range DialogueRounds(s.Turns[threadID]) {
 		if t := round[0]; t.ID == id && t.Role == "user" {
-			return UserMessage{PracticeAgent: t.PracticeAgent, PracticeWorkspace: t.PracticeWorkspace, AccessID: t.AccessID, Content: t.Content, IsolatedTargets: targets}, true
+			return UserMessage{AccessID: t.AccessID, Content: t.Content, IsolatedTargets: targets}, true
 		}
 	}
 	return UserMessage{}, false

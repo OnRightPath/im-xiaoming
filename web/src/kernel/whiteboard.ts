@@ -2,7 +2,7 @@
  * Next-Gen Streaming Whiteboard Block Parser
  * Supports:
  * 1. Native NDJSON teaching blocks (vibe-learning protocol + 10x extensions:
- *    draw, steps, compare, formula, instance, cause, analogy, quiz) with
+ *    draw, steps, compare, formula, instance, cause, analogy, interactive) with
  *    live partial-JSON repair so text and SVG draw progressively while streaming!
  * 2. Legacy/inline <im-xiaoming-whiteboard>...</im-xiaoming-whiteboard> tags in normal chat.
  */
@@ -319,34 +319,4 @@ export function extractVisualContinuity(contents: string[]): VisualContinuityIte
     }
   }
   return out
-}
-
-/**
- * Extracts a concise plain-text teaching summary of assistant turns for Feynman retell grading.
- */
-export function extractTeachingSummary(contents: string[]): string {
-  const parts: string[] = []
-  for (const raw of contents) {
-    const segs = splitTurnSegments(raw, false)
-    for (const s of segs) {
-      if (s.type === 'markdown') {
-        parts.push(s.text)
-      } else if (s.type === 'whiteboard') {
-        const d = s.data
-        const lines: string[] = [`[图示「${d.title}」${d.alt ? `：${d.alt}` : ''}]`]
-        if (d.steps.length) {
-          d.steps.forEach((st, idx) => {
-            const txt = st.say || st.md || st.title || ''
-            if (txt) lines.push(`第 ${idx + 1} 步：${txt}`)
-          })
-        }
-        if (d.bottom) lines.push(`结论：${d.bottom}`)
-        if (d.read) lines.push(`公式解读：${d.read}`)
-        if (d.flip) lines.push(`反事实：${d.flip}`)
-        if (d.breaks) lines.push(`类比边界：${d.breaks}`)
-        parts.push(lines.join('\n'))
-      }
-    }
-  }
-  return parts.join('\n\n')
 }

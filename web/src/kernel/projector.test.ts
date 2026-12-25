@@ -48,7 +48,7 @@ describe('Event-Sourced Client Projector', () => {
     expect(state.usage.tokensTotal).toBe(0)
   })
 
-  it('deterministically projects thread, streaming turn, snapshot, anchor, and learn events', () => {
+  it('deterministically projects thread, streaming turn, snapshot, anchor,', () => {
     const state = createEmptyState()
     const ts = new Date().toISOString()
 

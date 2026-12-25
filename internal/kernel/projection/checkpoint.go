@@ -8,24 +8,23 @@ import (
 )
 
 type checkpointDoc struct {
-	Agenda             agenda.State               `json:"agenda"`
-	LastRemoval        uint64                     `json:"lastRemoval,omitempty"`
-	LastSeq            uint64                     `json:"lastSeq"`
-	Workspaces         map[string]*WorkspaceView  `json:"workspaces"`
-	Threads            map[string]*ThreadView     `json:"threads"`
-	Turns              map[string][]*TurnView     `json:"turns"`
-	AwaitingStart      map[string]string          `json:"awaitingStart,omitempty"`
-	Artifacts          map[string]*ArtifactView   `json:"artifacts"`
-	Anchors            map[string]*AnchorView     `json:"anchors"`
-	Scratches          map[string]*ScratchView    `json:"scratches,omitempty"`
-	LearnTopics        map[string]*LearnTopicView `json:"learnTopics"`
-	Snapshots          []*SnapshotView            `json:"snapshots"`
-	RecentUsage        []UsageEntry               `json:"recentUsage"`
-	UsageTotalCost     float64                    `json:"usageTotalCost"`
-	UsageTotalTokens   int64                      `json:"usageTotalTokens"`
-	UsageUnknownTokens int64                      `json:"usageUnknownTokens"`
-	UsageUnpriced      int64                      `json:"usageUnpriced"`
-	UsageTotalTurns    int64                      `json:"usageTotalTurns"`
+	Agenda             agenda.State              `json:"agenda"`
+	LastRemoval        uint64                    `json:"lastRemoval,omitempty"`
+	LastSeq            uint64                    `json:"lastSeq"`
+	Workspaces         map[string]*WorkspaceView `json:"workspaces"`
+	Threads            map[string]*ThreadView    `json:"threads"`
+	Turns              map[string][]*TurnView    `json:"turns"`
+	AwaitingStart      map[string]string         `json:"awaitingStart,omitempty"`
+	Artifacts          map[string]*ArtifactView  `json:"artifacts"`
+	Anchors            map[string]*AnchorView    `json:"anchors"`
+	Scratches          map[string]*ScratchView   `json:"scratches,omitempty"`
+	Snapshots          []*SnapshotView           `json:"snapshots"`
+	RecentUsage        []UsageEntry              `json:"recentUsage"`
+	UsageTotalCost     float64                   `json:"usageTotalCost"`
+	UsageTotalTokens   int64                     `json:"usageTotalTokens"`
+	UsageUnknownTokens int64                     `json:"usageUnknownTokens"`
+	UsageUnpriced      int64                     `json:"usageUnpriced"`
+	UsageTotalTurns    int64                     `json:"usageTotalTurns"`
 }
 
 func hasNilEntry[T any](items map[string]*T) bool {
@@ -51,7 +50,7 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 	// A matching sequence alone cannot make a structurally corrupt snapshot
 	// safe for bootstrap, orphan recovery or timeline lookups. Fall back to replay.
 	if hasNilEntry(doc.Workspaces) || hasNilEntry(doc.Threads) || hasNilEntry(doc.Artifacts) ||
-		hasNilEntry(doc.Anchors) || hasNilEntry(doc.Scratches) || hasNilEntry(doc.LearnTopics) {
+		hasNilEntry(doc.Anchors) || hasNilEntry(doc.Scratches) {
 		return nil, fmt.Errorf("checkpoint contains null entity")
 	}
 	for _, snap := range doc.Snapshots {
@@ -94,9 +93,6 @@ func decodeValidatedCheckpoint(raw []byte, headerSeq, journalMaxSeq uint64) (*Te
 	}
 	if doc.Scratches != nil {
 		tmp.Scratches = doc.Scratches
-	}
-	if doc.LearnTopics != nil {
-		tmp.LearnTopics = doc.LearnTopics
 	}
 	tmp.Snapshots = doc.Snapshots
 	tmp.RecentUsage = doc.RecentUsage
@@ -146,7 +142,6 @@ func (s *TenantState) installFromLocked(src *TenantState) {
 	s.Anchors = src.Anchors
 	s.agenda = src.agenda
 	s.Scratches = src.Scratches
-	s.LearnTopics = src.LearnTopics
 	s.Snapshots = src.Snapshots
 	s.RecentUsage = src.RecentUsage
 	s.UsageTotalCost = src.UsageTotalCost
@@ -190,10 +185,6 @@ func (s *TenantState) marshalCheckpoint() (uint64, []byte, error) {
 	for k, sc := range s.Scratches {
 		scratches[k] = sc.clone()
 	}
-	topics := make(map[string]*LearnTopicView, len(s.LearnTopics))
-	for k, l := range s.LearnTopics {
-		topics[k] = l.clone()
-	}
 	snapshots := make([]*SnapshotView, len(s.Snapshots))
 	for i, sn := range s.Snapshots {
 		snapshots[i] = sn.clone()
@@ -217,7 +208,6 @@ func (s *TenantState) marshalCheckpoint() (uint64, []byte, error) {
 		Artifacts:          artifacts,
 		Anchors:            anchors,
 		Scratches:          scratches,
-		LearnTopics:        topics,
 		Snapshots:          snapshots,
 		RecentUsage:        recentUsage,
 		UsageTotalCost:     s.UsageTotalCost,

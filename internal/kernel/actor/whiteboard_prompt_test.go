@@ -28,7 +28,6 @@ func TestWhiteboardGuideOnDemand(t *testing.T) {
 		"--marker",
 		"--accent-soft",
 		"\"kind\":\"compare\"",
-		"\"kind\":\"quiz\"",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected upgraded inline whiteboard guide to contain %q", want)
@@ -79,25 +78,8 @@ func TestBuildFreshSessionPrompt_VisualContinuityKeepsHistoryOnly(t *testing.T) 
 	}
 }
 
-func TestWhiteboardTeachingWithGraphContext(t *testing.T) {
-	for _, kind := range []string{"", "studio", "graph"} {
-		guide, err := WhiteboardGuide(kind)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range []string{"从一个具体例子讲起", "才用 graph 作主图", `"kind":"graph"`} {
-			if !strings.Contains(guide, want) {
-				t.Errorf("guide %q missing %q", kind, want)
-			}
-		}
-		if kind == "graph" && !strings.Contains(guide, "board 仅供参考") {
-			t.Error("a course lookup should not automatically render a graph")
-		}
-	}
-}
-
 func TestWhiteboardMCPFormats(t *testing.T) {
-	for _, kind := range []string{"steps", "draw", "interactive", "quiz", "formula", "instance", "compare", "cause", "analogy", "graph", "studio"} {
+	for _, kind := range []string{"steps", "draw", "interactive", "formula", "instance", "compare", "cause", "analogy", "studio"} {
 		guide, err := WhiteboardGuide(kind)
 		if err != nil || !strings.Contains(guide, whiteboardTeaching) {
 			t.Fatalf("missing guide %q: %v", kind, err)
@@ -114,5 +96,16 @@ func TestWhiteboardMCPFormats(t *testing.T) {
 	}
 	if _, err := BoardText("x", "interactive", "</im-xiaoming-whiteboard>"); err == nil {
 		t.Fatal("unexpected outer tag")
+	}
+}
+
+func TestWhiteboardRejectsRetiredViews(t *testing.T) {
+	for _, kind := range []string{"graph", "quiz"} {
+		if _, err := WhiteboardGuide(kind); err == nil {
+			t.Errorf("unexpected guide for %s", kind)
+		}
+		if _, err := BoardText("", kind, `{"kind":"`+kind+`"}`); err == nil {
+			t.Errorf("unexpected board for %s", kind)
+		}
 	}
 }

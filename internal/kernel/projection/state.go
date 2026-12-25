@@ -47,7 +47,6 @@ type TenantState struct {
 	Artifacts          map[string]*ArtifactView
 	Anchors            map[string]*AnchorView
 	Scratches          map[string]*ScratchView
-	LearnTopics        map[string]*LearnTopicView
 	Snapshots          []*SnapshotView
 	RecentUsage        []UsageEntry // bounded to rolling 24h window
 	UsageTotalCost     float64
@@ -68,7 +67,6 @@ func newTenantState() *TenantState {
 		Anchors:       make(map[string]*AnchorView),
 		agenda:        agenda.NewState(),
 		Scratches:     make(map[string]*ScratchView),
-		LearnTopics:   make(map[string]*LearnTopicView),
 	}
 	st.touch()
 	return st
@@ -228,10 +226,6 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 		scratchList = append(scratchList, sc.clone())
 	}
 	sort.Slice(scratchList, func(i, j int) bool { return scratchList[i].UpdatedAt.After(scratchList[j].UpdatedAt) })
-	learnList := make([]*LearnTopicView, 0, len(s.LearnTopics))
-	for _, l := range s.LearnTopics {
-		learnList = append(learnList, l.clone())
-	}
 	snaps := make([]*SnapshotView, 0, len(s.Snapshots))
 	for _, sn := range s.Snapshots {
 		snaps = append(snaps, sn.cloneSlim())
@@ -252,21 +246,10 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 		Artifacts:        artList,
 		Anchors:          ancList,
 		Scratches:        scratchList,
-		LearnTopics:      learnList,
 		Snapshots:        snaps,
 		Usage:            s.usageSummaryLocked(),
 		RecentUsage:      recentUsage,
 	}
-}
-
-func (s *TenantState) PracticeScope(id string) (WorkspaceView, uint64, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	ws := s.Workspaces[id]
-	if ws == nil || ws.Archived {
-		return WorkspaceView{}, s.LastSeq, false
-	}
-	return *ws, s.LastSeq, true
 }
 
 func (s *TenantState) GetWorkspace(id string) (*WorkspaceView, bool) {
@@ -391,16 +374,6 @@ func (s *TenantState) GetAnchor(id string) (*AnchorView, bool) {
 		return nil, false
 	}
 	return a.clone(), true
-}
-
-func (s *TenantState) GetLearnTopic(id string) (*LearnTopicView, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	t, ok := s.LearnTopics[id]
-	if !ok {
-		return nil, false
-	}
-	return t.clone(), true
 }
 
 func (s *TenantState) UsageSummary() UsageSummary {

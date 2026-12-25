@@ -3,31 +3,24 @@ import { t as tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   ArrowUp,
-  Brain,
-  CalendarPlus,
   ChevronDown,
   ExternalLink,
-  Eye,
-  EyeOff,
-  HelpCircle,
   Lightbulb,
   Sliders,
   Sparkles,
   Square,
   X,
 } from 'lucide-vue-next'
-import { discard, episodeStep, returnToTask, type TaskSession } from '@/learning/episode'
+import { returnToTask } from '@/stores/whiteboardOrigin'
 import { dispatchCommand } from '@/kernel/protocol'
-import { extractTeachingSummary, extractVisualContinuity } from '@/kernel/whiteboard'
+import { extractVisualContinuity } from '@/kernel/whiteboard'
 import {
   buildFollowUpWhiteboardPrompt,
   buildInitialWhiteboardPrompt,
-  buildRetellWhiteboardPrompt,
 } from '@/kernel/whiteboardSpec'
 import WhiteboardPath from '@/thread/WhiteboardPath.vue'
 import { provideWhiteboardLesson } from '@/kernel/whiteboardLesson'
 import EventTurn from '@/thread/EventTurn.vue'
-import { dayOf, shiftDay } from './schedule/planning'
 import { makeClientId } from '@/stores/threadModule'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -39,18 +32,15 @@ const studio = useStudioStore()
 const stage = useStageStore()
 
 let pending: { threadId: string; content: string; clientId: string } | undefined
-async function sendBoard(threadId: string, content: string, recipient?: { practiceAgent: string; practiceWorkspace: string }) {
+async function sendBoard(threadId: string, content: string) {
   if (pending?.threadId !== threadId || pending.content !== content) pending = { threadId, content, clientId: makeClientId() }
   const message = pending
-  await dispatchCommand('thread.send', { ...message, ...recipient, interrupt: false })
+  await dispatchCommand('thread.send', { ...message, interrupt: false })
   if (pending === message) pending = undefined
 }
 
 const wbThreadId = ref('')
 const draft = ref('')
-const retellMode = ref(false)
-const retellStartIdx = ref(0)
-const peekOriginal = ref(false)
 const quoteExpanded = ref(false)
 const modesOpen = ref(false)
 const modesAnchorEl = ref<HTMLElement | null>(null)
@@ -58,51 +48,12 @@ const inputEl = ref<HTMLTextAreaElement | null>(null)
 const busy = ref(false)
 const sending = ref(false)
 let disposed = false
-const session = ref<TaskSession>()
 const returning = ref(false)
-const taskActions = [
-  ['quick', '直接说结论'], ['derive', '让我推一步'], ['clarify', '核对前提'], ['check', '换条件试试'], ['explore', '比较两种解释'],
-]
-
-
-async function requestHelp(intent: string) {
-  const seen = session.value
-  if (!seen || busy.value || sending.value || returning.value || wbThread.value?.running) return
-  sending.value = true
-  try {
-    const updated = await episodeStep(seen.workspaceId, 'propose', seen.episode, { intent })
-    if (disposed || session.value !== seen) return
-    session.value = updated
-    const question = updated.prompt
-    if (!question) return
-    const continuity = extractVisualContinuity(wbTurns.value.filter(t => t.role === 'assistant').map(t => t.content || ''))
-    await sendBoard(wbThreadId.value, buildFollowUpWhiteboardPrompt({ question, continuity, currentTopic: lesson.current.value }))
-  } catch (e: unknown) {
-    if (!disposed) studio.setError(extractErrorMessage(e, tr('操作失败')))
-  } finally { sending.value = false }
-}
-
 async function resumeTask() {
   const seed = stage.whiteboardSeed
   if (!seed?.origin || !seed.workspaceId || returning.value || sending.value) return
   returning.value = true
-  const seen = session.value
   try {
-    let resumed: TaskSession | undefined
-    if (seen) {
-      try {
-        const last = wbTurns.value.at(-1)
-        const reply = last?.role === 'assistant' && last.status === 'done' ? last.id : undefined
-        resumed = await episodeStep(seed.workspaceId, 'resume', seen.episode, { topic: lesson.current.value?.slice(0, 60), reply })
-      } catch (e: unknown) {
-        studio.setError(extractErrorMessage(e, tr('操作失败')))
-      }
-    }
-    if (disposed || seed.nonce !== stage.whiteboardSeed?.nonce) return
-    if (resumed) {
-      session.value = undefined
-      stage.taskSession = resumed
-    }
     await returnToTask(studio, stage, seed.workspaceId, seed.origin)
   } finally { returning.value = false }
 }
@@ -117,7 +68,7 @@ const scrollEl = ref<HTMLElement | null>(null)
 let followNewTurn = false
 const lesson = provideWhiteboardLesson(
   wbTurns,
-  computed(() => Boolean(busy.value || sending.value || wbThread.value?.running || retellMode.value)),
+  computed(() => Boolean(busy.value || sending.value || wbThread.value?.running)),
   async prompt => {
     const threadId = wbThreadId.value
     sending.value = true
@@ -138,8 +89,6 @@ watch(() => wbTurns.value.at(-1)?.id, () => {
 }, { flush: 'post' })
 
 const visibleTurns = computed(() => wbTurns.value.slice(1))
-const preRetellTurns = computed(() => visibleTurns.value.slice(0, retellStartIdx.value))
-const retellTurns = computed(() => visibleTurns.value.slice(retellStartIdx.value))
 
 const { scheduleResize, resetHeight } = useAutoResizeTextarea(inputEl, 160)
 
@@ -159,14 +108,10 @@ async function launchSeed() {
   const seed = stage.whiteboardSeed
   if (!seed?.quote) return
   const launchNonce = seed.nonce
-  if (session.value) discard(session.value)
-  session.value = undefined
   returning.value = false
   wbThreadId.value = ''
   sending.value = false
   busy.value = true
-  retellMode.value = false
-  peekOriginal.value = false
   quoteExpanded.value = false
   try {
     if (seed.threadId) {
@@ -177,7 +122,6 @@ async function launchSeed() {
     const wsId = studio.activeWorkspace?.id || 'ws-default'
     if (seed.workspaceId && seed.workspaceId !== wsId) return
     const agentId = studio.activeThread?.agentId || studio.draftAgentId
-    if (seed.practiceAgent && seed.practiceAgent !== agentId) throw new Error(tr('学习资料已变化，请重新核对。'))
     if (!agentId) throw new Error(tr('请先选择讲解的 Agent'))
     const ag = studio.agents.find((a) => a.id === agentId)
     const agPref = agentId ? studio.getAgentPref(agentId) : {}
@@ -194,25 +138,12 @@ async function launchSeed() {
     })
     if (disposed || !createdId || stage.whiteboardSeed?.nonce !== launchNonce) return
     wbThreadId.value = createdId
-    if (seed.origin && seed.workspaceId && !stage.taskSession && !seed.origin.path?.startsWith('/')) {
-      try {
-        const opened = await episodeStep(wsId, 'start', undefined, { board: createdId, origin: seed.origin })
-        if (disposed || stage.whiteboardSeed?.nonce !== launchNonce || studio.activeWorkspaceId !== wsId) {
-          discard(opened)
-          return
-        }
-        session.value = opened
-      } catch (e: unknown) {
-        if (disposed || stage.whiteboardSeed?.nonce !== launchNonce || studio.activeWorkspaceId !== wsId) return
-        studio.setError(extractErrorMessage(e, tr('操作失败')))
-      }
-    }
     const prompt = buildInitialWhiteboardPrompt({
       quote: seed.quote,
       surroundingContext: seed.surroundingContext,
       sourceTitle: seed.sourceTitle,
     })
-    await sendBoard(createdId, prompt, seed.practiceAgent ? { practiceAgent: seed.practiceAgent, practiceWorkspace: wsId } : undefined)
+    await sendBoard(createdId, prompt)
   } catch (e: unknown) {
     if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(extractErrorMessage(e, tr('操作失败')))
   } finally {
@@ -222,7 +153,7 @@ async function launchSeed() {
   }
 }
 
-async function sendFollowUp(question: string, mode: 'normal' | 'quiz' | 'analogy' | 'interactive' = 'normal') {
+async function sendFollowUp(question: string, mode: 'normal' | 'analogy' | 'interactive' = 'normal') {
   modesOpen.value = false
   if (busy.value || sending.value || !wbThreadId.value || !question.trim()) return false
   const threadId = wbThreadId.value
@@ -230,19 +161,12 @@ async function sendFollowUp(question: string, mode: 'normal' | 'quiz' | 'analogy
     .filter((t) => t.role === 'assistant' && t.content)
     .map((t) => t.content)
   const continuity = extractVisualContinuity(assistantContents)
-  const prompt = retellMode.value && mode === 'normal'
-    ? buildRetellWhiteboardPrompt({
-        originalSummary: extractTeachingSummary(assistantContents),
-        learnerRetell: question.trim(),
-        observe: !!session.value,
-        continuity,
-      })
-    : buildFollowUpWhiteboardPrompt({
-        question: question.trim(),
-        currentTopic: lesson.current.value,
-        continuity,
-        mode,
-      })
+  const prompt = buildFollowUpWhiteboardPrompt({
+    question: question.trim(),
+    currentTopic: lesson.current.value,
+    continuity,
+    mode,
+  })
   sending.value = true
   try {
     await sendBoard(threadId, prompt)
@@ -269,18 +193,6 @@ function onInputKeydown(e: KeyboardEvent) {
     if (isCoarsePointer()) return
     e.preventDefault()
     void submitDraft()
-  }
-}
-
-function toggleRetell() {
-  modesOpen.value = false
-  if (!retellMode.value) {
-    retellStartIdx.value = visibleTurns.value.length
-    retellMode.value = true
-    peekOriginal.value = false
-    void nextTick(() => inputEl.value?.focus())
-  } else {
-    retellMode.value = false
   }
 }
 
@@ -320,7 +232,6 @@ watch(modesOpen, (open) => {
 
 onBeforeUnmount(() => {
   disposed = true
-  if (session.value) discard(session.value)
   setDismissListener(false)
 })
 
@@ -340,18 +251,6 @@ watch(
         <Sparkles :size="14" class="wb-ic" />
         <span class="wb-title">{{ tr("白板讲解") }}</span>
 
-        <button
-          v-if="visibleTurns.length"
-          type="button"
-          class="lens-tab wb-quiet-pill"
-          :class="{ active: retellMode }"
-          :title="tr('闭卷用自己的话复述，AI 画出你的模型并纠偏')"
-          @click="toggleRetell"
-        >
-          <Brain :size="12.5" />
-          <span>{{ retellMode ? tr("退出复述") : tr("费曼复述") }}</span>
-        </button>
-
         <div v-if="visibleTurns.length" ref="modesAnchorEl" class="wb-modes-anchor">
           <button
             type="button"
@@ -364,25 +263,6 @@ watch(
           </button>
 
           <div v-if="modesOpen" class="popover-menu wb-modes-menu">
-            <button type="button" class="popover-item" @click="modesOpen = false; stage.practiceSeed = {
-              workspaceId: wbThread?.workspaceId || studio.activeWorkspaceId, threadId: wbThreadId, topic: lesson.current.value, graphView: 'auto'
-            }"><Brain :size="13" />{{ tr('知识图谱') }}</button>
-            <button type="button" class="popover-item" @click="stage.openSchedule({
-              text: tr('复习 {0}', [lesson.current.value || stage.whiteboardSeed?.quote || '']),
-              due: dayOf(shiftDay(new Date(), 1)),
-              source: { kind: 'learn', ref: wbThreadId, workspaceId: studio.activeWorkspaceId }
-            }, studio.isMobile)">
-              <CalendarPlus :size="13" />{{ tr('安排复习') }}
-            </button>
-            <button
-              type="button"
-              class="popover-item"
-              :disabled="wbThread?.running"
-              @click="sendFollowUp(tr('出一道换条件的预测检验题考考我'), 'quiz')"
-            >
-              <HelpCircle :size="13" />
-              <span>{{ tr("考考我（反事实检验）") }}</span>
-            </button>
             <button
               type="button"
               class="popover-item"
@@ -417,12 +297,8 @@ watch(
 
     <div v-if="stage.whiteboardSeed?.origin" class="wb-task">
       <button class="glass-pill-btn" type="button" :disabled="busy || sending || returning" @click="resumeTask">{{ tr('回到原任务') }}</button>
-      <template v-if="session && !retellMode && visibleTurns.length">
-        <button v-for="[intent, label] in taskActions" :key="intent" type="button" class="wb-quiet-pill"
-          :disabled="busy || sending || returning || wbThread?.running" @click="requestHelp(intent)">{{ tr(label) }}</button>
-      </template>
     </div>
-    <WhiteboardPath v-if="!retellMode" />
+    <WhiteboardPath />
     <div class="wb-body-wrap">
       <div class="wb-glass-top" aria-hidden="true">
         <span class="veil-blur" />
@@ -443,36 +319,6 @@ watch(
             <div class="wb-source-quote">{{ stage.whiteboardSeed.quote }}</div>
           </button>
 
-          <div v-if="retellMode" class="retell-banner">
-            <span>{{ tr("闭卷复述中：原讲解已收起，请用自己的话讲一遍。") }}</span>
-            <button type="button" class="glass-pill-btn" @click="peekOriginal = !peekOriginal">
-              <EyeOff v-if="peekOriginal" :size="12" />
-              <Eye v-else :size="12" />
-              <span>{{ peekOriginal ? tr("遮住原讲解") : tr("偷看原讲解") }}</span>
-            </button>
-          </div>
-
-          <template v-if="retellMode">
-            <template v-if="peekOriginal">
-              <EventTurn
-                v-for="(t, idx) in preRetellTurns"
-                :key="t.id"
-                v-memo="[t, idx === preRetellTurns.length - 1 && !retellTurns.length]"
-                :turn="t"
-                :is-last="idx === preRetellTurns.length - 1 && !retellTurns.length"
-                :whiteboard-ask-handler="insertWhiteboardPrompt"
-              />
-            </template>
-            <EventTurn
-              v-for="(t, idx) in retellTurns"
-              :key="t.id"
-              v-memo="[t, idx === retellTurns.length - 1]"
-              :turn="t"
-              :is-last="idx === retellTurns.length - 1"
-              :whiteboard-ask-handler="insertWhiteboardPrompt"
-            />
-          </template>
-          <template v-else>
             <EventTurn
               v-for="(t, idx) in visibleTurns"
               :key="t.id"
@@ -481,7 +327,6 @@ watch(
               :is-last="idx === visibleTurns.length - 1"
               :whiteboard-ask-handler="insertWhiteboardPrompt"
             />
-          </template>
 
           <div v-if="busy || (!visibleTurns.length && wbThread?.running)" class="wb-loading"> {{ tr("正在构建心智模型并边讲边画…") }} </div>
         </div>
@@ -499,7 +344,7 @@ watch(
               v-model="draft"
               rows="1"
               class="wb-input"
-              :placeholder="retellMode ? tr('用自己的话复述一遍这个模型…') : tr('延续同一套画面继续追问…')"
+              :placeholder="tr('延续同一套画面继续追问…')"
               @keydown="onInputKeydown"
             />
             <button
@@ -699,21 +544,6 @@ watch(
 }
 .wb-source-card.expanded .wb-source-quote {
   display: block;
-}
-.retell-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 14px;
-  background: var(--glass-frosted-card-bg);
-  border-width: 1px;
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--accent-color) 34%, var(--glass-rim-border-side));
-  box-shadow: var(--glass-shadow-sm);
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-  font-size: 12.5px;
 }
 .wb-loading {
   text-align: center;

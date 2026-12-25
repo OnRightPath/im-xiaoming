@@ -96,19 +96,6 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		}
 	}
 
-	// Structured ProfileLearn ACP handling (used by Actor Runtime's Learn Lens).
-	if strings.HasPrefix(prompt, "[Profile: learn:generate]") {
-		respJSON := buildLearnGenerateJSON(prompt)
-		a.stream(ctx, req.SessionId, respJSON)
-		a.emitUsage(ctx, req.SessionId, 420, 0.0011)
-		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
-	}
-	if strings.HasPrefix(prompt, "[Profile: learn:retell]") {
-		respJSON := `{"feedback":"请用一个具体例子检查自己的推理，再试着找出一个不适用的条件。"}`
-		a.stream(ctx, req.SessionId, respJSON)
-		a.emitUsage(ctx, req.SessionId, 240, 0.0006)
-		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
-	}
 	// Structured ProfileSummary ACP handling (Share Summary generation).
 	if strings.Contains(prompt, "=== BEGIN SHARED CONTENT DATA ===") {
 		respJSON := buildShareSummaryJSON(prompt)
@@ -229,7 +216,7 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 			"你希望接下来优先在右侧 Live Canvas 打开哪一个透镜？\n" +
 			"- **Snapshot Diff 透镜** — 查看当前回合改动并体验一键时光回滚\n" +
 			"- **Review 审阅透镜** — 针对文档锚点批注并导出原生 docx 修订\n" +
-			"- **Learn 白板透镜** — 生成可交互步进 SVG 概念图与复述检验\n" +
+			"- **白板讲解** — 交互演示与逐步讲解\n" +
 			"</im-xiaoming-ask-question>\n"
 		a.stream(ctx, req.SessionId, reply)
 		a.emitUsage(ctx, req.SessionId, 260, 0.0006)
@@ -256,7 +243,7 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		reply := buildBrainstormingReply(prompt)
 		a.stream(ctx, req.SessionId, reply)
 	} else {
-		reply := fmt.Sprintf("### im 小明 已完成响应\n\n你刚刚发送了：%s\n\n当前引擎基于 **Event Journal + Snapshot Workspace + Actor Runtime + Artifact/Lens** 四大原语运行：\n\n- 输入 `/edit` 写入示例文件并触发**自动回合快照、在线 Diff 与一键时光回滚**\n- 输入 `/perm` 触发 **PolicyGate 交互式权限审批卡**\n- 输入 `/ask` 触发**结构化交互提问卡**\n- 在本段文字上**直接鼠标划选任意片段**，原地弹出浮条体验 **QuickAsk、Review 批注与 Learn SVG 白板**\n", strings.TrimSpace(prompt))
+		reply := fmt.Sprintf("### im 小明 已完成响应\n\n你刚刚发送了：%s\n\n当前引擎基于 **Event Journal + Snapshot Workspace + Actor Runtime + Artifact/Lens** 四大原语运行：\n\n- 输入 `/edit` 写入示例文件并触发**自动回合快照、在线 Diff 与一键时光回滚**\n- 输入 `/perm` 触发 **PolicyGate 交互式权限审批卡**\n- 输入 `/ask` 触发**结构化交互提问卡**\n- 在本段文字上**直接鼠标划选任意片段**，原地弹出浮条体验 **QuickAsk、Review 批注与 SVG 白板**\n", strings.TrimSpace(prompt))
 		a.stream(ctx, req.SessionId, reply)
 	}
 
@@ -343,61 +330,6 @@ func buildBrainstormingReply(prompt string) string {
 		latest = "大家的讨论"
 	}
 	return fmt.Sprintf("已结合刚才大家的头脑风暴内容整理回复（回应：%s）：\n\n1. **已对齐要点**：综合每位家庭成员的发言与补充想法。\n2. **下一步建议**：可继续自由讨论，需要整理或执行时再随时 `@` 我。", latest)
-}
-
-func buildLearnGenerateJSON(prompt string) string {
-	title := extractSection(prompt, "Title:", "Source:")
-	source := extractSection(prompt, "Source:", "Return ONLY")
-	if title == "" {
-		title = "概念白板拆解"
-	}
-	esc := func(s string, max int) string {
-		s = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(strings.TrimSpace(s))
-		r := []rune(s)
-		if len(r) > max {
-			return string(r[:max]) + "…"
-		}
-		return s
-	}
-	svg := fmt.Sprintf(`<svg viewBox="0 0 680 260" xmlns="http://www.w3.org/2000/svg" class="wb-svg">
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" opacity="0.65"/>
-    </marker>
-  </defs>
-  <g data-step="1">
-    <rect x="24" y="84" width="170" height="84" rx="12" fill="none" stroke="currentColor" stroke-width="1.6"/>
-    <text x="109" y="118" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">1. 问题与约束</text>
-    <text x="109" y="142" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.72">%s</text>
-  </g>
-  <g data-step="2">
-    <line x1="194" y1="126" x2="246" y2="126" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
-    <rect x="252" y="68" width="180" height="116" rx="14" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="1.8"/>
-    <text x="342" y="112" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">2. %s</text>
-    <text x="342" y="140" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.8">确定性机制与核心不变量</text>
-  </g>
-  <g data-step="3">
-    <line x1="432" y1="126" x2="484" y2="126" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
-    <rect x="490" y="84" width="166" height="84" rx="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="4 3"/>
-    <text x="573" y="118" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">3. 迁移与反例</text>
-    <text x="573" y="142" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.72">边界条件 · 费曼复述</text>
-  </g>
-</svg>`, esc(source, 18), esc(title, 14))
-
-	doc := map[string]any{
-		"whiteboardSvg": svg,
-		"steps": []map[string]string{
-			{"id": "s1", "title": "问题抓手", "summary": fmt.Sprintf("围绕「%s」提炼最小输入前提与核心张力。", title)},
-			{"id": "s2", "title": "核心机制", "summary": fmt.Sprintf("定位「%s」中的关键不变量，区分本质与实现细节。", title)},
-			{"id": "s3", "title": "边界检验", "summary": "构造一个破坏前提的反例，并用自己的语言复述完整因果链。"},
-		},
-		"mentalModels": []map[string]string{
-			{"name": "单一真相源", "explanation": "派生视图由不可变事实流确定性生成，消灭双轨漂移。", "example": "Journal -> Projection"},
-			{"name": "纵深防御", "explanation": "授权、路径与 OS 隔离层层收口，不依赖单一防线。", "example": "PolicyGate + Sandbox"},
-		},
-	}
-	b, _ := json.Marshal(doc)
-	return string(b)
 }
 
 func extractSection(text, startMark, endMark string) string {

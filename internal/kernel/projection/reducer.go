@@ -126,10 +126,6 @@ func (s *TenantState) applyEventLocked(ev journal.Event) {
 	case journal.EventScratchDeleted:
 		s.applyScratchDeletedLocked(ev)
 
-	case journal.EventLearnTopicUpserted:
-		s.applyLearnTopicUpsertedLocked(ev)
-	case journal.EventLearnRetellLogged:
-		s.applyLearnRetellLoggedLocked(ev)
 	case journal.EventUsageRecorded:
 		s.applyUsageRecordedLocked(ev)
 	}
@@ -189,31 +185,6 @@ func (s *TenantState) applySnapshotCreatedLocked(ev journal.Event) {
 	}
 	if turn := s.turnByID[snap.TurnID]; turn != nil {
 		turn.Snapshot = &snap
-	}
-}
-
-func (s *TenantState) applyLearnTopicUpsertedLocked(ev journal.Event) {
-	var t LearnTopicView
-	_ = json.Unmarshal(ev.Payload, &t)
-	t.UpdatedAt = ev.Timestamp
-	if existing, ok := s.LearnTopics[t.ID]; ok && len(t.RetellHistory) == 0 {
-		t.RetellHistory = existing.RetellHistory
-	}
-	s.LearnTopics[t.ID] = &t
-}
-
-func (s *TenantState) applyLearnRetellLoggedLocked(ev journal.Event) {
-	var p struct {
-		TopicID      string        `json:"topicId"`
-		Attempt      RetellAttempt `json:"attempt"`
-		MasteryScore int           `json:"masteryScore"`
-	}
-	_ = json.Unmarshal(ev.Payload, &p)
-	if t := s.LearnTopics[p.TopicID]; t != nil {
-		p.Attempt.CreatedAt = ev.Timestamp
-		t.RetellHistory = append(t.RetellHistory, p.Attempt)
-		t.MasteryScore = p.MasteryScore
-		t.UpdatedAt = ev.Timestamp
 	}
 }
 

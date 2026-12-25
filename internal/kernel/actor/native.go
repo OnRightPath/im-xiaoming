@@ -30,16 +30,13 @@ func WhiteboardGuide(kind string) (string, error) {
 		spec = section("2. **边讲边画", "3. **单张")
 	case "draw":
 		spec = section("3. **单张", "4. **结构化")
-	case "graph", "compare", "formula", "cause", "analogy", "instance", "quiz":
+	case "compare", "formula", "cause", "analogy", "instance":
 		for _, line := range strings.Split(inlineWhiteboardGuide, "\n") {
 			if strings.Contains(line, `"kind":"`+kind+`"`) {
 				spec = line
 				break
 			}
 		}
-	}
-	if kind == "graph" && spec != "" {
-		spec += "\n可用 knowledge_lookup 按名称或 ID 查询内置知识点。返回的 board 仅供参考，确需图谱时选取与本题有关的节点和关系。个人知识点用 knowledge_list 查询。用户要求增删改时，使用返回的 revision 调用 knowledge_create、knowledge_update 或 knowledge_delete。不要自动收录白板。"
 	}
 	if spec == "" {
 		return "", fmt.Errorf("unsupported whiteboard kind")

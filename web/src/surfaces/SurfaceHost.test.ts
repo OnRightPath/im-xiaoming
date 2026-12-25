@@ -137,60 +137,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     return { studio, stage, wrapper }
   }
 
-  it('only attaches the chosen file to a task and awaits consent after the first successful edit', async () => {
-    apiGetMock.mockImplementation((url: string) => url.includes('/file?')
-      ? { kind: 'text', version: 'v1', content: 'shape = [4, 4, 5]' } : { entries: [] })
-    const { studio, stage, wrapper } = mountHost()
-    const episode = { id: 'ep', revision: 2, topic: '轴序', origin: { path: 'paper.pdf' }, created: '', attribution: 'unknown' as const,
-      next: { action: 'return', reason: '自己试' } }
-    stage.taskSession = { workspaceId: 'ws-1', episode, decision: episode.next }
-    studio.openFile('model.py')
-    await flushPromises()
-    await wrapper.get('.task-review .summary').trigger('click')
-    await wrapper.get('.task-review input[type=checkbox]').setValue(true)
-    await wrapper.get('.task-review input[placeholder]').setValue('通道,设备,次数')
-    await wrapper.get('.task-review select').setValue('设备')
-    await wrapper.findAll('.task-review input[type=number]')[1].setValue(6)
-    const bound = { ...episode, revision: 3, target: { path: 'model.py', version: 'v1', line: 1 },
-      rule: { order: ['通道', '设备', '次数'], axis: '设备', size: 6 } }
-    dispatchCommandMock.mockResolvedValueOnce({ episode: bound, decision: episode.next })
-    await wrapper.get('.task-review .primary').trigger('click')
-    await flushPromises()
-    expect(dispatchCommandMock).toHaveBeenCalledWith('learn.episode', expect.objectContaining({
-      action: 'bind', rule: bound.rule, target: bound.target, id: 'ep', revision: 2,
-    }))
-    const edit = async () => {
-      wrapper.getComponent(DocStub).vm.$emit('directEdit', 'shape = [4, 6, 5]')
-      await flushPromises()
-    }
-    studio.openFile('unrelated.py')
-    await flushPromises()
-    dispatchCommandMock.mockResolvedValueOnce({ version: 'other' })
-    await edit()
-    expect(dispatchCommandMock.mock.calls.at(-1)?.[1]).not.toHaveProperty('episodeId')
-    studio.openFile('model.py')
-    await flushPromises()
-    dispatchCommandMock.mockRejectedValueOnce(new Error('conflict'))
-    await edit()
-    expect(stage.taskSession.episode.first).toBeUndefined()
-    dispatchCommandMock.mockResolvedValueOnce({ version: 'v2', episode: {
-      ...bound, revision: 4, first: { seq: 5, result: 'match' },
-    } })
-    await edit()
-    expect(dispatchCommandMock).toHaveBeenLastCalledWith('workspace.file.write', expect.objectContaining({ episodeId: 'ep', version: 'v1' }))
-    expect(wrapper.get('.task-review').text()).toContain('首次修改符合约定')
-    expect(wrapper.get<HTMLSelectElement>('.task-review select').element.value).toBe('unknown')
-    await wrapper.get('.task-review select').setValue('self')
-    await wrapper.get('.task-review .primary').trigger('click')
-    await flushPromises()
-    expect(dispatchCommandMock).toHaveBeenLastCalledWith('learn.episode', {
-      action: 'save', id: 'ep', revision: 4, topic: '轴序', report: 'self', workspaceId: 'ws-1',
-    })
-    expect(stage.taskSession).toBeNull()
-    wrapper.unmount()
-  })
-
-  it('does not highlight stale lines when returning from a saved learning episode', async () => {
+  it('does not highlight stale lines when returning from a whiteboard', async () => {
     apiGetMock.mockImplementation((url: string) => url.includes('/file?')
       ? { kind: 'text', version: 'changed', content: 'new revision' } : { entries: [] })
     const { studio, wrapper } = mountHost()

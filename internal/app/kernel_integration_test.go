@@ -153,7 +153,7 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 		return last["status"] == "done" && last["askCards"] != nil
 	}, 10*time.Second, 80*time.Millisecond)
 
-	// 6. Verify Unified Artifact + Anchor + SideThread + Vibe Learning.
+	// 6. Verify Unified Artifact + Anchor + SideThread.
 	artRes := doJSON("POST", "/api/cmd", map[string]any{
 		"type": "artifact.upsert",
 		"payload": map[string]any{
@@ -177,25 +177,6 @@ func TestKernelEndToEnd_JournalSnapshotsACPCollabAndIsolation(t *testing.T) {
 		"payload": map[string]any{"anchorId": "anc-1", "question": "解释一下临时索引机制", "agentId": "studio-pilot"},
 	})
 	require.NotEmpty(t, replyRes["reply"])
-
-	learnRes := doJSON("POST", "/api/cmd", map[string]any{
-		"type": "learn.generate",
-		"payload": map[string]any{
-			"workspaceId": "ws-default", "artifactId": "art-readme",
-			"title": "事件溯源投影", "sourceText": "Journal 驱动确定性状态投影",
-		},
-	})
-	topic := learnRes["topic"].(map[string]any)
-	require.Contains(t, topic["whiteboardSvg"].(string), "<svg")
-
-	retellRes := doJSON("POST", "/api/cmd", map[string]any{
-		"type":    "learn.retell",
-		"payload": map[string]any{"topicId": topic["id"], "input": "所有事实按单调序号写入事件日志，所有前端视图与查询都由事件日志确定性投影生成，从而消灭状态漂移。"},
-	})
-	require.Zero(t, topic["masteryScore"])
-	require.Equal(t, true, retellRes["attempt"].(map[string]any)["unrated"])
-	require.Equal(t, topic["masteryScore"], retellRes["masteryScore"])
-	require.NotEmpty(t, retellRes["attempt"].(map[string]any)["feedback"])
 
 	// 7. Verify Workspace Create, Git Init, Deduplication, Archive, and Batch Archive/Restore.
 	projParent := filepath.Join(tmp, "my-projects")

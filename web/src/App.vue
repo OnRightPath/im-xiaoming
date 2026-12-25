@@ -8,7 +8,6 @@ import { t as tr } from '@/i18n'
 import { LOGIN_HANDOFF_MS } from '@/modals/loginDirector'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
-import { useStageStore } from '@/stores/stageStore'
 import { useUiStore } from '@/stores/uiStore'
 
 let workspaceShellPromise: Promise<typeof import('@/chrome/WorkspaceShell.vue')['default']> | null = null
@@ -26,8 +25,6 @@ const WhiteboardExplainView = defineAsyncComponent(() =>
   import('@/views/WhiteboardExplainView.vue').then((m) => m.default),
 )
 
-const PracticeDialog = defineAsyncComponent(() => import('@/stages/PracticeDialog.vue'))
-const stage = useStageStore()
 const auth = useAuthStore()
 const studio = useStudioStore()
 const ui = useUiStore()
@@ -200,8 +197,6 @@ function onLoginStart() {
     <WhiteboardExplainView :key="'whiteboard-' + studio.sessionEpoch" v-else-if="auth.user && shellReady && viewMode === 'whiteboard'" />
     <WorkspaceShell :key="'shell-' + studio.sessionEpoch" v-else-if="auth.user && shellReady" :entering="handoffActive" />
 
-    <PracticeDialog v-if="auth.user && shellReady && stage.practiceSeed" :seed="stage.practiceSeed"
-      :key="'practice-' + studio.sessionEpoch" @close="stage.practiceSeed = null" />
 
     <LoginView
       v-if="!auth.user || handoffActive"

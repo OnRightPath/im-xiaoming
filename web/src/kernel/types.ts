@@ -446,7 +446,7 @@ export interface TurnView {
 export interface ArtifactView {
   id: string
   workspaceId: string
-  kind: 'file' | 'docx' | 'thread' | 'learn' | string
+  kind: 'file' | 'docx' | 'thread' | string
   title: string
   sourcePath?: string
   baselineContent?: string
@@ -486,41 +486,6 @@ export interface ScratchView {
   sourceRef?: string
   tags?: string[]
   createdAt: string
-  updatedAt: string
-}
-
-export interface LearnStep {
-  id: string
-  title: string
-  summary: string
-  svg?: string
-}
-
-export interface MentalModel {
-  name: string
-  explanation: string
-  example?: string
-}
-
-export interface RetellAttempt {
-  unrated?: boolean
-  input: string
-  feedback: string
-  score: number
-  createdAt: string
-}
-
-export interface LearnTopicView {
-  id: string
-  workspaceId: string
-  artifactId?: string
-  title: string
-  sourceText: string
-  whiteboardSvg: string
-  steps: LearnStep[]
-  mentalModels: MentalModel[]
-  retellHistory: RetellAttempt[]
-  masteryScore: number
   updatedAt: string
 }
 
@@ -591,11 +556,6 @@ interface EventPayload {
   'scratch.created': Omit<ScratchView, 'createdAt' | 'updatedAt' | 'status'> & Partial<ScratchView>
   'scratch.updated': Partial<ScratchView>
   'scratch.deleted': { id: string }
-  'learn.topic.upserted': Omit<LearnTopicView, 'updatedAt'>
-  'learn.graph.revised': Record<string, never>
-  'learn.practice.changed': Record<string, never>
-  'learn.episode.changed': Record<string, never>
-  'learn.retell.logged': { topicId: string, attempt: Omit<RetellAttempt, 'createdAt'>, masteryScore: number }
   'usage.recorded': Partial<UsageEntry>
   'agenda.item.saved': AgendaFact
   'agenda.occurrence.changed': AgendaFact
@@ -769,7 +729,6 @@ export interface BootstrapPayload {
   artifacts?: ArtifactView[]
   anchors?: AnchorView[]
   scratches?: ScratchView[]
-  learnTopics?: LearnTopicView[]
   snapshots?: SnapshotView[]
   usage?: UsageSummary
   recentUsage?: UsageEntry[]

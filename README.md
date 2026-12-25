@@ -32,7 +32,7 @@
 **im 小明** turns local and CLI AI coding agents into a calm, collaborative, cross-device studio. **Dialogue** connects four workspaces for explanations, editing, notes, and planning.
 
 - **Dialogue Hub & Multi-Agent Collaboration** — Connect real ACP-compatible agents (`Antigravity`, `OpenAI Codex`, `Kimi Code`, `Claude Code`, `Pi Agent`, `OpenCode`, and custom ACP backends). Mention `@agent` in the same thread to hand off or collaborate across models, queue messages idempotently, and approve tool calls or answer interactive questions inline.
-- **Interactive Whiteboard** — Highlight any confusing concept or ask directly to launch progressive *"draw-while-teaching"* SVG explanations (`steps` / `draw`), self-contained sandboxed interactive simulations (`interactive`), and closed-book **Feynman retell** evaluation.
+- **Interactive Whiteboard** — Highlight any confusing concept or ask directly to launch progressive *"draw-while-teaching"* SVG explanations (`steps` / `draw`) and self-contained sandboxed interactive simulations (`interactive`).
 - **Instant-Edit Canvas & Visual Pointing** — Open Markdown, code, DOCX (with tracked redline co-editing), PDF, spreadsheets, live HTML previews, Git diffs, media, or sandboxed PTY terminals beside the conversation. Point directly at rendered DOM elements or highlight passages to instruct agents with proofread annotations and accept changes via in-place red/green diffs.
 - **Notes** — Capture ideas in a journal-backed inbox and bring them into a conversation or add them to your agenda.
 - **[Agenda](docs/agenda-architecture.md)** — Plan tasks, meetings, and ongoing checks. Type `/agenda tomorrow 15:00 team meeting` to preview an item. Relative actions move with the meeting. Results and approvals stay in Agenda.
@@ -42,7 +42,7 @@
 
 ### AI tools
 
-In supported chat sessions the host provides [native MCP tools](docs/native-mcp.md) for workspace context, course lookup, whiteboards, notes, canvas, collaboration and schedules. A proposed diagram stays in the conversation until the user reviews and confirms a graph update.
+In supported chat sessions the host provides [native MCP tools](docs/native-mcp.md) for workspace context, whiteboards, notes, canvas, collaboration and schedules.
 
 ## Visual Tour
 
@@ -54,7 +54,7 @@ In supported chat sessions the host provides [native MCP tools](docs/native-mcp.
     </td>
     <td width="50%">
       <img src="docs/images/whiteboard.jpg" alt="Interactive whiteboard step-by-step teaching" width="100%" />
-      <p align="center"><sub><b>Interactive Whiteboard</b> — Step-by-step progressive SVG explanations &amp; Feynman retell</sub></p>
+      <p align="center"><sub><b>Interactive Whiteboard</b> — Step-by-step progressive SVG explanations</sub></p>
     </td>
   </tr>
   <tr>
@@ -248,7 +248,7 @@ When adding new journal events, update [`internal/kernel/journal/event.go`](inte
 
 `im 小明` stands on the shoulders of excellent open-source projects and design research. Full license texts and dependency attributions are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-- **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *(MIT)* — Inspired the interactive whiteboard's evidence-backed multimedia pedagogy, progressive *"draw-while-teaching"* SVG format, and closed-book Feynman retell loop (grounded in Mayer, Fiorella, Bisra, Dunlosky, and Ainsworth).
+- **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *(MIT)* — Inspired the interactive whiteboard's evidence-backed multimedia pedagogy and progressive *"draw-while-teaching"* SVG format (grounded in Mayer, Fiorella, Bisra, Dunlosky, and Ainsworth).
 - **[T3 Code](https://github.com/pingdotgg/t3code)** *(MIT)* — Adapted provider authentication contracts (`browser`, `deviceCode`, `terminal`, `credentials`), flow lifecycle, credential binding, and ACP `authMethods` discovery.
 - **[Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol) & [`coder/acp-go-sdk`](https://github.com/coder/acp-go-sdk)** *(Apache-2.0)* — Unified agent session, streaming, tool, and permission protocol.
 - **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *(MIT)* — Agent SVG icons in [`web/src/assets/agent-icons/`](web/src/assets/agent-icons/ATTRIBUTION.md).

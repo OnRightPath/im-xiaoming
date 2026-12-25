@@ -14,7 +14,6 @@ type Profile string
 const (
 	ProfileChat    Profile = "chat"
 	ProfileReview  Profile = "review"
-	ProfileLearn   Profile = "learn"
 	ProfileTitle   Profile = "title"
 	ProfileBtw     Profile = "btw"
 	ProfileSummary Profile = "summary"
@@ -82,27 +81,27 @@ type RunRequest struct {
 	SharedWorkspaceWritable bool
 	WorkspaceID             string
 	PeerGuide               string
-	Background         bool
-	Scope              ExecutionScope
-	Guest              *GuestRequest
-	IsolationRevision  string
-	Files              map[string]runner.File
-	Tenant             *tenant.Context
-	ThreadID           string
-	ACPSessionID       string
-	Agent              *store.AgentRecord
-	CWD                string
-	Profile            Profile
-	Prompt             string
-	FreshSessionPrompt string
-	buildFresh         func(context.Context) (string, error)
-	PermissionProfile  string
-	AutoApprove        bool
-	Mode               string
-	Model              string
-	FastMode           string
-	ThinkingEffort     string
-	OnEvent            func(StreamEvent)
+	Background              bool
+	Scope                   ExecutionScope
+	Guest                   *GuestRequest
+	IsolationRevision       string
+	Files                   map[string]runner.File
+	Tenant                  *tenant.Context
+	ThreadID                string
+	ACPSessionID            string
+	Agent                   *store.AgentRecord
+	CWD                     string
+	Profile                 Profile
+	Prompt                  string
+	FreshSessionPrompt      string
+	buildFresh              func(context.Context) (string, error)
+	PermissionProfile       string
+	AutoApprove             bool
+	Mode                    string
+	Model                   string
+	FastMode                string
+	ThinkingEffort          string
+	OnEvent                 func(StreamEvent)
 }
 
 type RunResult struct {
@@ -142,14 +141,12 @@ type SendResult struct {
 }
 
 type MessageRequest struct {
-	OwnerUserID       int64  `json:"ownerUserId,omitempty"`
-	PracticeAgent     string `json:"practiceAgent,omitempty"`
-	PracticeWorkspace string `json:"practiceWorkspace,omitempty"`
-	ThreadID          string `json:"threadId"`
-	Content           string `json:"content"`
-	Interrupt         bool   `json:"interrupt"`
-	ClientID          string `json:"clientId"`
-	RetryTurnID       string `json:"retryTurnId,omitempty"`
+	OwnerUserID int64  `json:"ownerUserId,omitempty"`
+	ThreadID    string `json:"threadId"`
+	Content     string `json:"content"`
+	Interrupt   bool   `json:"interrupt"`
+	ClientID    string `json:"clientId"`
+	RetryTurnID string `json:"retryTurnId,omitempty"`
 }
 
 type MessageRun struct {

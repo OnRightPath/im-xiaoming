@@ -10,8 +10,6 @@ import (
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/agenda"
 	"im-xiaoming/internal/kernel/journal"
-	"im-xiaoming/internal/kernel/learning"
-	"im-xiaoming/internal/kernel/native"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
@@ -167,32 +165,10 @@ func TestNativeToolsWorkspace(t *testing.T) {
 	childReceipt := childRes.(agenda.Receipt)
 	_, err = svc.NativeTool(ctx, r, "agenda_delete", map[string]string{"itemId": childReceipt.ItemID, "version": "1"})
 	require.NoError(t, err)
-	lookup := native.Call{Name: "knowledge_lookup", Arguments: json.RawMessage(`{"query":"反向传播"}`)}
-	tool, args, err := lookup.Parse()
-	require.NoError(t, err)
-	require.False(t, tool.Write)
-	result, err := svc.NativeTool(ctx, r, tool.Name, args)
-	require.NoError(t, err)
-	course := result.(learning.CourseLookup)
-	require.NotNil(t, course.Board)
-	body, err := json.Marshal(course.Board)
-	require.NoError(t, err)
-	rendered, err := actor.BoardText(course.Board.Title, course.Board.Kind, string(body))
-	require.NoError(t, err)
-	require.Contains(t, rendered, "链式法则")
-	for _, input := range []string{`{}`, `{"query":"x","workspaceId":"other"}`, `{"query":"x","confirmed":true}`, `{"query":"x","restore":"0"}`} {
-		lookup.Arguments = json.RawMessage(input)
-		_, _, err = lookup.Parse()
-		require.Error(t, err)
-	}
 	for _, name := range []string{"learn.graph", "knowledge_history"} {
 		_, err = svc.NativeTool(ctx, r, name, nil)
 		require.Error(t, err)
 	}
-	bg := r
-	bg.Background = true
-	_, err = svc.NativeTool(ctx, bg, tool.Name, args)
-	require.Error(t, err)
 
 	_, err = svc.Dispatch(ctx, tc, "thread.update", json.RawMessage(`{"threadId":"th","permissionProfile":"bad"}`))
 	require.NoError(t, err)
@@ -269,62 +245,4 @@ func TestNativeToolsWorkspace(t *testing.T) {
 	listedJobs, err = svc.NativeTool(ctx, r, "schedule_list", nil)
 	require.NoError(t, err)
 	require.Empty(t, listedJobs)
-}
-
-func TestNativeKnowledge(t *testing.T) {
-	dir := t.TempDir()
-	ctrl, err := store.NewControlStore(dir)
-	require.NoError(t, err)
-	defer ctrl.Close()
-	require.NoError(t, ctrl.CreateUser(&store.UserRecord{Username: "admin", PasswordHash: "hash", DisplayName: "Admin", Role: tenant.RoleAdmin, WorkspaceRoot: dir}))
-	ag := &store.AgentRecord{ID: "a", Name: "Agent", Enabled: true, Command: "/bin/true"}
-	require.NoError(t, ctrl.UpsertAgent(ag))
-	j := journal.NewEngine(dir)
-	defer j.Close()
-	p := projection.NewEngine(j)
-	defer p.Close()
-	gate := policy.NewGate(p)
-	sb := sandbox.NewEngine(sandbox.ModeDisabled, true)
-	ws := workspace.NewManager(gate, sb)
-	svc := workbench.NewService(config.Default(), ctrl, j, p, ws, gate, nil, nil)
-	tc := &tenant.Context{UserID: 1, Role: tenant.RoleAdmin, Username: "admin", WorkspaceRoot: dir}
-	_, err = j.Append(tc, journal.EventThreadCreated, "", "th", "", "admin", projection.ThreadView{ID: "th", AgentID: ag.ID})
-	require.NoError(t, err)
-	r := actor.RunRequest{Tenant: tc, Agent: ag, ThreadID: "th", Profile: actor.ProfileChat}
-	ctx := t.Context()
-	for _, wsID := range []string{"one", "two"} {
-		_, err = j.Append(tc, journal.EventWorkspaceRegistered, wsID, "", "", "admin", map[string]string{"id": wsID, "path": dir})
-		require.NoError(t, err)
-		_, err = j.Append(tc, journal.EventThreadCreated, wsID, wsID, "", "admin", projection.ThreadView{ID: wsID, WorkspaceID: wsID, AgentID: ag.ID})
-		require.NoError(t, err)
-	}
-	knowledge := func(wsID, name string, args map[string]string) (any, error) {
-		request := r
-		request.ThreadID = wsID
-		request.WorkspaceID = wsID
-		return svc.NativeTool(ctx, request, "knowledge_"+name, args)
-	}
-	list := func(wsID string) map[string]any {
-		data, err := knowledge(wsID, "list", map[string]string{"query": "梯度"})
-		require.NoError(t, err)
-		return data.(map[string]any)
-	}
-	created, err := knowledge("one", "create", map[string]string{"revision": list("one")["revision"].(string), "name": "梯度", "content": "v1"})
-	require.NoError(t, err)
-	edit := created.(map[string]string)
-	require.Len(t, list("one")["items"], 1)
-	require.Empty(t, list("two")["items"])
-	_, err = knowledge("two", "delete", map[string]string{"id": edit["id"], "revision": list("two")["revision"].(string)})
-	require.Error(t, err)
-	edit["content"] = "v2"
-	updated, err := knowledge("one", "update", edit)
-	require.NoError(t, err)
-	require.Equal(t, "v2", list("one")["items"].([]map[string]string)[0]["content"])
-	delete(edit, "content")
-	_, err = knowledge("one", "delete", edit)
-	require.Error(t, err)
-	_, err = knowledge("one", "delete", updated.(map[string]string))
-	require.NoError(t, err)
-	require.Empty(t, list("one")["items"])
-
 }

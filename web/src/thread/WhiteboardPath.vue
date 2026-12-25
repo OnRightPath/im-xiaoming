@@ -28,7 +28,7 @@ watch([index, track, () => source?.value], () => {
 </script>
 
 <template>
-  <nav v-if="topics.length || source || error" class="lesson" :aria-label="tr('学习主线')">
+  <nav v-if="topics.length || source || error" class="lesson" :aria-label="tr('讲解提纲')">
     <span v-if="error" role="alert" class="failure">{{ error }}</span>
     <button v-if="source" class="back" type="button" @click="lesson?.resume()">
       <CornerUpLeft :size="15" />{{ source.draw ? tr('返回原图') : tr('返回第 {0} 步', [source.step]) }}
@@ -38,7 +38,7 @@ watch([index, track, () => source?.value], () => {
       <button v-for="(item, i) in topics" :key="item.name" type="button"
         :aria-current="index === i ? 'step' : undefined"
         :class="{ visited: item.key }" :disabled="(!item.key && disabled) || (!!inline && i === index)"
-        :title="item.key ? tr('回看「{0}」', [item.name]) : tr('开始学习「{0}」', [item.name])"
+        :title="item.key ? tr('回看「{0}」', [item.name]) : tr('讲解「{0}」', [item.name])"
         @click="select(item)">
         <Check v-if="item.key && index !== i" :size="14" />
         <span>{{ item.name }}</span>

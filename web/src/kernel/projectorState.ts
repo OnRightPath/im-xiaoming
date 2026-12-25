@@ -4,7 +4,6 @@ import type {
   AnchorView,
   ArtifactView,
   JournalEvent,
-  LearnTopicView,
   ScratchView,
   SnapshotView,
   ThreadView,
@@ -132,7 +131,6 @@ export interface ProjectedState {
   anchors: AnchorView[]
   agenda: AgendaState
   scratches: ScratchView[]
-  learnTopics: LearnTopicView[]
   snapshots: SnapshotView[]
   usage: UsageSummary
   recentUsage: UsageEntry[]
@@ -151,7 +149,6 @@ export function createEmptyState(): ProjectedState {
     anchors: [],
     agenda: { items: {}, runs: {}, seq: 0 },
     scratches: [],
-    learnTopics: [],
     snapshots: [],
     usage: {
       cost2hUsd: 0,

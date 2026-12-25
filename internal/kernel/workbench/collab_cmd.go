@@ -245,40 +245,6 @@ func (s *Service) scratchDelete(tc *tenant.Context, raw json.RawMessage) (map[st
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
 
-func (s *Service) learnGenerate(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
-	var p struct {
-		WorkspaceID string `json:"workspaceId"`
-		ArtifactID  string `json:"artifactId"`
-		Title       string `json:"title"`
-		SourceText  string `json:"sourceText"`
-		AgentID     string `json:"agentId"`
-	}
-	if err := decodePayload(raw, &p); err != nil {
-		return nil, err
-	}
-	topic, err := s.actor.GenerateLearnTopic(ctx, tc, p.WorkspaceID, p.ArtifactID, p.Title, p.SourceText, p.AgentID)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"topic": topic}, nil
-}
-
-func (s *Service) learnRetell(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
-	var p struct {
-		TopicID string `json:"topicId"`
-		Input   string `json:"input"`
-		AgentID string `json:"agentId"`
-	}
-	if err := decodePayload(raw, &p); err != nil {
-		return nil, err
-	}
-	att, mastery, err := s.actor.EvaluateRetell(ctx, tc, p.TopicID, p.Input, p.AgentID)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"attempt": att, "masteryScore": mastery}, nil
-}
-
 func (s *Service) skillSave(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		Name    string `json:"name"`

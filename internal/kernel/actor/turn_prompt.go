@@ -130,7 +130,6 @@ func (r *Runtime) preparePromptsForOwner(
 		wsIndex = r.buildWorkspacePathIndex(ownerUserID, th, cwd)
 	}
 	dedicatedWB := isDedicatedWhiteboardPrompt(prompt)
-	practiceText := !sharedMode && tl.userIdx >= 0 && tl.allPrior[tl.userIdx].PracticeAgent != "" && !dedicatedWB
 
 	workspaceAnchor := ""
 	collabGuide := ""
@@ -180,7 +179,7 @@ func (r *Runtime) preparePromptsForOwner(
 		if err != nil {
 			return "", err
 		}
-		text := assembleSessionPromptWithSpeaker(systemPrompt, collabGuide, workspaceAnchor, hist, prompt, speakerName, sharedNote, practiceText)
+		text := assembleSessionPromptWithSpeaker(systemPrompt, collabGuide, workspaceAnchor, hist, prompt, speakerName, sharedNote)
 		if peerSection != "" {
 			text += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
 		}
@@ -205,9 +204,6 @@ func (r *Runtime) preparePromptsForOwner(
 	}
 	if sharedNote != "" {
 		resumePrefix = append(resumePrefix, sharedNote)
-	}
-	if practiceText {
-		resumePrefix = append(resumePrefix, practiceTextGuide)
 	}
 	if collabGuide != "" && r.sentCollabGuideSignature(ownerUserID, th.ID, sessionKey) != collabSig {
 		resumePrefix = append(resumePrefix, collabGuide)

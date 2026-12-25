@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { SlidersHorizontal, Brain, ListTree, X } from 'lucide-vue-next'
+import { SlidersHorizontal, ListTree, X } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
 import type { Drill } from '@/kernel/whiteboardLesson'
 
-defineProps<{ label: string; disabled: boolean; isStep: boolean; canPractice?: boolean; canCollect?: boolean }>()
-defineEmits<{ clear: []; collect: []; practice: []; drill: [mode: Drill] }>()
+defineProps<{ label: string; disabled: boolean; isStep: boolean }>()
+defineEmits<{ clear: []; drill: [mode: Drill] }>()
 </script>
 
 <template>
@@ -18,10 +18,6 @@ defineEmits<{ clear: []; collect: []; practice: []; drill: [mode: Drill] }>()
     <button type="button" :disabled="disabled" @click="$emit('drill', 'verify')">{{ tr('核对图文') }}</button>
     <button type="button" :disabled="disabled" @click="$emit('drill', 'experiment')">
       <SlidersHorizontal :size="15" />{{ tr('动手验证') }}
-    </button>
-    <button v-if="canCollect" type="button" @click="$emit('collect')">{{ tr('加入知识图谱') }}</button>
-    <button v-if="canPractice" type="button" :disabled="disabled" @click="$emit('practice')">
-      <Brain :size="15" />{{ tr('我来试') }}
     </button>
   </div>
 </template>

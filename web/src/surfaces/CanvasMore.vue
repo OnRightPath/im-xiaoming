@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { lastFileChange } from '@/kernel/workspaceEvents'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Brain, CalendarPlus, Activity, Code2, Download, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
+import { CalendarPlus, Activity, Code2, Download, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
 import { apiGet } from '@/kernel/protocol'
 import { useStudioStore } from '@/stores/studio'
@@ -64,7 +64,6 @@ const isThreadOnlyShare = computed(() =>
   Boolean(studio.activeWorkspace?.threadOnlyShare || (studio.activeThread?.shareSource === 'thread' && !studio.activeWorkspaceOwnerUserId)),
 )
 const canOpenTerminal = computed(() => studio.canOpenTerminal !== false)
-const canLaunchPractice = computed(() => !studio.isActiveCanvasReadOnly && !ownerUserId.value)
 const ownScheduleWorkspaceId = computed(() => {
   if (ownerUserId.value) return ''
   const candidate = studio.fileOpenRequest?.workspaceId || studio.activeWorkspaceId
@@ -127,9 +126,6 @@ watch([() => studio.activeWorkspace?.id, ownerUserId, isThreadOnlyShare, () => s
         </button>
         <div class="popover-sep" />
       </template>
-      <button v-if="canLaunchPractice" type="button" class="popover-item" @click="stage.practiceSeed = { graphView: 'auto',
-        workspaceId: ownScheduleWorkspaceId, threadId: studio.activeThreadId
-      }"><Brain />{{ tr('学习练习') }}</button>
       <button type="button" class="popover-item" @click="$emit('files')">
         <FileCode2 />{{ tr('文件') }}
       </button>

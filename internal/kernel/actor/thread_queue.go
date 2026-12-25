@@ -340,7 +340,7 @@ func (r *Runtime) commitSend(userID int64, item projection.QueueItem, events []j
 	kind := events[0].Kind
 	if previous != nil {
 		var original projection.QueueItem
-		if previous.ThreadID != events[0].ThreadID || json.Unmarshal(previous.Payload, &original) != nil || original.Content != content || original.PracticeAgent != item.PracticeAgent || original.PracticeWorkspace != item.PracticeWorkspace {
+		if previous.ThreadID != events[0].ThreadID || json.Unmarshal(previous.Payload, &original) != nil || original.Content != content {
 			return SendResult{}, errClientIDConflict
 		}
 		kind = previous.Kind

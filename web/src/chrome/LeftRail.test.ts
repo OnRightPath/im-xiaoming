@@ -18,7 +18,7 @@ describe('LeftRail personal tools', () => {
     setActivePinia(createPinia())
   })
 
-  it('hosts learning and agenda buttons directly below the rail head without scratchpad', async () => {
+  it('hosts agenda buttons directly below the rail head without scratchpad', async () => {
     const studio = useStudioStore()
     const stage = useStageStore()
     studio.projected.workspaces = [
@@ -32,15 +32,10 @@ describe('LeftRail personal tools', () => {
     try {
       const tools = wrapper.get('.personal-tools')
       const buttons = tools.findAll('button')
-      expect(buttons.map(b => b.text())).toEqual(['学习', '日程'])
+      expect(buttons.map(b => b.text())).toEqual(['日程'])
 
       await tools.get('button[title="日程"]').trigger('click')
       expect(stage.activeSpoke).toBe('schedule')
-      expect(studio.railOpen).toBe(false)
-
-      studio.railOpen = true
-      await tools.get('button[title="学习"]').trigger('click')
-      expect(stage.practiceSeed?.workspaceId).toBe('ws-1')
       expect(studio.railOpen).toBe(false)
     } finally {
       wrapper.unmount()

@@ -95,51 +95,16 @@ it('guides a selected passage and restores the original file and thread without 
   const origin = { threadId: 'src', path: 'paper.pdf', line: 17 }
   studio.openWhiteboardExplain('B × T × 2', undefined, origin)
   const send = vi.mocked(dispatchCommand).mockReset()
-  const episode = { id: 'ep1', revision: 1, origin }
   send.mockResolvedValueOnce({ seq: 2, thread: { ...thread, id: 'board' } })
-    .mockResolvedValueOnce({ episode, decision: { action: 'explain' } })
     .mockResolvedValueOnce({})
   vi.mocked(apiGet).mockResolvedValue({ seq: 2, turns: [] })
   const wrapper = shallowMount(WhiteboardStage)
   await flushPromises()
-  expect(send).toHaveBeenCalledWith('learn.episode', expect.objectContaining({ action: 'start', origin, workspaceId: 'ws', board: 'board' }))
-  studio.projected.turnsByThread.board = [
-    { id: 'm1', role: 'user', content: 'prompt' }, { id: 'm2', role: 'assistant', content: 'definition' },
-  ] as any
-  await flushPromises()
-  send.mockResolvedValueOnce({ episode: { ...episode, revision: 2 }, decision: { action: 'guide' }, prompt: '先不要给答案' })
-    .mockResolvedValueOnce({})
-  await wrapper.findAll('button').find(b => b.text() === '让我推一步')!.trigger('click')
-  await flushPromises()
-  expect(send).toHaveBeenLastCalledWith('thread.send', expect.objectContaining({ threadId: 'board', content: expect.stringContaining('先不要给答案') }))
-  send.mockResolvedValueOnce({ episode: { ...episode, revision: 3 }, decision: { action: 'return' } })
+  expect(send.mock.calls.map(([type]) => type)).toEqual(['thread.create', 'thread.send'])
   await wrapper.get('.wb-task button').trigger('click')
   await flushPromises()
   expect(studio.activeThreadId).toBe('src')
   expect(stage.activeSpoke).toBe('canvas')
   expect(studio.fileOpenRequest).toMatchObject({ path: 'paper.pdf', line: 17, workspaceId: 'ws' })
   wrapper.unmount()
-  expect(stage.taskSession?.episode.id).toBe('ep1')
-  expect(send).toHaveBeenLastCalledWith('learn.episode', expect.objectContaining({ action: 'resume', id: 'ep1', revision: 2 }))
-})
-
-it('pins an exercise preview to the reviewed workspace and recipient', async () => {
-  setActivePinia(createPinia())
-  const studio = useStudioStore()
-  studio.draftAgentId = 'tutor'
-  const create = vi.spyOn(studio, 'createThread').mockResolvedValue('board')
-  const send = vi.mocked(dispatchCommand).mockReset().mockResolvedValue({})
-  const stage = useStageStore()
-  stage.openWhiteboard({ quote: '解释轴序', workspaceId: 'ws-default', practiceAgent: 'other' })
-  const wrapper = shallowMount(WhiteboardStage)
-  try {
-    await flushPromises()
-    expect(create).not.toHaveBeenCalled()
-    expect(send).not.toHaveBeenCalled()
-    stage.openWhiteboard({ quote: '解释轴序', workspaceId: 'ws-default', practiceAgent: 'tutor' })
-    await flushPromises()
-    expect(send).toHaveBeenLastCalledWith('thread.send', expect.objectContaining({
-      threadId: 'board', practiceWorkspace: 'ws-default', practiceAgent: 'tutor', interrupt: false,
-    }))
-  } finally { wrapper.unmount() }
 })

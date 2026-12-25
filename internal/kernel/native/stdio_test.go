@@ -29,11 +29,8 @@ func TestNativeStdioScope(t *testing.T) {
 	result := call(nativeToken, "workspace_status")
 	require.Contains(t, result, "native-result")
 	require.Contains(t, result, "whiteboard_guide")
-	require.Contains(t, result, "knowledge_lookup")
+	require.NotContains(t, result, "knowledge_lookup")
 	require.NotContains(t, result, "learn.graph")
-	for _, name := range []string{"knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete"} {
-		require.Contains(t, result, name)
-	}
 	b.Revoke(nativeToken)
 	require.Contains(t, call(nativeToken, "workspace_status"), "invalid native")
 }

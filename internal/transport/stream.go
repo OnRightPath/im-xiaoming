@@ -37,7 +37,7 @@ const (
 )
 
 func publicEvent(ev journal.Event) journal.Event {
-	if ev.Kind == journal.EventLearnPracticeChanged || ev.Kind == journal.EventLearnGraphRevised || ev.Kind == journal.EventLearnEpisodeChanged {
+	if strings.HasPrefix(string(ev.Kind), "learn.") {
 		ev.Payload = json.RawMessage(`{}`)
 		ev.ActorID, ev.ThreadID, ev.TurnID = "", "", ""
 	}

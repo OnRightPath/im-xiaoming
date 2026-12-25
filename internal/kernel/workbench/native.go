@@ -9,7 +9,6 @@ import (
 
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/agenda"
-	"im-xiaoming/internal/kernel/learning"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/scheduler"
@@ -46,7 +45,6 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 	if isShared {
 		switch name {
 		case "scratch_list", "scratch_create", "scratch_update", "scratch_delete",
-			"knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete",
 			"agenda_list", "agenda_create", "agenda_update", "agenda_delete",
 			"schedule_list", "schedule_run", "schedule_delete", "schedule_create", "schedule_update":
 			return nil, tenant.ErrForbidden
@@ -58,10 +56,6 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 	}
 
 	switch name {
-	case "knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete":
-		return s.nativeKnowledge(r, name, a)
-	case "knowledge_lookup":
-		return learning.LookupCourse(a["query"]), nil
 	case "scratch_list":
 		return st.WorkspaceNotes(th.WorkspaceID), nil
 	case "scratch_update", "scratch_delete":

@@ -36,11 +36,6 @@ export type JournalKind =
   | "scratch.created"
   | "scratch.updated"
   | "scratch.deleted"
-  | "learn.topic.upserted"
-  | "learn.retell.logged"
-  | "learn.graph.revised"
-  | "learn.practice.changed"
-  | "learn.episode.changed"
   | "usage.recorded"
   | "agenda.item.saved"
   | "agenda.occurrence.changed"
@@ -89,8 +84,6 @@ export interface TextDelta {
 }
 
 export interface QueueItem {
-  practiceAgent?: string
-  practiceWorkspace?: string
   accessId?: string
   id: string
   content: string
@@ -101,8 +94,6 @@ export interface QueueItem {
 }
 
 export interface UserMessage {
-  practiceAgent?: string
-  practiceWorkspace?: string
   accessId?: string
   unresolved?: boolean
   content: string

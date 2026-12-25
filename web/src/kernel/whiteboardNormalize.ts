@@ -1,4 +1,3 @@
-import { parseDiagram } from '@/learning/graph'
 import {
   clampInteractiveHeight,
   defaultTitleForKind,
@@ -60,21 +59,6 @@ export function normalizeViewObject(raw: unknown, isStreaming = false): Whiteboa
     else return null
   }
 
-  if (kind === 'graph') {
-    const graph = !isStreaming && parseDiagram(obj)
-    if (!graph) return null
-    const title = (typeof obj.title === 'string' && obj.title.trim()) || defaultTitleForKind(kind)
-    const alt = Object.values(graph.relations)
-      .map((r) =>
-        [graph.mentions[r.from]?.name, r.kind, graph.mentions[r.to]?.name, r.condition]
-          .filter(Boolean)
-          .join(' '),
-      )
-      .join('；')
-      .slice(0, 600)
-    return { kind, title, graph, alt, svg: '', steps: [] }
-  }
-
   // Validate required payload for non-streaming completed views
   if (!isStreaming) {
     if (kind === 'draw' && !svg.includes('<svg')) return null
@@ -85,7 +69,6 @@ export function normalizeViewObject(raw: unknown, isStreaming = false): Whiteboa
     if (kind === 'instance' && typeof obj.code !== 'string' && !Array.isArray(obj.rows)) return null
     if (kind === 'cause' && !Array.isArray(obj.chain)) return null
     if (kind === 'analogy' && !Array.isArray(obj.pairs)) return null
-    if (kind === 'quiz' && typeof obj.question !== 'string') return null
   }
 
   return {
@@ -120,9 +103,6 @@ export function normalizeViewObject(raw: unknown, isStreaming = false): Whiteboa
     source: typeof obj.source === 'string' ? obj.source : undefined,
     pairs: Array.isArray(obj.pairs) ? (obj.pairs as WhiteboardAnalogyPair[]) : undefined,
     breaks: typeof obj.breaks === 'string' ? obj.breaks : undefined,
-    question: typeof obj.question === 'string' ? obj.question : undefined,
-    hint: typeof obj.hint === 'string' ? obj.hint : undefined,
-    answer: typeof obj.answer === 'string' ? obj.answer : undefined,
     streaming: isStreaming,
   }
 }
@@ -133,7 +113,6 @@ export function hasStreamingRenderableContent(view: WhiteboardData): boolean {
       return view.svg.includes('<svg') || view.steps.length > 0
     case 'draw':
       return view.svg.includes('<svg')
-    case 'graph':
     case 'interactive':
       // Never execute half-streamed HTML/JS mid-generation; mount cleanly once complete.
       return false
@@ -147,8 +126,6 @@ export function hasStreamingRenderableContent(view: WhiteboardData): boolean {
       return Boolean(view.chain?.length)
     case 'analogy':
       return Boolean(view.pairs?.length)
-    case 'quiz':
-      return Boolean(view.question)
   }
 }
 

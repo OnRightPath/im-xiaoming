@@ -92,9 +92,6 @@ type Service struct {
 	summaryStopped  bool
 	summaryWG       sync.WaitGroup
 
-	episodes        [32]episodeBucket
-	practice        practiceCache
-	practiceClock   func() time.Time
 	autoArchiveDays atomic.Int32
 	archiveMu       sync.Mutex
 	archiveInterval time.Duration
@@ -413,16 +410,6 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		return s.scratchUpdate(tc, raw)
 	case "scratch.delete":
 		return s.scratchDelete(tc, raw)
-	case "learn.graph":
-		return s.graphCommand(tc, raw)
-	case "learn.episode":
-		return s.episodeCommand(ctx, tc, raw)
-	case "learn.practice":
-		return s.practiceCommand(tc, raw)
-	case "learn.generate":
-		return s.learnGenerate(ctx, tc, raw)
-	case "learn.retell":
-		return s.learnRetell(ctx, tc, raw)
 	case "skills.save":
 		return s.skillSave(tc, raw)
 	case "skills.delete":

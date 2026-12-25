@@ -1,4 +1,3 @@
-import type { Graph } from '@/learning/graph'
 
 export const MAX_WHITEBOARD_HTML_CHARS = 128_000
 
@@ -10,7 +9,6 @@ export interface WhiteboardStep {
 }
 
 export type WhiteboardViewKind =
-  | 'graph'
   | 'draw'
   | 'steps'
   | 'interactive'
@@ -19,7 +17,6 @@ export type WhiteboardViewKind =
   | 'instance'
   | 'cause'
   | 'analogy'
-  | 'quiz'
 
 export interface WhiteboardCompareItem {
   name: string
@@ -49,7 +46,6 @@ export interface WhiteboardAnalogyPair {
 }
 
 export interface WhiteboardData {
-  graph?: Graph
   kind: WhiteboardViewKind
   title: string
   topics?: string[]
@@ -75,9 +71,6 @@ export interface WhiteboardData {
   source?: string
   pairs?: WhiteboardAnalogyPair[]
   breaks?: string
-  question?: string
-  hint?: string
-  answer?: string
   streaming?: boolean
 }
 
@@ -87,7 +80,6 @@ export type TurnSegment =
   | { type: 'whiteboard_pending'; title: string }
 
 export const VALID_KINDS = new Set<WhiteboardViewKind>([
-  'graph',
   'draw',
   'steps',
   'interactive',
@@ -96,7 +88,6 @@ export const VALID_KINDS = new Set<WhiteboardViewKind>([
   'instance',
   'cause',
   'analogy',
-  'quiz',
 ])
 
 export const INTERACTIVE_KIND_ALIASES = new Set(['interactive', 'sim', 'sandbox', 'lab', 'widget'])
@@ -121,7 +112,6 @@ export function unwrapHtmlFence(raw: string): string {
 export function defaultTitleForKind(kind: WhiteboardViewKind): string {
   switch (kind) {
     case 'steps': return '边讲边画'
-    case 'graph': return '知识图谱'
     case 'draw': return '概念白板'
     case 'interactive': return '交互实验白板'
     case 'compare': return '核心对比'
@@ -129,6 +119,5 @@ export function defaultTitleForKind(kind: WhiteboardViewKind): string {
     case 'instance': return '关键实例'
     case 'cause': return '因果推演'
     case 'analogy': return '直觉类比'
-    case 'quiz': return '用模型预测一下'
   }
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_WHITEBOARD_SVG_CHARS,
-  extractTeachingSummary,
   extractVisualContinuity,
   repairPartialJson,
   splitTurnSegments,
@@ -12,43 +11,33 @@ import {
   WHITEBOARD_FOLLOWUP_HEADER,
   buildFollowUpWhiteboardPrompt,
   buildInitialWhiteboardPrompt,
-  buildRetellWhiteboardPrompt,
 } from './whiteboardSpec'
 import { sanitizeSVG } from './markdown'
 
 describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
-  it('parses native NDJSON stream with steps, draw, compare, and quiz views', () => {
+  it('parses native NDJSON stream with steps, draw and compare views', () => {
     const raw = [
       '{"t":"text","md":"**事件溯源**的核心规律：状态永远从不可变事件流投影而来。"}',
       '{"t":"view","kind":"steps","title":"命令到投影的三步","alt":"水管到蓄水池的模型","steps":[{"say":"命令进入校验"},{"say":"追加事件日志"},{"say":"投影更新视图"}],"svg":"<svg viewBox=\\"0 0 600 320\\"><g data-say=\\"1\\"><text x=\\"20\\" y=\\"30\\">命令进入校验</text></g><g data-step=\\"2\\"><rect x=\\"10\\" y=\\"50\\" width=\\"120\\" height=\\"40\\"/></g><rect data-step=\\"2-2\\" x=\\"8\\" y=\\"48\\" width=\\"124\\" height=\\"44\\"/></svg>"}',
       '{"t":"view","kind":"compare","title":"可变表 vs 事件流","items":[{"name":"传统更新"},{"name":"事件溯源"}],"rows":[{"aspect":"可回滚性","values":["覆盖后丢失","随时重放恢复"]}],"bottom":"审计与回滚天然内建。"}',
-      '{"t":"view","kind":"quiz","title":"预测一下","question":"如果删掉投影缓存，系统会丢数据吗？","hint":"想一想状态从哪里算出来","answer":"不会，只需从事件日志重放即可重建全部状态。"}',
     ].join('\n')
 
     const segs = splitTurnSegments(raw, false)
-    expect(segs).toHaveLength(4)
+    expect(segs).toHaveLength(3)
     expect(segs[0].type).toBe('markdown')
     expect(segs[1].type).toBe('whiteboard')
     expect(segs[2].type).toBe('whiteboard')
-    expect(segs[3].type).toBe('whiteboard')
 
     if (segs[1].type === 'whiteboard') {
       expect(segs[1].data.kind).toBe('steps')
       expect(segs[1].data.steps).toHaveLength(3)
       expect(segs[1].data.alt).toContain('蓄水池')
     }
-    if (segs[3].type === 'whiteboard') {
-      expect(segs[3].data.kind).toBe('quiz')
-      expect(segs[3].data.answer).toContain('重放')
-    }
 
     const continuity = extractVisualContinuity([raw])
-    expect(continuity).toHaveLength(3)
+    expect(continuity).toHaveLength(2)
     expect(continuity[0].alt).toBe('水管到蓄水池的模型')
 
-    const summary = extractTeachingSummary([raw])
-    expect(summary).toContain('命令进入校验')
-    expect(summary).toContain('审计与回滚天然内建')
   })
 
   it('repairs partial streaming NDJSON live so text and steps appear mid-generation', () => {
@@ -308,26 +297,11 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     const examples = prompt.split('\n').map(line => line.trim())
       .filter(line => line.startsWith('{"t":')).map(line => JSON.parse(line))
     expect(examples.filter(item => item.t === 'view').map(item => item.kind)).toEqual(
-      expect.arrayContaining(['steps', 'draw', 'interactive', 'compare', 'formula', 'instance', 'cause', 'analogy', 'graph', 'quiz']),
+      expect.arrayContaining(['steps', 'draw', 'interactive', 'compare', 'formula', 'instance', 'cause', 'analogy']),
     )
   })
 
-  it('treats an earlier graph as reference for an explanation without changing explicit modes', () => {
-    const question = '树模型怎样做预测？'
-    const first = buildInitialWhiteboardPrompt({ quote: question, sourceTitle: '知识图谱' })
-    expect(first).toContain('具体例子')
-    expect(first).not.toContain('"kind":"graph"')
-    const continuity = [{ kind: 'graph', title: '树模型', alt: '分支 到达 叶节点' }]
-    const followUp = buildFollowUpWhiteboardPrompt({ question, continuity })
-    expect(followUp).toContain('关系参考：分支 到达 叶节点')
-    expect(followUp).toContain('具体例子')
-    expect(followUp).toContain(question)
-    const quiz = buildFollowUpWhiteboardPrompt({ question: '', continuity, mode: 'quiz' })
-    expect(quiz).not.toContain('从图谱转入讲解')
-    expect(quiz).toContain('kind: "quiz"')
-  })
-
-  it('isolates a question about a dimension from explicit quiz and experiment modes', () => {
+  it('isolates a question about a dimension from explicit analogy and experiment modes', () => {
     const params = {
       question: '为什么 B 个人 T 天后面还有个 2？',
       anchorQuote: '[B, T, 2]',
@@ -338,14 +312,14 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     expect(prompt).toContain(params.anchorQuote)
     expect(prompt).toContain('沿用原例补出缺的一步')
     expect(prompt).toContain(`【学习者继续追问】\n${params.question}\n\n严格只输出`)
-    for (const mode of ['quiz', 'analogy', 'interactive'] as const) {
+    for (const mode of ['analogy', 'interactive'] as const) {
       const explicit = buildFollowUpWhiteboardPrompt({ ...params, mode, question: '' })
       expect(explicit).toContain(`kind: "${mode}"`)
       expect(explicit).not.toContain('沿用原例补出缺的一步')
     }
   })
 
-  it('keeps follow-up and retell whiteboard prompts compact without duplicating full spec', () => {
+  it('keeps follow-up prompts compact without duplicating full spec', () => {
     const followUp = buildFollowUpWhiteboardPrompt({
       question: '再讲讲第 2 步',
       continuity: [{ kind: 'steps', title: '事件流', alt: '水管模型' }],
@@ -354,17 +328,6 @@ describe('Next-Gen Whiteboard Teaching Engine Parser', () => {
     expect(followUp).not.toContain(WHITEBOARD_ANSWER_SPEC)
     expect(followUp).toContain('【学习者继续追问】')
 
-    const retell = buildRetellWhiteboardPrompt({
-      learnerRetell: '我的理解是状态从日志算出来',
-      originalSummary: '状态永远从不可变事件流投影而来',
-      continuity: [{ kind: 'steps', title: '事件流' }],
-    })
-    expect(retell.startsWith(WHITEBOARD_FOLLOWUP_HEADER)).toBe(true)
-    expect(retell).not.toContain(WHITEBOARD_ANSWER_SPEC)
-    expect(retell).toContain('费曼复述检验')
-    expect(retell).toContain('未提到的内容保持未知')
-    expect(retell).toContain('原讲解有误就先修正它')
-    expect(retell).not.toContain('作为评判基准')
   })
 
   it('keeps completed WhiteboardData object identity stable across subsequent streaming chunks', () => {

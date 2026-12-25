@@ -35,7 +35,6 @@ import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { extractErrorMessage } from '@/utils/errorMessage'
 import PermissionCard from '@/thread/PermissionCard.vue'
-import TaskHistory from '@/learning/TaskHistory.vue'
 import JobEditor from './JobEditor.vue'
 import PriorityCheck from './PriorityCheck.vue'
 import {
@@ -105,7 +104,6 @@ const legacy = ref<ScheduledRun[]>([])
 const before = ref<number>()
 const loading = ref(false)
 const result = ref<{ id: string; body: string }>()
-const reviewId = ref('')
 
 const runLabels: Record<string, string> = {
   running: '运行中',
@@ -166,7 +164,6 @@ watch(() => props.item.id, () => {
   legacy.value = []
   before.value = undefined
   result.value = undefined
-  reviewId.value = ''
   syncSlotPopover()
 })
 
@@ -531,16 +528,6 @@ function discuss(run: AgendaRun) {
 function followSource() {
   const source = props.item.source
   if (!source) return
-  if (source.kind === 'learn' && source.ref.startsWith('episode/v1/')) {
-    if (!source.workspaceId || source.workspaceId !== studio.activeWorkspaceId) error.value = tr('请先切回原工作区')
-    else reviewId.value = reviewId.value === props.item.id ? '' : props.item.id
-    return
-  }
-  if (source.kind === 'learn' && source.ref.startsWith('goal/v1/')) {
-    if (!source.workspaceId) error.value = tr('来源已不可用')
-    else stage.practiceSeed = { workspaceId: source.workspaceId, recordId: source.ref.slice(8), agendaId: props.item.id }
-    return
-  }
   if (source.kind === 'thread' || source.kind === 'learn') {
     if (!studio.projected.threads.some(thread => thread.id === source.ref)) error.value = tr('来源已不可用')
     else if (source.kind === 'learn') stage.openWhiteboard({ threadId: source.ref, quote: props.item.title })
@@ -707,15 +694,6 @@ function followSource() {
 
     <div class="sch-insp-scroll">
       <p v-if="error" class="sch-error-inline" role="alert">{{ error }}</p>
-
-      <TaskHistory
-        v-if="reviewId === item.id && item.source?.workspaceId && item.source.workspaceId === studio.activeWorkspaceId && item.source.ref.startsWith('episode/v1/')"
-        :key="item.id + item.source.ref"
-        :workspace-id="item.source.workspaceId"
-        :agenda-id="item.id"
-        :source-id="item.source.ref.slice(11)"
-        @close="reviewId = ''"
-      />
 
       <textarea
         ref="titleEl"

@@ -48,21 +48,6 @@ describe('whiteboard learning path', () => {
     expect(path.topics).toEqual([{ name: data.title, key: 'original:0' }])
   })
 
-  it('links the topic to the worked example in either order and keeps a standalone map accessible', () => {
-    const map = JSON.stringify({
-      t: 'view', kind: 'graph', title: '维度的关系图',
-      nodes: [{ id: 'a', name: '字段数', statement: '记录有几栏' }, { id: 'b', name: '输入宽度', statement: '特征个数' }],
-      edges: [{ from: 'a', to: 'b', kind: '决定' }],
-    })
-    const example = reply('lesson').content
-    for (const cards of [[map, example], [example, map]]) {
-      const path = lessonPath([turn('lesson', 'assistant', cards.join('\n'))])
-      expect(path.topics[0]).toEqual({ name: data.topic, key: 'lesson:' + cards.indexOf(example) })
-      expect(path.cardTopics.get('lesson:' + cards.indexOf(map))).toBe(data.topic)
-    }
-    expect(lessonPath([turn('map', 'assistant', map)]).topics).toEqual([{ name: '维度的关系图', key: 'map:0' }])
-  })
-
   it('records tapped label, stops playback and restores two nested pages from history', async () => {
     const send = vi.fn(async (_prompt: string) => {})
     const { wrapper, turns } = studio(send)

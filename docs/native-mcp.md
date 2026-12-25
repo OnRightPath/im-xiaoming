@@ -7,8 +7,6 @@
 | 工具 | 范围 |
 |---|---|
 | `workspace_status`、`workspace_context` | 工作目录、宿主隔离、Git 和任务上下文。外部 Agent 的实际网络权限可能未知 |
-| `knowledge_lookup` | 用 `query` 按知识点 ID、名称、学科或章节查内置课程。返回 `matches`，唯一命中且有联系时附一跳 `board` |
-| `knowledge_list`、`knowledge_create`、`knowledge_update`、`knowledge_delete` | 当前工作区的个人知识点。先查询获取 revision，仅限当前普通对话写入。删除会撤回知识点并隐藏依赖它的关联，保留历史。内置课程只读 |
 | `whiteboard_guide` | 按 kind 获取教学规范。独立白板页使用 studio，返回 NDJSON 规范 |
 | `whiteboard_render`、`whiteboard_update` | 在当前回复中追加白板或修订版。旧版本保留在日志中 |
 | `agenda_list`、`agenda_create`、`agenda_update`、`agenda_delete` | 用户全部个人日程事项与提醒，支持优先级、标签、子事项和单次例外改期。修改、完成、重开和删除需提供最新版本号。编辑时自动保留已有非提醒自动化动作且脱敏返回，禁止经 `agenda_delete` 删除带非提醒动作或迁移任务 |
@@ -19,12 +17,9 @@
 
 日程、定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
 
-## 白板讲解与图谱收录
+## 白板讲解
 
-1. AI 调用 `knowledge_lookup`，例如 `{"query":"反向传播"}`。若返回多个候选，使用选定的 `base:` 标识再查。课程目录与工作区私有数据分开，接口不读取个人记录、练习、历史版本或教师经验。
-2. AI 按需调用 `whiteboard_guide`。即使从知识网络发起讲解，也先用具体例子演示关键一步。例如讲决策树时，让一个样本沿判断条件走到预测结果，再改一个条件验证。
-3. 查询结果中的 `board` 供备课参考。需要辅助定位概念，或用户明确要求关系图时，可选取相关节点与边，将图谱 JSON 字符串作为 `whiteboard_render` 的 `body`，另传 `title` 与 `kind="graph"`。后续修订用 `whiteboard_update`。
-4. 用户在白板选择「加入知识图谱」，核对后选择「确认更新」。对话里的白板、工具批准和图谱更新分别处理。`learn.graph` 仅供宿主界面使用，AI 不能提交 `confirmed`、恢复历史或授予教学权限。
+AI 按需调用 `whiteboard_guide` 获取讲解规范，用 `whiteboard_render` 展示分步图解、结构图或交互实验。需要修订时调用 `whiteboard_update`。
 
 工具目录来自 [native.Tools](../internal/kernel/native/tools.go)，由同一份定义生成 `tools/list` 与参数校验。宿主从当前回合确定用户、工作区和 Agent。自定义 MCP 不能替代已注册的同名原生服务。
 

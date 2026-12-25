@@ -34,7 +34,6 @@ import ExecutionDock from '@/pointing/ExecutionDock.vue'
 import SymbolActionBar from '@/pointing/SymbolActionBar.vue'
 import { describeAnchorTarget, type PointIntent, type PointPick } from '@/pointing/types'
 import { usePointing } from '@/pointing/usePointing'
-import TaskReview from '@/learning/TaskReview.vue'
 import { useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -76,7 +75,7 @@ const {
 const {
   content: fileContent, kind: fileKind, rawUrl: fileRawUrl, previewUrl: filePreviewUrl,
   fileSize, fileFormat, docxDoc, archiveListing, fileWorkspaceId, fileOwnerUserId, targetLine, positionWarning,
-  fileError, loadingFile, saving, baseVersion, hasInlineContent, preferSource, aiUpdatedBadge,
+  fileError, loadingFile, saving, baseVersion, preferSource, aiUpdatedBadge,
   isWebArtifact, isTextSpreadsheet, isReadOnly, openFileInternal, handleDirectEdit,
   clearFile, fileGeneration, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
 } = useCanvasFile(directory)
@@ -437,10 +436,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <TaskReview v-if="!isCanvasReadOnly && stage.canvasLens === 'files' && stage.taskSession && stage.taskSession.workspaceId === studio.activeWorkspaceId"
-      :key="stage.taskSession.episode.id" :session="stage.taskSession" :saving="saving" :line="targetLine || undefined"
-      :path="studio.activeFilePath"
-      :version="!isCanvasReadOnly && !draftDirty && !loadingFile && hasInlineContent && !showingWeb ? baseVersion : undefined" />
     <div v-if="draftConflict && stage.canvasLens === 'files'" class="upload-warning" role="alert">
       <span>{{ tr('已恢复草稿。磁盘内容已变化，请对照阅读后再保存。') }}</span>
       <button type="button" class="btn btn-sm" :disabled="saving" @click="acceptBaseVersion">{{ tr('已核对，继续编辑') }}</button>

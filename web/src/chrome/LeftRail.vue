@@ -699,7 +699,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Layer 1.5: Compact Personal Hub (Learning & Agenda) -->
     <PersonalTools @open="closeRailOnMobile" />
 
     <!-- Layer 2: Conditional Cross-Directory Alert (ONLY when single-dir filtered & other dirs need attention) -->

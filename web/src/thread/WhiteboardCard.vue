@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import GraphBoard from '@/learning/GraphBoard.vue'
 import { t as tr } from '@/i18n'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
@@ -9,7 +8,6 @@ import {
   ChevronRight,
   Eye,
   GitBranch,
-  HelpCircle,
   Layers,
   Lightbulb,
   Loader2,
@@ -27,7 +25,7 @@ import {
   ZoomOut,
   X,
 } from 'lucide-vue-next'
-import { hasMathDelimiters, renderMarkdown, renderMathText, renderTexBlock, sanitizeSVG } from '@/kernel/markdown'
+import { hasMathDelimiters, renderMathText, renderTexBlock, sanitizeSVG } from '@/kernel/markdown'
 import {
   MAX_WHITEBOARD_SVG_CHARS,
   applySvgStepState,
@@ -36,13 +34,11 @@ import {
   type WhiteboardData,
   type WhiteboardInstanceRow,
 } from '@/kernel/whiteboard'
-import { whiteboardReflection } from '@/kernel/whiteboardReflection'
 import WhiteboardPath from './WhiteboardPath.vue'
 import WhiteboardStepActions from './WhiteboardStepActions.vue'
 import WhiteboardStepCaption from './WhiteboardStepCaption.vue'
 import { useWhiteboardSandbox } from './useWhiteboardSandbox'
 import { drillQuestion, lessonKey, type Drill } from '@/kernel/whiteboardLesson'
-import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
@@ -54,13 +50,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ ask: [prompt: string] }>()
 const studio = useStudioStore()
-const stage = useStageStore()
 const lesson = inject(lessonKey, null)
 const selectedLabel = ref('')
 const drillDisabled = computed(() => Boolean(props.data.streaming || lesson?.disabled.value))
 
 const cardEl = ref<HTMLElement | null>(null)
-const graphBoard = ref<InstanceType<typeof GraphBoard> | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
 const zoomStageEl = ref<HTMLElement | null>(null)
 
@@ -104,8 +98,6 @@ function askFixInteractiveError() {
   )
 }
 const playing = ref(false)
-const showHint = ref(false)
-const showAnswer = ref(false)
 let playTimer: ReturnType<typeof setInterval> | null = null
 
 const isMultiFrameSteps = computed(
@@ -215,32 +207,6 @@ const svgMaxWidth = computed(() => {
 // SVG data-say labels can be abbreviated or only annotate some pages.
 const currentStep = computed(() => props.data.kind === 'steps' ? props.data.steps[activeStep.value - 1] : undefined)
 
-const reflection = computed(() => whiteboardReflection(props.data, activeStep.value))
-const graphText = computed(() => props.data.streaming ? '' :
-  currentStep.value?.say || currentStep.value?.md || (props.data.kind === 'draw' ? props.data.alt : ''))
-function addToGraph() {
-  const thread = studio.activeThread
-  if (!thread || !graphText.value) return
-  stopPlay()
-  zoomed.value = false
-  const page = currentStep.value ? tr('第 {0} 步', [activeStep.value]) : ''
-  stage.practiceSeed = {
-    workspaceId: thread.workspaceId, threadId: thread.id, topic: selectedLabel.value || props.data.title,
-    graphDraft: { statement: graphText.value, source: [tr('白板'), props.data.title, page, props.cardKey].filter(Boolean).join(' · ') },
-  }
-}
-function practice() {
-  const thread = studio.activeThread
-  if (!thread || !reflection.value) return
-  stopPlay()
-  zoomed.value = false
-  const topic = [props.data.title, currentStep.value && tr('第 {0} 步', [activeStep.value]), selectedLabel.value].filter(Boolean).join(' · ')
-  stage.practiceSeed = {
-    workspaceId: thread.workspaceId, threadId: thread.id, topic,
-    reflection: { ...reflection.value, source: props.cardKey },
-  }
-}
-
 const compareRows = computed(() => (props.data.rows || []) as WhiteboardCompareRow[])
 const instanceRows = computed(() => (props.data.rows || []) as WhiteboardInstanceRow[])
 const codeLines = computed(() => (props.data.code || '').split('\n'))
@@ -270,7 +236,6 @@ function renderFormulaSymbolHtml(sym: string): string {
 const kindBadge = computed(() => {
   switch (props.data.kind) {
     case 'steps': return { label: tr("边讲边画"), icon: Layers }
-    case 'graph': return { label: tr("知识图谱"), icon: GitBranch }
     case 'draw': return { label: tr("心智模型图"), icon: Sparkles }
     case 'interactive': return { label: tr("交互实验"), icon: SlidersHorizontal }
     case 'compare': return { label: tr("本质对比"), icon: Scale }
@@ -278,7 +243,6 @@ const kindBadge = computed(() => {
     case 'instance': return { label: tr("代码/实例"), icon: Terminal }
     case 'cause': return { label: tr("因果推演"), icon: GitBranch }
     case 'analogy': return { label: tr("直觉类比"), icon: Lightbulb }
-    case 'quiz': return { label: tr("预测检验"), icon: HelpCircle }
   }
 })
 
@@ -371,10 +335,6 @@ watch(
     }
     syncAllStages()
   },
-)
-
-const quizAnswerHtml = computed(() =>
-  showAnswer.value && props.data.answer ? renderMarkdown(props.data.answer) : '',
 )
 
 watch(zoomed, (open) => {
@@ -512,7 +472,6 @@ watch(() => props.cardKey, (key, _, cleanup) => {
 }, { immediate: true })
 
 function askAboutCurrentStep() {
-  if (graphBoard.value) return graphBoard.value.ask()
   if (props.data.kind === 'steps' || props.data.kind === 'draw') {
     stopPlay()
     askFollowUp(drillQuestion(props.data, activeStep.value, selectedLabel.value, 'derive'))
@@ -521,9 +480,6 @@ function askAboutCurrentStep() {
   askFollowUp(tr("关于「{0}」，请进一步画图拆解：", [props.data.title]))
 }
 
-function askQuizExplain() {
-  askFollowUp(tr("刚才这道预测题「{0}」我没完全想明白，请用边讲边画的白板把推演过程画给我看。", [props.data.question || props.data.title]))
-}
 </script>
 
 <template>
@@ -597,8 +553,7 @@ function askQuizExplain() {
     <WhiteboardPath v-if="!lesson && data.topics && data.topics.length > 1"
       :inline="data" @ask="askFollowUp" />
 
-    <GraphBoard v-if="data.kind === 'graph' && data.graph" ref="graphBoard" :graph="data.graph" :title="data.title" :source="cardKey" @ask="askFollowUp" />
-    <template v-else-if="data.kind === 'draw' || data.kind === 'steps'">
+    <template v-if="data.kind === 'draw' || data.kind === 'steps'">
       <WhiteboardStepCaption v-if="currentStep" :step="currentStep" :index="activeStep" :total="totalSteps" />
 
       <div class="wb-canvas">
@@ -650,7 +605,7 @@ function askQuizExplain() {
         </button>
       </div>
       <WhiteboardStepActions
-        v-if="safeSvg" :can-collect="Boolean(graphText && studio.activeThread)" @collect="addToGraph" :can-practice="Boolean(reflection && studio.activeThread)" @practice="practice" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
+        v-if="safeSvg" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
         @clear="selectedLabel = ''" @drill="drill"
       />
     </template>
@@ -805,50 +760,6 @@ function askQuizExplain() {
       </div>
     </div>
 
-    <!-- 8. 10x Active Retrieval Micro-Quiz Card -->
-    <div v-else-if="data.kind === 'quiz'" class="wb-struct-body wb-quiz-body">
-      <div v-if="data.question && hasMathDelimiters(data.question)" class="quiz-q math-text" v-html="renderMathText(data.question)" />
-      <div v-else class="quiz-q">{{ data.question }}</div>
-      <button type="button" v-if="studio.activeThread && reflection && !showAnswer" class="glass-pill-btn"
-        @click="practice">{{ tr('写下我的预测') }}</button>
-      <div class="quiz-ops">
-        <button
-          v-if="data.hint && !showAnswer"
-          type="button"
-          class="glass-pill-btn"
-          @click="showHint = !showHint"
-        >
-          <Lightbulb :size="12" />
-          <span>{{ showHint ? tr("收起提示") : tr("看一点提示") }}</span>
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          @click="showAnswer = !showAnswer"
-        >
-          <span>{{ showAnswer ? tr("收起结论") : tr("我想好了，揭晓推演结论") }}</span>
-        </button>
-        <button
-          v-if="showAnswer"
-          type="button"
-          class="glass-pill-btn"
-          @click="askQuizExplain"
-        >
-          <Sparkles :size="12" />
-          <span>{{ tr("画图把这道题讲透") }}</span>
-        </button>
-      </div>
-      <div v-if="showHint && data.hint && !showAnswer" class="quiz-hint">
-        💡 <span v-if="hasMathDelimiters(data.hint)" class="math-text" v-html="renderMathText(data.hint)" /><template v-else>{{ data.hint }}</template>
-      </div>
-      <div v-if="showAnswer && quizAnswerHtml" class="quiz-answer">
-        <div class="prose" v-html="quizAnswerHtml" />
-      </div>
-    </div>
-
-    <div v-if="studio.activeThread && reflection && !['draw', 'steps', 'quiz'].includes(data.kind)" class="reflection-action">
-      <button type="button" class="glass-pill-btn" @click="practice">{{ tr('我来试') }}</button>
-    </div>
 
     <!-- Full-Screen Zoom Lightbox (with interactive step controls!) -->
     <Teleport to="body">
@@ -927,7 +838,7 @@ function askQuizExplain() {
             </button>
           </div>
           <WhiteboardStepActions
-            v-if="safeSvg" :can-collect="Boolean(graphText && studio.activeThread)" @collect="addToGraph" :can-practice="Boolean(reflection && studio.activeThread)" @practice="practice" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
+            v-if="safeSvg" :is-step="data.kind === 'steps'" :label="selectedLabel" :disabled="drillDisabled"
             @clear="selectedLabel = ''" @drill="drill"
           />
         </div>
@@ -1390,36 +1301,6 @@ function askQuizExplain() {
 .an-real { font-weight: 600; color: var(--accent-color); }
 .an-eq { text-align: center; color: var(--vibrancy-text-muted, var(--ink-muted)); font-weight: 600; }
 .an-like { color: var(--vibrancy-text-primary, var(--ink-primary)); }
-
-/* Active Retrieval Quiz */
-.reflection-action { display: flex; justify-content: center; padding: 0 12px 12px; }
-.reflection-action button { min-height: 44px; }
-.quiz-q {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.6;
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-}
-.quiz-ops {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.quiz-hint {
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--warn-soft);
-  border: 1px solid color-mix(in srgb, var(--warn) 26%, transparent);
-  font-size: 12.5px;
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-}
-.quiz-answer {
-  padding: 11px 14px;
-  border-radius: var(--radius-sm);
-  border-left: 3px solid var(--success);
-  background: var(--success-soft);
-}
 
 /* Interactive Sandbox Whiteboard */
 .wb-interactive-wrap {

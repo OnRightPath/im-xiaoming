@@ -14,7 +14,6 @@ import type {
   AnchorView,
   ArtifactView,
   JournalEvent,
-  LearnTopicView,
   ScratchView,
   SnapshotView,
 } from './types'
@@ -158,31 +157,6 @@ export function reduceEvent(
     case 'scratch.deleted':
       state.scratches = state.scratches.filter((x) => x.id !== p.id)
       break
-
-    case 'learn.topic.upserted': {
-      const idx = state.learnTopics.findIndex((x) => x.id === p.id)
-      const existing = idx >= 0 ? state.learnTopics[idx] : undefined
-      const incomingHistory = Array.isArray(p.retellHistory) ? p.retellHistory : []
-      const topic: LearnTopicView = {
-        ...p,
-        retellHistory: incomingHistory.length > 0 ? incomingHistory : existing?.retellHistory || [],
-        updatedAt: ev.ts,
-      }
-      if (idx >= 0) state.learnTopics[idx] = topic
-      else state.learnTopics.unshift(topic)
-      break
-    }
-
-    case 'learn.retell.logged': {
-      const topic = state.learnTopics.find((x) => x.id === p.topicId)
-      if (topic) {
-        topic.retellHistory ||= []
-        topic.retellHistory.push({ ...p.attempt, createdAt: ev.ts })
-        topic.masteryScore = p.masteryScore
-        topic.updatedAt = ev.ts
-      }
-      break
-    }
 
     case 'usage.recorded': {
       const costSource = p.costSource === 'reported' || p.costSource === 'estimated' ? p.costSource : 'unavailable'

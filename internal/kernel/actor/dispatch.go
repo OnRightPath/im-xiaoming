@@ -184,10 +184,6 @@ func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64
 			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, targetErr)
 			return
 		}
-		if item.PracticeAgent != "" && (len(targets) != 1 || targets[0].ID != item.PracticeAgent || th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent) {
-			r.recordTurnFailure(ownerUserID, tc, th, "system", policy.ErrAgentDenied)
-			return
-		}
 		if !item.MatchesTargets(isolatedTargetIDs(targets)) || item.AccessID != directoryID(th, item.IsolatedTargets) {
 			r.recordTurnFailure(ownerUserID, tc, th, "system", errIsolationChanged)
 			return
@@ -204,7 +200,7 @@ func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64
 	}
 	hopsUsed := 0
 	// In shared brainstorming mode, ONLY explicitly @mentioned agents run (no automatic relay).
-	skipRelay := sharedMode || item.PracticeAgent != "" || isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
+	skipRelay := sharedMode || isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
 	startedAny := false
 
 	for len(queue) > 0 && ctx.Err() == nil {
@@ -267,7 +263,7 @@ func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64
 			r.recordTurnFailure(ownerUserID, tc, th, step.agentID, policy.ErrAgentDenied)
 			return
 		}
-		if !sharedMode && ((item.PracticeAgent != "" && (th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent)) || ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID || item.AccessID != directoryID(th, item.IsolatedTargets)) {
+		if !sharedMode && (ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID || item.AccessID != directoryID(th, item.IsolatedTargets)) {
 			r.recordTurnFailure(ownerUserID, tc, th, step.agentID, errIsolationChanged)
 			return
 		}

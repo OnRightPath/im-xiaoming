@@ -265,7 +265,6 @@ func (s *Service) workspaceDelete(tc *tenant.Context, raw json.RawMessage) (map[
 
 func (s *Service) fileWrite(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		EpisodeID   string `json:"episodeId"`
 		WorkspaceID string `json:"workspaceId"`
 		Path        string `json:"path"`
 		Content     string `json:"content"`
@@ -287,9 +286,6 @@ func (s *Service) fileWrite(ownerUserID int64, tc *tenant.Context, raw json.RawM
 		return nil, fmt.Errorf("file written to workspace but journal persistence failed: %w", err)
 	}
 	result := map[string]any{"ok": true, "path": p.Path, "seq": ev.Seq, "version": tenant.FileVersion([]byte(p.Content))}
-	if p.EpisodeID != "" && ownerUserID == tc.UserID {
-		result["episode"] = s.observeEpisodeWrite(tc, ev, p.EpisodeID, p.Path, p.Version, p.Content)
-	}
 	return result, nil
 }
 

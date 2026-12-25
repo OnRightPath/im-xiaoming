@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Brain, CalendarClock } from 'lucide-vue-next'
+import { CalendarClock } from 'lucide-vue-next'
 import { t } from '@/i18n'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -10,16 +10,6 @@ const studio = useStudioStore()
 const stage = useStageStore()
 const waitingAgenda = computed(() => studio.waitingAgendaItemIds.size)
 const agendaBadgeCount = computed(() => studio.agendaBadgeCount)
-
-function learn() {
-  const thread = studio.activeThread
-  stage.practiceSeed = {
-    graphView: 'auto',
-    workspaceId: thread?.workspaceId || studio.railFilterWorkspaceId || studio.activeWorkspaceId,
-    threadId: thread?.kind === 'group' ? undefined : thread?.id,
-  }
-  emit('open')
-}
 
 function openAgenda() {
   if (stage.activeSpoke === 'schedule' && !stage.companionOpen && !waitingAgenda.value) {
@@ -33,15 +23,6 @@ function openAgenda() {
 
 <template>
   <div class="personal-tools">
-    <button
-      type="button"
-      :aria-pressed="Boolean(stage.practiceSeed)"
-      :title="t('学习')"
-      @click="learn"
-    >
-      <Brain :size="14.5" class="tool-ic" />
-      <span>{{ t('学习') }}</span>
-    </button>
     <button
       type="button"
       :aria-pressed="stage.activeSpoke === 'schedule'"
@@ -58,8 +39,6 @@ function openAgenda() {
 <style scoped>
 .personal-tools {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
   padding: 2px 8px 8px;
   flex-shrink: 0;
 }

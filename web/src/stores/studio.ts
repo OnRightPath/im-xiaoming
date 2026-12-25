@@ -436,7 +436,6 @@ export const useStudioStore = defineStore('studio', () => {
     projected.artifacts = (b.artifacts || []).map((a) => markRaw(a))
     projected.anchors = b.anchors || []
     projected.scratches = b.scratches || []
-    projected.learnTopics = b.learnTopics || []
     projected.snapshots = (b.snapshots || []).map((s) => markRaw(s))
     projected.usage = b.usage || createEmptyState().usage
     projected.recentUsage = (b.recentUsage || []).map((u) => markRaw(u))

@@ -2,7 +2,7 @@ import type { ComputedRef, Ref } from 'vue'
 import type { Agent, ThreadView, WorkspaceView } from '@/kernel/types'
 import { buildInitialWhiteboardPrompt } from '@/kernel/whiteboardSpec'
 import { storeWhiteboardSeed, type AgentPref } from '@/utils/userPrefs'
-import type { TaskAnchor } from '@/learning/episode'
+import type { TaskAnchor } from '@/stores/whiteboardOrigin'
 import { useStageStore } from './stageStore'
 import { useUiStore } from './uiStore'
 

@@ -129,21 +129,17 @@ func (t *ThreadView) SessionIDFor(agentID string) string {
 // IsolatedTargets distinguishes a known native route ([]) from an unresolved
 // legacy mention (nil). Preserve empty arrays through events and checkpoints.
 type QueueItem struct {
-	PracticeAgent     string   `json:"practiceAgent,omitempty"`
-	PracticeWorkspace string   `json:"practiceWorkspace,omitempty"`
-	AccessID          string   `json:"accessId,omitempty"`
-	ID                string   `json:"id"`
-	Content           string   `json:"content"`
-	IsolatedTargets   []string `json:"isolatedTargets,omitzero"`
-	SenderUserID      int64    `json:"senderUserId,omitempty"`
-	SenderUsername    string   `json:"senderUsername,omitempty"`
-	SenderName        string   `json:"senderName,omitempty"`
+	AccessID        string   `json:"accessId,omitempty"`
+	ID              string   `json:"id"`
+	Content         string   `json:"content"`
+	IsolatedTargets []string `json:"isolatedTargets,omitzero"`
+	SenderUserID    int64    `json:"senderUserId,omitempty"`
+	SenderUsername  string   `json:"senderUsername,omitempty"`
+	SenderName      string   `json:"senderName,omitempty"`
 }
 
 type UserMessage struct {
-	PracticeAgent     string `json:"practiceAgent,omitempty"`
-	PracticeWorkspace string `json:"practiceWorkspace,omitempty"`
-	AccessID          string `json:"accessId,omitempty"`
+	AccessID string `json:"accessId,omitempty"`
 	// Preserve unresolved legacy edits even after their original mention was removed.
 	Unresolved      bool     `json:"unresolved,omitempty"`
 	Content         string   `json:"content"`
@@ -161,16 +157,14 @@ func (q QueueItem) MatchesTargets(ids []string) bool {
 
 func (q QueueItem) UserMessage() UserMessage {
 	return UserMessage{
-		PracticeAgent:     q.PracticeAgent,
-		PracticeWorkspace: q.PracticeWorkspace,
-		AccessID:          q.AccessID,
-		Content:           q.Content,
-		AwaitingStart:     true,
-		IsolatedTargets:   q.IsolatedTargets,
-		Unresolved:        q.IsolatedTargets == nil,
-		SenderUserID:      q.SenderUserID,
-		SenderUsername:    q.SenderUsername,
-		SenderName:        q.SenderName,
+		AccessID:        q.AccessID,
+		Content:         q.Content,
+		AwaitingStart:   true,
+		IsolatedTargets: q.IsolatedTargets,
+		Unresolved:      q.IsolatedTargets == nil,
+		SenderUserID:    q.SenderUserID,
+		SenderUsername:  q.SenderUsername,
+		SenderName:      q.SenderName,
 	}
 }
 
@@ -339,8 +333,6 @@ type TurnSource struct {
 }
 
 type TurnView struct {
-	PracticeAgent     string           `json:"practiceAgent,omitempty"`
-	PracticeWorkspace string           `json:"practiceWorkspace,omitempty"`
 	AccessID          string           `json:"accessId,omitempty"`
 	IsolatedUserTurn  string           `json:"isolatedUserTurn,omitempty"`
 	TextSource        TurnSource       `json:"textSource,omitzero"`
@@ -436,7 +428,7 @@ func (t *TurnView) cloneSlim() *TurnView {
 type ArtifactView struct {
 	ID              string    `json:"id"`
 	WorkspaceID     string    `json:"workspaceId"`
-	Kind            string    `json:"kind"` // file | docx | thread | learn
+	Kind            string    `json:"kind"` // file | docx | thread
 	Title           string    `json:"title"`
 	SourcePath      string    `json:"sourcePath,omitempty"`
 	BaselineContent string    `json:"baselineContent,omitempty"`
@@ -508,57 +500,6 @@ func (sc *ScratchView) clone() *ScratchView {
 	return &cp
 }
 
-type LearnStep struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Summary string `json:"summary"`
-	SVG     string `json:"svg,omitempty"`
-}
-
-type MentalModel struct {
-	Name        string `json:"name"`
-	Explanation string `json:"explanation"`
-	Example     string `json:"example,omitempty"`
-}
-
-type RetellAttempt struct {
-	Unrated   bool      `json:"unrated,omitempty"`
-	Input     string    `json:"input"`
-	Feedback  string    `json:"feedback"`
-	Score     int       `json:"score"`
-	CreatedAt time.Time `json:"createdAt"`
-}
-
-type LearnTopicView struct {
-	ID            string          `json:"id"`
-	WorkspaceID   string          `json:"workspaceId"`
-	ArtifactID    string          `json:"artifactId,omitempty"`
-	Title         string          `json:"title"`
-	SourceText    string          `json:"sourceText"`
-	WhiteboardSVG string          `json:"whiteboardSvg"`
-	Steps         []LearnStep     `json:"steps"`
-	MentalModels  []MentalModel   `json:"mentalModels"`
-	RetellHistory []RetellAttempt `json:"retellHistory"`
-	MasteryScore  int             `json:"masteryScore"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
-}
-
-func (l *LearnTopicView) clone() *LearnTopicView {
-	cp := *l
-	if l.Steps != nil {
-		cp.Steps = append([]LearnStep(nil), l.Steps...)
-	}
-	if l.MentalModels != nil {
-		cp.MentalModels = append([]MentalModel(nil), l.MentalModels...)
-	}
-	if l.RetellHistory != nil {
-		cp.RetellHistory = append([]RetellAttempt(nil), l.RetellHistory...)
-	} else {
-		cp.RetellHistory = []RetellAttempt{}
-	}
-	return &cp
-}
-
 type UsageEntry struct {
 	ThreadID         string    `json:"threadId"`
 	ActorID          string    `json:"actorId"`
@@ -586,16 +527,15 @@ type UsageSummary struct {
 }
 
 type BootstrapPayload struct {
-	Agenda           agenda.State      `json:"agenda"`
-	ScheduledThreads []string          `json:"scheduledThreads,omitempty"`
-	Seq              uint64            `json:"seq"`
-	Workspaces       []*WorkspaceView  `json:"workspaces"`
-	Threads          []*ThreadView     `json:"threads"`
-	Artifacts        []*ArtifactView   `json:"artifacts"`
-	Anchors          []*AnchorView     `json:"anchors"`
-	Scratches        []*ScratchView    `json:"scratches"`
-	LearnTopics      []*LearnTopicView `json:"learnTopics"`
-	Snapshots        []*SnapshotView   `json:"snapshots"`
-	Usage            UsageSummary      `json:"usage"`
-	RecentUsage      []UsageEntry      `json:"recentUsage"`
+	Agenda           agenda.State     `json:"agenda"`
+	ScheduledThreads []string         `json:"scheduledThreads,omitempty"`
+	Seq              uint64           `json:"seq"`
+	Workspaces       []*WorkspaceView `json:"workspaces"`
+	Threads          []*ThreadView    `json:"threads"`
+	Artifacts        []*ArtifactView  `json:"artifacts"`
+	Anchors          []*AnchorView    `json:"anchors"`
+	Scratches        []*ScratchView   `json:"scratches"`
+	Snapshots        []*SnapshotView  `json:"snapshots"`
+	Usage            UsageSummary     `json:"usage"`
+	RecentUsage      []UsageEntry     `json:"recentUsage"`
 }

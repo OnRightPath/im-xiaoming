@@ -373,7 +373,7 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 		if perm != store.SharePermissionCollaborate {
 			return SendResult{}, tenant.ErrForbidden
 		}
-		if req.PracticeAgent != "" || req.PracticeWorkspace != "" || req.RetryTurnID != "" {
+		if req.RetryTurnID != "" {
 			return SendResult{}, tenant.ErrForbidden
 		}
 	}
@@ -396,29 +396,16 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 		return SendResult{}, err
 	}
 
-	if req.PracticeAgent != "" || req.PracticeWorkspace != "" {
-		if req.PracticeAgent == "" || req.PracticeAgent != th.AgentID || req.PracticeWorkspace != th.WorkspaceID || th.Kind == "group" || IsSlashCommand(content) || interrupt {
-			return SendResult{}, policy.ErrAgentDenied
-		}
-		targets, err := r.resolveTargetAgents(tc, th, content)
-		if err != nil {
-			return SendResult{}, err
-		}
-		if len(targets) != 1 || targets[0].ID != req.PracticeAgent {
-			return SendResult{}, policy.ErrAgentDenied
-		}
-	}
 	// Also recognize messages accepted before durable receipt IDs were introduced.
 	if tid, role, text, found := st.TurnIdentity(itemID); found {
-		original, _ := st.RetryMessage(threadID, itemID)
-		if tid != threadID || role != "user" || text != content || original.PracticeAgent != req.PracticeAgent || original.PracticeWorkspace != req.PracticeWorkspace {
+		if tid != threadID || role != "user" || text != content {
 			return SendResult{}, errClientIDConflict
 		}
 		return SendResult{TurnID: itemID, Duplicate: true}, nil
 	}
 	for _, item := range th.Queue {
 		if item.ID == itemID {
-			if item.Content != content || item.PracticeAgent != req.PracticeAgent || item.PracticeWorkspace != req.PracticeWorkspace {
+			if item.Content != content {
 				return SendResult{}, errClientIDConflict
 			}
 			// Safely resume draining if persisted queue items were stranded without an active worker.
@@ -426,17 +413,11 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 			return SendResult{Queued: true, QueueItemID: itemID, Duplicate: true}, nil
 		}
 	}
-	item := projection.QueueItem{ID: itemID, Content: content, PracticeAgent: req.PracticeAgent, PracticeWorkspace: req.PracticeWorkspace}
+	item := projection.QueueItem{ID: itemID, Content: content}
 	if req.RetryTurnID != "" {
 		original, ok := st.RetryMessage(threadID, req.RetryTurnID)
 		if !ok || original.Content != content {
 			return SendResult{}, policy.ErrInvalidInput
-		}
-		if original.PracticeAgent != "" {
-			if th.Kind == "group" || th.AgentID != original.PracticeAgent || th.WorkspaceID != original.PracticeWorkspace {
-				return SendResult{}, policy.ErrAgentDenied
-			}
-			item.PracticeAgent, item.PracticeWorkspace = original.PracticeAgent, original.PracticeWorkspace
 		}
 		item.IsolatedTargets = original.IsolatedTargets
 		item.AccessID = original.AccessID
@@ -452,10 +433,6 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 	if r.closed {
 		r.mu.Unlock()
 		return SendResult{}, errors.New("runtime closed")
-	}
-	if item.PracticeAgent != "" && (r.active[key] != nil || len(th.Queue) != 0 || th.Running) {
-		r.mu.Unlock()
-		return SendResult{}, fmt.Errorf("%w: 对话正在进行，请稍后再问", policy.ErrInvalidInput)
 	}
 	if immediate != nil && (r.active[key] != nil || len(th.Queue) != 0 || th.Running) {
 		r.mu.Unlock()

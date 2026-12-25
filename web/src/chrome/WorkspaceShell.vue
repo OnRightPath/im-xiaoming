@@ -22,10 +22,8 @@ import { useShortcutPreferences } from '@/shortcuts/preferences'
 import { executeCommand, onGlobalKeydown as dispatchGlobalKeydown, registerCommand } from '@/shortcuts/registry'
 import type { CommandId } from '@/shortcuts/bindings'
 import { dispatchCommand } from '@/kernel/protocol'
-import TaskReview from '@/learning/TaskReview.vue'
 import ScheduleStage from '@/stages/ScheduleStage.vue'
 import ScratchStage from '@/stages/ScratchStage.vue'
-import { discard } from '@/learning/episode'
 import AgendaNotice from './AgendaNotice.vue'
 import ShareNoticeToast from './ShareNoticeToast.vue'
 import BtwFloatingCard from '@/thread/BtwFloatingCard.vue'
@@ -85,12 +83,6 @@ const unregisterBeforeReload = registerBeforeAssetReload(() => {
     })
   }
 })
-watch(() => studio.activeWorkspaceId, id => {
-  if (stage.taskSession && stage.taskSession.workspaceId !== id) {
-    discard(stage.taskSession)
-    stage.taskSession = null
-  }
-}, { flush: 'sync' })
 let unregisterOverlayCloser: (() => void) | null = null
 const stopShortcutPrefs = useShortcutPreferences(() => auth.user?.username)
 let lastThreadId = ''
@@ -244,8 +236,6 @@ onBeforeUnmount(() => {
             <ShieldAlert :size="13" />
             <span>{{ tr("有待审批或待确认提问（处理后将自动收起还你画布焦点）") }}</span>
           </div>
-          <TaskReview v-if="stage.taskSession && !stage.spokeOpen && stage.taskSession.workspaceId === studio.activeWorkspaceId"
-            :key="stage.taskSession.episode.id" :session="stage.taskSession" />
           <FocusThread />
         </div>
 

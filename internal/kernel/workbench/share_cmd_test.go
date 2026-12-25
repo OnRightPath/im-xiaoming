@@ -82,7 +82,6 @@ func TestWorkbench_SharedNativeToolIsolationAndQueuePermissions(t *testing.T) {
 	// 1. NativeTool blocks private-spoke tools during shared turns (for BOTH owner and collaborator).
 	privateTools := []string{
 		"scratch_list", "scratch_create", "scratch_update", "scratch_delete",
-		"knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete",
 		"agenda_list", "agenda_create", "agenda_update", "agenda_delete",
 		"schedule_list", "schedule_run", "schedule_delete", "schedule_create", "schedule_update",
 	}

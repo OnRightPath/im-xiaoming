@@ -32,7 +32,7 @@
 **im 小明** 把本地与命令行里的各类 Coding / 推理代理，组织成一套克制、顺手、可跨设备协同的个人与团队 AI 工作台。**对话**是交互中心，用户可按需展开白板、画布、随记和日程。
 
 - **对话中枢与多代理协作** — 基于 Agent Client Protocol（ACP）接入真实代理（`Antigravity`、`OpenAI Codex`、`Kimi Code`、`Claude Code`、`Pi Agent`、`OpenCode` 及自定义 ACP 代理）。支持在同一会话中 `@代理` 点名协作、无缝热切换代理、幂等排队（`clientId`）、行内工具权限审批与结构化提问。
-- **交互式白板讲解** — 划选任意没看懂的段落，或直接发起提问，即可触发「边讲边画」分步 SVG 图解（`steps` / `draw`）、无外网沙箱交互仿真实验台（`interactive`）以及闭卷**费曼复述**评分。
+- **交互式白板讲解** — 划选任意没看懂的段落，或直接发起提问，即可触发「边讲边画」分步 SVG 图解（`steps` / `draw`）、无外网沙箱交互仿真实验台（`interactive`）。
 - **所见即精修画板与「指点」** — 在对话旁直接打开 Markdown、代码、Word 文档（`.docx` 支持修订红线协同编辑）、PDF、电子表格、HTML 实时预览、Git 变更、媒体文件或沙箱终端。划选文字或点击页面元素（「指点」）即可下达精准修改指令，并通过原地红绿 Diff 一键验收。
 - **随记** — 由持久化事件日志驱动的非线性灵感收件箱，随时记下念头并一键带回当前对话。
 - **[日程](docs/agenda-architecture.md)** — 管理待办、会议和长期跟进。在对话中输入 `/日程 明天下午三点提醒我开会` 可预览事项。改期时，相对提醒和准备动作随之调整。运行结果和审批留在日程里。
@@ -42,7 +42,7 @@
 
 ### AI 如何使用小明
 
-普通对话由宿主接入 [小明原生 MCP](docs/native-mcp.md)，按需查工作区、知识点和白板规范，使用随记、画布、协作与定时任务。AI 可以展示候选图，长期收录由用户在[图谱更新界面](docs/learning-implementation.md#由你决定什么时候更新)确认。
+普通对话由宿主接入 [小明原生 MCP](docs/native-mcp.md)，按需查工作区和白板规范，使用随记、画布、协作与定时任务。
 
 ## 界面预览
 
@@ -54,7 +54,7 @@
     </td>
     <td width="50%">
       <img src="docs/images/whiteboard.jpg" alt="交互式白板边讲边画" width="100%" />
-      <p align="center"><sub><b>交互白板讲解</b> — 分步「边讲边画」SVG 图解与闭卷费曼复述</sub></p>
+      <p align="center"><sub><b>交互白板讲解</b> — 分步「边讲边画」SVG 图解</sub></p>
     </td>
   </tr>
   <tr>
@@ -224,7 +224,7 @@ Go 服务管理工作区、会话和代理执行，Vue 工作台通过 HTTP 获�
 
 本项目在研发过程中参考、复用了以下优秀的开源项目、资源与协议，完整的第三方协议与归属清单见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：
 
-- **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *（MIT）* — 交互白板的教学法设计、「边讲边画」分步 SVG 图解规范与闭卷费曼复述流程均参考自 Vibe Learning 及其背后的多媒体学习研究（Mayer、Fiorella、Bisra、Dunlosky、Ainsworth）。
+- **[Vibe Learning](https://github.com/Tasihi89/vibe-learning)** *（MIT）* — 交互白板的教学法设计、「边讲边画」分步 SVG 图解规范均参考自 Vibe Learning 及其背后的多媒体学习研究（Mayer、Fiorella、Bisra、Dunlosky、Ainsworth）。
 - **[T3 Code](https://github.com/pingdotgg/t3code)** *（MIT）* — 应用内 Coding Agent 登录流程沿用并适配了 T3 Code 的认证交互契约（`browser` / `deviceCode` / `terminal` / `credentials`）、凭据绑定与通用 ACP `authMethods` 探测设计。
 - **[Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol) 与 [`coder/acp-go-sdk`](https://github.com/coder/acp-go-sdk)** *（Apache-2.0）* — 统一代理会话、流式事件、工具调用与权限回调协议。
 - **[LobeHub Icons (`@lobehub/icons`)](https://github.com/lobehub/lobe-icons)** *（MIT）* — 内置代理 SVG 图标来源（见 [`web/src/assets/agent-icons/ATTRIBUTION.md`](web/src/assets/agent-icons/ATTRIBUTION.md)）。

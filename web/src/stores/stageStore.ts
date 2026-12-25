@@ -1,27 +1,12 @@
-import type { Graph } from '@/learning/graph'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { AgendaSource } from '@/kernel/journal.generated'
-import type { Reflection } from '@/kernel/whiteboardReflection'
-import type { TaskAnchor, TaskSession } from '@/learning/episode'
+import type { TaskAnchor } from '@/stores/whiteboardOrigin'
 import type { CanvasLens } from '@/kernel/types'
 
 export type ActiveSpoke = 'none' | 'canvas' | 'whiteboard' | 'scratch' | 'schedule'
 
-export interface PracticeSeed {
-  workspaceId: string
-  threadId?: string
-  topic?: string
-  reflection?: Reflection
-  graphView?: 'auto' | 'domain' | 'personal'
-  diagram?: { graph: Graph; source: string; focus: string }
-  graphDraft?: { statement: string; source: string; related?: string }
-  agendaId?: string
-  recordId?: string
-}
-
 export interface ScheduleSeed {
-  reviewAt?: string
   text?: string
   source?: AgendaSource
   itemId?: string
@@ -31,7 +16,6 @@ export interface ScheduleSeed {
 }
 
 export interface InShellWhiteboardSeed {
-  practiceAgent?: string
   origin?: TaskAnchor
   workspaceId?: string
   threadId?: string
@@ -65,10 +49,8 @@ export const useStageStore = defineStore('stage', () => {
   const dialoguePinned = ref(false)
   const autoSlideApproval = ref(false)
   const scratchFocusId = ref('')
-  const practiceSeed = ref<PracticeSeed | null>(null)
   const scheduleSeed = ref<ScheduleSeed | null>(null)
   const whiteboardSeed = ref<InShellWhiteboardSeed | null>(null)
-  const taskSession = ref<TaskSession | null>(null)
   const pendingApprovalCount = ref(0)
 
   const spokeOpen = computed(() => activeSpoke.value !== 'none')
@@ -206,10 +188,8 @@ export const useStageStore = defineStore('stage', () => {
     dialoguePinned.value = false
     autoSlideApproval.value = false
     scratchFocusId.value = ''
-    practiceSeed.value = null
     scheduleSeed.value = null
     whiteboardSeed.value = null
-    taskSession.value = null
     pendingApprovalCount.value = 0
   }
 
@@ -222,10 +202,8 @@ export const useStageStore = defineStore('stage', () => {
     autoSlideApproval,
     companionOpen,
     scratchFocusId,
-    practiceSeed,
     scheduleSeed,
     whiteboardSeed,
-    taskSession,
     pendingApprovalCount,
     openCanvas,
     openWhiteboard,

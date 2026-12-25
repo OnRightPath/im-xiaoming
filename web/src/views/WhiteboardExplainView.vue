@@ -1,17 +1,12 @@
 <script setup lang="ts">
-import { useStageStore } from '@/stores/stageStore'
 import { t as tr } from '@/i18n'
 import { registerDirtyGuard } from '@/utils/assetRecovery'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUp,
-  Brain,
   Check,
   ChevronDown,
   Copy,
-  Eye,
-  EyeOff,
-  HelpCircle,
   Lightbulb,
   Moon,
   SlidersHorizontal,
@@ -27,11 +22,10 @@ import EventTurn from '@/thread/EventTurn.vue'
 import ThreadScrollControls from '@/thread/ThreadScrollControls.vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import { renderMarkdown } from '@/kernel/markdown'
-import { extractTeachingSummary, extractVisualContinuity } from '@/kernel/whiteboard'
+import { extractVisualContinuity } from '@/kernel/whiteboard'
 import {
   buildFollowUpWhiteboardPrompt,
   buildInitialWhiteboardPrompt,
-  buildRetellWhiteboardPrompt,
 } from '@/kernel/whiteboardSpec'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
@@ -45,7 +39,6 @@ import { loadWhiteboardSeed, type WhiteboardSeed } from '@/utils/userPrefs'
 import { useThreadScroll } from '@/utils/useThreadScroll'
 
 const auth = useAuthStore()
-const stage = useStageStore()
 const studio = useStudioStore()
 
 const params = new URLSearchParams(window.location.search)
@@ -62,8 +55,6 @@ const contentEl = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 
 // 10x Teaching Studio Modes
-const retellMode = ref(false)
-const peekOriginal = ref(false)
 const anchorQuote = ref('')
 const modelMenuOpen = ref(false)
 
@@ -109,17 +100,6 @@ const assistantContents = computed(() =>
 const visualContinuity = computed(() => extractVisualContinuity(assistantContents.value))
 const renderedSourceQuote = computed(() => renderMarkdown(seed.value?.quote || ''))
 
-// When entering Feynman Retell mode, split turns into "original lesson" (hidden behind veil)
-// and "retell turns" (shown live after the learner submits their recall)
-const retellStartIdx = ref<number | null>(null)
-const preRetellTurns = computed(() => {
-  if (!retellMode.value || retellStartIdx.value == null) return visibleTurns.value
-  return visibleTurns.value.slice(0, retellStartIdx.value)
-})
-const retellTurns = computed(() => {
-  if (!retellMode.value || retellStartIdx.value == null) return []
-  return visibleTurns.value.slice(retellStartIdx.value)
-})
 
 const { scheduleResize, resetHeight } = useAutoResizeTextarea(inputEl, 180)
 
@@ -169,7 +149,7 @@ const {
 
 const lesson = provideWhiteboardLesson(
   computed(() => studio.activeTurns),
-  computed(() => Boolean(sending.value || activeThread.value?.running || retellMode.value)),
+  computed(() => Boolean(sending.value || activeThread.value?.running)),
   async prompt => {
     sending.value = true
     try {
@@ -181,24 +161,8 @@ const lesson = provideWhiteboardLesson(
   () => { autoFollow.value = false },
 )
 
-function enterRetellMode() {
-  if (retellMode.value) {
-    retellMode.value = false
-    peekOriginal.value = false
-    retellStartIdx.value = null
-    return
-  }
-  retellStartIdx.value = visibleTurns.value.length
-  retellMode.value = true
-  peekOriginal.value = false
-  anchorQuote.value = ''
-  void nextTick(() => inputEl.value?.focus())
-}
-
-async function triggerQuickMode(mode: 'quiz' | 'analogy' | 'interactive') {
+async function triggerQuickMode(mode: 'analogy' | 'interactive') {
   if (sending.value || activeThread.value?.running) return
-  retellMode.value = false
-  retellStartIdx.value = null
   sending.value = true
   try {
     const prompt = buildFollowUpWhiteboardPrompt({
@@ -221,21 +185,12 @@ async function submitFollowUp() {
   anchorQuote.value = ''
   resetHeight()
   try {
-    let prompt: string
-    if (retellMode.value) {
-      prompt = buildRetellWhiteboardPrompt({
-        learnerRetell: text,
-        originalSummary: extractTeachingSummary(assistantContents.value),
-        continuity: visualContinuity.value,
-      })
-    } else {
-      prompt = buildFollowUpWhiteboardPrompt({
-        question: text,
-        currentTopic: lesson.current.value,
-        continuity: visualContinuity.value,
-        anchorQuote: curAnchor || undefined,
-      })
-    }
+    const prompt = buildFollowUpWhiteboardPrompt({
+      question: text,
+      currentTopic: lesson.current.value,
+      continuity: visualContinuity.value,
+      anchorQuote: curAnchor || undefined,
+    })
     await studio.sendMessage(prompt, false)
   } catch {
     if (disposed) return
@@ -473,34 +428,6 @@ onBeforeUnmount(() => {
 
       <!-- 10x Cognitive Mode Controls -->
       <div class="wb-bar-right" data-native-no-drag="true">
-        <button v-if="activeThread && !retellMode" type="button" class="glass-pill-btn" :aria-label="tr('知识图谱')" :title="tr('知识图谱')"
-          @click="stage.practiceSeed = {workspaceId: activeThread.workspaceId, threadId: activeThread.id, topic: lesson.current.value, graphView: 'auto'}">
-          <Brain :size="13" /><span>{{ tr('知识图谱') }}</span>
-        </button>
-        <button
-          v-if="visibleTurns.length"
-          type="button"
-          class="glass-pill-btn"
-          :class="{ active: retellMode }"
-          :title="tr('隐藏原讲解，凭记忆复述，AI 画出「你讲的模型」与「修正模型」')"
-          @click="enterRetellMode"
-        >
-          <Brain :size="13" />
-          <span>{{ retellMode ? tr("退出复述") : tr("费曼复述") }}</span>
-        </button>
-
-        <button
-          v-if="visibleTurns.length"
-          type="button"
-          class="glass-pill-btn"
-          :disabled="sending || activeThread?.running"
-          :title="tr('出一道反事实场景题，检验能否用模型预测结果')"
-          @click="triggerQuickMode('quiz')"
-        >
-          <HelpCircle :size="13" />
-          <span>{{ tr("考考我") }}</span>
-        </button>
-
         <button
           v-if="visibleTurns.length"
           type="button"
@@ -532,7 +459,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <WhiteboardPath v-if="ready && !retellMode && !initError" />
+    <WhiteboardPath v-if="ready && !initError" />
     <main ref="scrollEl" class="wb-main" @mouseup="onStudioMouseUp" @touchend="onStudioTouchEnd">
       <div ref="contentEl" class="wb-container">
         <div v-if="seed?.quote" class="source-quote">
@@ -548,46 +475,6 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <div v-if="!visibleTurns.length" class="wb-state"> {{ tr("正在构建心智模型并边讲边画…") }} </div>
-
-          <!-- Feynman Retell Mode: Hide original explanation behind frosted curtain for real recall -->
-          <template v-else-if="retellMode">
-            <div class="retell-banner">
-              <div class="retell-banner-main">
-                <Brain :size="16" class="retell-ic" />
-                <div>
-                  <div class="retell-title">{{ tr("费曼复述检验（闭卷模式）") }}</div>
-                  <div class="retell-desc"> {{ tr("原讲解已收起。请在下方用自己的话复述这个模型，AI 会把你脑子里的模型原样画出来，标红误区、虚线标出漏项，再画出修正版。") }} </div>
-                </div>
-              </div>
-              <button type="button" class="glass-pill-btn" @click="peekOriginal = !peekOriginal">
-                <EyeOff v-if="peekOriginal" :size="13" />
-                <Eye v-else :size="13" />
-                <span>{{ peekOriginal ? tr("重新遮住原讲解") : tr("偷看原讲解") }}</span>
-              </button>
-            </div>
-
-            <div v-if="peekOriginal" class="wb-turns peek-turns">
-              <EventTurn
-                v-for="(t, idx) in preRetellTurns"
-                :key="t.id"
-                v-memo="[t, idx === preRetellTurns.length - 1 && !retellTurns.length]"
-                :turn="t"
-                :is-last="idx === preRetellTurns.length - 1 && !retellTurns.length"
-                :whiteboard-ask-handler="insertWhiteboardPrompt"
-              />
-            </div>
-
-            <div v-if="retellTurns.length" class="wb-turns">
-              <EventTurn
-                v-for="(t, idx) in retellTurns"
-                :key="t.id"
-                v-memo="[t, idx === retellTurns.length - 1]"
-                :turn="t"
-                :is-last="idx === retellTurns.length - 1"
-                :whiteboard-ask-handler="insertWhiteboardPrompt"
-              />
-            </div>
-          </template>
 
           <!-- Normal Multi-Turn Whiteboard Stream -->
           <div v-else class="wb-turns">
@@ -658,7 +545,7 @@ onBeforeUnmount(() => {
             v-model="draft"
             rows="1"
             class="wb-input"
-            :placeholder="retellMode ? tr('用自己的话讲一遍你理解的模型（不看原文效果最好）…') : anchorQuote ? tr('针对上面选中的片段继续提问…') : tr('围绕这份白板继续追问，AI 会延续同一套画面继续画…')"
+            :placeholder="anchorQuote ? tr('针对上面选中的片段继续提问…') : tr('围绕这份白板继续追问，AI 会延续同一套画面继续画…')"
             @keydown="onKeydown"
           />
           <button
@@ -676,7 +563,7 @@ onBeforeUnmount(() => {
             class="wb-send"
             :class="{ ready: Boolean(draft.trim()) }"
             :disabled="!draft.trim() || sending"
-            :title="retellMode ? tr('提交复述并对比画图') : tr('追问 (Enter)')"
+            :title="tr('追问 (Enter)')"
             @click="submitFollowUp"
           >
             <ArrowUp :size="15" :stroke-width="2.2" />
@@ -835,47 +722,6 @@ onBeforeUnmount(() => {
 }
 .source-text :deep(p:last-child) {
   margin-bottom: 0;
-}
-
-/* Feynman Retell Closed-Book Banner */
-.retell-banner {
-  margin-bottom: 18px;
-  padding: 14px 16px;
-  border-radius: 16px;
-  border-width: 1px;
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--accent-color) 36%, var(--glass-rim-border-side));
-  background: var(--glass-frosted-card-bg);
-  box-shadow: var(--glass-frosted-card-shadow);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-.retell-banner-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.retell-ic {
-  color: var(--accent-color);
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-.retell-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-}
-.retell-desc {
-  margin-top: 3px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--vibrancy-text-secondary, var(--ink-secondary));
-}
-.peek-turns {
-  margin-bottom: 20px;
-  opacity: 0.88;
 }
 
 .wb-turns {
@@ -1111,11 +957,6 @@ onBeforeUnmount(() => {
     padding: 11px 13px;
     border-radius: 14px;
     margin-bottom: 14px;
-  }
-  .retell-banner {
-    flex-direction: column;
-    align-items: flex-start;
-    padding: 12px 13px;
   }
   .wb-foot {
     padding: 6px max(10px, var(--safe-right)) max(12px, var(--safe-bottom)) max(10px, var(--safe-left));

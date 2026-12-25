@@ -58,13 +58,6 @@ const (
 	EventScratchUpdated EventKind = "scratch.updated"
 	EventScratchDeleted EventKind = "scratch.deleted"
 
-	// Vibe Learning facts projected on top of Artifacts
-	EventLearnTopicUpserted   EventKind = "learn.topic.upserted"
-	EventLearnRetellLogged    EventKind = "learn.retell.logged"
-	EventLearnGraphRevised    EventKind = "learn.graph.revised"
-	EventLearnPracticeChanged EventKind = "learn.practice.changed"
-	EventLearnEpisodeChanged  EventKind = "learn.episode.changed"
-
 	// Usage & governance facts
 	EventUsageRecorded EventKind = "usage.recorded"
 

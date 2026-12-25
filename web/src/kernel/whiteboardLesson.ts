@@ -57,8 +57,7 @@ export function lessonPath(turns: LessonTurn[]) {
     if (turn.role !== 'assistant' || turn.status !== 'done') continue
     const segments = splitTurnSegments(turn.content, false)
     // Anchor the lesson to the explanation even if its reference map came first.
-    let index = segments.findIndex(seg => seg.type === 'whiteboard' && seg.data.kind !== 'quiz' && seg.data.kind !== 'graph')
-    if (index < 0) index = segments.findIndex(seg => seg.type === 'whiteboard' && seg.data.kind === 'graph')
+    const index = segments.findIndex(seg => seg.type === 'whiteboard')
     const first = segments[index]
     if (first?.type !== 'whiteboard') continue
     const data = first.data

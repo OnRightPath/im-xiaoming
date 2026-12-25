@@ -13,7 +13,7 @@ const (
 // dedicatedWhiteboardRecoveryGuide restores the NDJSON whiteboard schema only if a
 // dedicated whiteboard session has to be rebuilt (e.g. after server restart).
 const dedicatedWhiteboardRecoveryGuide = `[im 小明 Dedicated Whiteboard · NDJSON 恢复规范]
-只输出纯 NDJSON 行（禁止 ` + "```" + ` 代码块）：` + "`{\"t\":\"text\",\"md\":\"...\"}`" + `（≤4 句）与 ` + "`{\"t\":\"view\",\"kind\":\"steps|draw|interactive|compare|formula|instance|cause|analogy|graph|quiz\",...}`" + `。` + "`steps`" + ` 将 ` + "`steps`" + ` 写在 ` + "`svg`" + ` 前，单 SVG 用 ` + "`data-step`" + `/` + "`data-step=\"n-n\"`" + `/` + "`data-say`" + ` 控步；颜色用 ` + "`style`" + ` 语义变量（` + "`--ink`/`--sheet`/`--paper`/`--accent`/`--accent-soft`/`--marker`/`--ok`/`--r-causes`/`--r-contrast`" + `），禁止外链与 ` + "`<script>`" + `（` + "`interactive`" + ` 除外，需自包含零外链并监听 ` + "`wb-theme-change`" + `）。`
+只输出纯 NDJSON 行（禁止 ` + "```" + ` 代码块）：` + "`{\"t\":\"text\",\"md\":\"...\"}`" + `（≤4 句）与 ` + "`{\"t\":\"view\",\"kind\":\"steps|draw|interactive|compare|formula|instance|cause|analogy\",...}`" + `。` + "`steps`" + ` 将 ` + "`steps`" + ` 写在 ` + "`svg`" + ` 前，单 SVG 用 ` + "`data-step`" + `/` + "`data-step=\"n-n\"`" + `/` + "`data-say`" + ` 控步；颜色用 ` + "`style`" + ` 语义变量（` + "`--ink`/`--sheet`/`--paper`/`--accent`/`--accent-soft`/`--marker`/`--ok`/`--r-causes`/`--r-contrast`" + `），禁止外链与 ` + "`<script>`" + `（` + "`interactive`" + ` 除外，需自包含零外链并监听 ` + "`wb-theme-change`" + `）。`
 
 // Shared with the dedicated studio's whiteboardSpec.ts. Each surface keeps its own wire format.
 //
@@ -24,7 +24,7 @@ var whiteboardTeaching string
 var studioGuide string
 
 var inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板规范]
-学习者明确要求白板时，用白板讲清当前问题。其他问答只有图能显著帮助理解时才内嵌白板。默认一张，必要时再加一张辅助图或预测题。
+学习者明确要求白板时，用白板讲清当前问题。其他问答只有图能显著帮助理解时才内嵌白板。默认一张，必要时再加一张辅助图。
 
 ` + whiteboardTeaching + `
 多概念分轮教学时，在 JSON 主图的 title 后附 "topics" 概念短名数组和 "topic" 当前项原名，沿用同一顺序，每轮只讲当前项。普通单图省略这两个字段。
@@ -56,13 +56,11 @@ var inlineWhiteboardGuide = `[im 小明 Native Whiteboard · 心智模型白板�
 3. **单张自由模型图（kind: "draw"，零件 ≤ 3~4 的静态空间关系/剖面/前后对比）**：
    - ` + "`{\"kind\":\"draw\",\"title\":\"...\",\"alt\":\"...\",\"svg\":\"<svg viewBox=\\\"0 0 720 340\\\">...</svg>\"}`" + `，最关键处用 ` + "`var(--marker)`" + ` 或 ` + "`var(--accent)`" + ` 点出。
 4. **结构化辅助视图（按需搭配，每次回复总白板数 1~2 个）**：
-   - 知识图谱（辅助定位概念，每个节点是一个知识点，可附 subject 学科和 chapter 章节，任务或经历用作例子，节点 id 唯一，边用明确动词，可附 condition 和 source，有分歧标明依据）：{"kind":"graph","title":"从记录到输入","nodes":[{"id":"a","name":"字段数","statement":"每条记录中字段的位置数。"},{"id":"b","name":"输入宽度","statement":"模型接收的特征个数。"}],"edges":[{"from":"a","to":"b","kind":"决定","condition":"每个字段直接对应一个特征时"}]}
    - 对比矩阵：` + "`{\"kind\":\"compare\",\"title\":\"...\",\"items\":[{\"name\":\"方案A\"},{\"name\":\"方案B\"}],\"rows\":[{\"aspect\":\"维度\",\"values\":[\"完整说明A\",\"完整说明B\"]}],\"bottom\":\"一句话本质结论\"}`" + `
    - 公式拆解：` + "`{\"kind\":\"formula\",\"title\":\"...\",\"tex\":\"...\",\"parts\":[{\"sym\":\"...\",\"means\":\"大白话\"}],\"read\":\"用一句大白话从头读一遍\"}`" + `
    - 因果与反事实：` + "`{\"kind\":\"cause\",\"title\":\"...\",\"chain\":[{\"text\":\"起点\"},{\"text\":\"机制\"},{\"text\":\"结果\"}],\"flip\":\"反过来想：如果没有第 2 步会怎样？\"}`" + `
    - 类比与边界：` + "`{\"kind\":\"analogy\",\"title\":\"...\",\"source\":\"日常类比\",\"pairs\":[{\"real\":\"真术语\",\"like\":\"日常事物\"}],\"breaks\":\"类比失效边界\"}`" + `
    - 关键代码标注：` + "`{\"kind\":\"instance\",\"title\":\"关键代码\",\"lang\":\"ts\",\"code\":\"...\",\"marks\":[{\"line\":3,\"note\":\"触发变化的关键行\"}]}`" + `
-   - 预测微测验：` + "`{\"kind\":\"quiz\",\"title\":\"用模型预测一下\",\"question\":\"换个条件会怎样？\",\"hint\":\"...\",\"answer\":\"...\"}`" + `
 
 ## SVG 语义色板与安全规范（draw / steps 通用）
 - 颜色**必须**写在 ` + "`style=\"...\"`" + ` 里并使用语义变量（自动适配浅/深色拟态玻璃，不要只用单调的 ` + "`currentColor`" + ` 空框）：
@@ -94,16 +92,10 @@ func buildFreshSessionPromptWithWorkspace(systemPrompt, workspaceContext, priorC
 }
 
 func buildFreshSessionPromptFull(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt string) string {
-	return assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, false)
+	return assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, "", "")
 }
 
-const practiceTextGuide = "请用文字回应这次练习追问，保留题目约定，只讲清当前卡点。"
-
-func assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt string, practiceText bool) string {
-	return assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, "", "", practiceText)
-}
-
-func assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, speakerName, sharedNote string, practiceText bool) string {
+func assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, speakerName, sharedNote string) string {
 	var prefixParts []string
 	if strings.TrimSpace(systemPrompt) != "" {
 		prefixParts = append(prefixParts, "[System Instructions]\n"+systemPrompt)
@@ -117,8 +109,6 @@ func assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspac
 		if isDedicatedWhiteboardFollowUp(userPrompt) {
 			prefixParts = append(prefixParts, dedicatedWhiteboardRecoveryGuide)
 		}
-	} else if practiceText {
-		prefixParts = append(prefixParts, practiceTextGuide)
 	}
 	if !isDedicatedWhiteboardPrompt(userPrompt) && strings.TrimSpace(collaborationGuide) != "" {
 		prefixParts = append(prefixParts, collaborationGuide)

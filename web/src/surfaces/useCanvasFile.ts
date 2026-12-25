@@ -2,7 +2,6 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t as tr } from '@/i18n'
 import { dispatchCommand, isAbortError } from '@/kernel/protocol'
 import { lastFileChange } from '@/kernel/workspaceEvents'
-import type { Episode } from '@/learning/episode'
 import { useCanvasDrafts } from '@/stores/canvasDrafts'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -188,26 +187,15 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     cancelRead()
     pendingWrites.add(key)
     try {
-      const task = stage.taskSession
-      const episodeId = !ownerUserId && task?.workspaceId === wsId && task.episode.target?.path === studio.activeFilePath &&
-        !task.episode.first ? task.episode.id : undefined
-      const saved = await dispatchCommand<{ version: string; episode?: Episode }>('workspace.file.write', {
+      const saved = await dispatchCommand<{ version: string }>('workspace.file.write', {
         workspaceId: wsId,
         path: studio.activeFilePath,
         content: nextContent,
         version: previous,
         ...(ownerUserId ? { ownerUserId } : {}),
-        ...(episodeId ? { episodeId } : {}),
       })
       if (epoch !== studio.sessionEpoch) return
       finishDraftSave(key, nextContent, previous, saved.version)
-      if (episodeId && stage.taskSession?.episode.id === episodeId) {
-        if (saved.episode?.id === episodeId) stage.taskSession.episode = saved.episode
-        else {
-          stage.taskSession = null
-          studio.setError(tr('文件已保存，临时学习已结束'))
-        }
-      }
       // The user may have reopened this file while the write was in flight.
       if (fileVersion === version || (key === fileKey.value && baseVersion.value === previous)) {
         baseVersion.value = saved.version

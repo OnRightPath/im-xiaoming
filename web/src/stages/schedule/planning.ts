@@ -280,15 +280,7 @@ export function newItem(seed: ScheduleSeed = {}, now = new Date()): AgendaItem {
     parentId: seed.parentId, source: seed.source, position: 0, done: false, updatedAt: now.toISOString(),
     schedule: { timezone: localZone, repeat: parsed?.repeat || '', every: 1, slot }, actions: [],
   }
-  if (seed.source?.kind === 'learn' && (seed.source.ref.startsWith('goal/v1/') || seed.source.ref.startsWith('episode/v1/'))) {
-    const reviewAt = seed.reviewAt ? new Date(seed.reviewAt) : now
-    const tomorrow = shiftDay(now, 1)
-    const start = reviewAt > tomorrow ? shiftDay(reviewAt, 0) : tomorrow
-    start.setHours(19)
-    if (start < reviewAt) start.setDate(start.getDate() + 1)
-    item.schedule.slot = { start: localTime(start), end: localTime(new Date(start.getTime() + 300000)) }
-    item.actions.push({ ...newAction('reminder', item.schedule.slot), misfirePolicy: 'skip', graceMinutes: 2 })
-  } else if (watch) {
+  if (watch) {
     item.schedule.slot = {}
     item.schedule.repeat = ''
     item.actions.push({ ...newAction('agent_turn', {}, seed.source?.workspaceId), watch: true, payload: { prompt: text, sessionMode: 'new_thread' } })

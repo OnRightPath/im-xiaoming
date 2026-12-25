@@ -20,7 +20,6 @@ func TestACP_NoHostToolsForBtwAndSummaryProfiles(t *testing.T) {
 	require.True(t, isNoHostToolsProfile(actor.ProfileBtw))
 	require.True(t, isNoHostToolsProfile(actor.ProfileSummary))
 	require.False(t, isNoHostToolsProfile(actor.ProfileChat))
-	require.False(t, isNoHostToolsProfile(actor.ProfileLearn))
 
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
