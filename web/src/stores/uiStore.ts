@@ -71,6 +71,7 @@ export const useUiStore = defineStore('ui', () => {
   const createGroupOpen = ref(false)
   const workspaceModalOpen = ref(false)
   const workspaceModalTab = ref<'create' | 'mount' | 'manage'>('create')
+  const contactsModalOpen = ref(false)
   const settingsSection = ref('account')
   const selectionDraft = shallowRef<SelectionDraft | null>(null)
   const threadSwitchOrigin = shallowRef<ThreadSwitchOrigin | null>(null)
@@ -165,6 +166,14 @@ export const useUiStore = defineStore('ui', () => {
     workspaceModalOpen.value = true
   }
 
+  function openContactsModal() {
+    contactsModalOpen.value = true
+  }
+
+  function closeContactsModal() {
+    contactsModalOpen.value = false
+  }
+
   function openCanvas(lens: CanvasLens) {
     stage.openCanvas(lens)
     if (isMobile.value) {
@@ -204,6 +213,10 @@ export const useUiStore = defineStore('ui', () => {
     }
     if (settingsOpen.value) {
       settingsOpen.value = false
+      return true
+    }
+    if (contactsModalOpen.value) {
+      contactsModalOpen.value = false
       return true
     }
     if (workspaceModalOpen.value) {
@@ -248,6 +261,7 @@ export const useUiStore = defineStore('ui', () => {
     searchOpen.value = false
     createGroupOpen.value = false
     workspaceModalOpen.value = false
+    contactsModalOpen.value = false
     settingsSection.value = 'account'
     selectionDraft.value = null
     threadSwitchOrigin.value = null
@@ -273,6 +287,7 @@ export const useUiStore = defineStore('ui', () => {
     createGroupOpen,
     workspaceModalOpen,
     workspaceModalTab,
+    contactsModalOpen,
     settingsSection,
     selectionDraft,
     threadSwitchOrigin,
@@ -283,6 +298,8 @@ export const useUiStore = defineStore('ui', () => {
     clearError,
     insertQuote,
     openWorkspaceModal,
+    openContactsModal,
+    closeContactsModal,
     openCanvas,
     inspectSnapshot,
     setThreadSwitchOrigin,

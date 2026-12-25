@@ -145,4 +145,60 @@ describe('SharePopover', () => {
       wrapper.unmount()
     }
   })
+
+  it('shows empty contacts CTA and pending requests pill that open ContactsModal', async () => {
+    const studio = useStudioStore()
+    studio.familyMembers = []
+    studio.incomingContactRequests = [
+      { userId: 2, username: 'bob', displayName: 'Bob', note: '', createdAt: '' },
+      { userId: 3, username: 'carol', displayName: 'Carol', note: '', createdAt: '' },
+    ]
+
+    const wrapper = mount(SharePopover, {
+      props: {
+        targetType: 'thread',
+        targetId: 'th-empty',
+        title: '新对话',
+        inline: true,
+      },
+    })
+    try {
+      expect(wrapper.text()).toContain('暂无可分享的联系人')
+      expect(wrapper.text()).toContain('添加对方用户名并经对方同意后，即可一键共享')
+      expect(wrapper.text()).toContain('有 2 条联系人申请待处理')
+
+      await wrapper.get('.sp-add-contact-btn').trigger('click')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(studio.contactsModalOpen).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows manage contacts footer with pending count badge when contacts exist', async () => {
+    const studio = useStudioStore()
+    studio.incomingContactRequests = [
+      { userId: 3, username: 'carol', displayName: 'Carol', note: '', createdAt: '' },
+    ]
+
+    const wrapper = mount(SharePopover, {
+      props: {
+        targetType: 'thread',
+        targetId: 'th-1',
+        title: '周末计划',
+        inline: true,
+      },
+    })
+    try {
+      const manageBtn = wrapper.get('.sp-manage-contacts-btn')
+      expect(manageBtn.text()).toContain('管理联系人 / 添加')
+      expect(wrapper.get('.sp-manage-badge').text()).toBe('1')
+
+      await manageBtn.trigger('click')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      expect(studio.contactsModalOpen).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

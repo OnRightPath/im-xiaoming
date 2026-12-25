@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight, ShieldOff, X } from 'lucide-vue-next'
+import { Check, ChevronRight, ShieldOff, UserMinus, X } from 'lucide-vue-next'
 import MemberAvatar from '@/components/MemberAvatar.vue'
 import { sharedWsKey, type ShareNotice } from '@/stores/shareModule'
 import { useStudioStore } from '@/stores/studio'
 
 const studio = useStudioStore()
 const hovered = ref(false)
+const acting = ref(false)
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 
 const notice = computed<ShareNotice | null>(() => studio.shareNotices[0] || null)
@@ -21,12 +22,13 @@ function clearTimer() {
 
 function armTimer() {
   clearTimer()
-  if (!notice.value || hovered.value) return
+  if (!notice.value || hovered.value || acting.value) return
   const id = notice.value.id
+  const duration = notice.value.kind === 'contact_request' ? 15000 : 8500
   hideTimer = setTimeout(() => {
     hideTimer = null
     studio.dismissShareNotice(id)
-  }, 8500)
+  }, duration)
 }
 
 watch(
@@ -37,14 +39,23 @@ watch(
   { immediate: true },
 )
 
-watch(hovered, (isHovered) => {
-  if (isHovered) clearTimer()
+watch([hovered, acting], ([isHovered, isActing]) => {
+  if (isHovered || isActing) clearTimer()
   else armTimer()
 })
 
 const headingText = computed(() => {
   const n = notice.value
   if (!n) return ''
+  if (n.kind === 'contact_request') {
+    return tr('{0} 申请成为协作联系人', [n.ownerName])
+  }
+  if (n.kind === 'contact_accepted') {
+    return tr('{0} 已同意你的联系人申请', [n.ownerName])
+  }
+  if (n.kind === 'contact_removed') {
+    return tr('{0} 已解除协作联系人关系', [n.ownerName])
+  }
   if (n.kind === 'revoked') {
     return tr('{0} 已取消「{1}」的共享', [n.ownerName, n.title])
   }
@@ -57,22 +68,64 @@ const headingText = computed(() => {
 
 const snippetText = computed(() => {
   const n = notice.value
-  if (!n || n.kind === 'revoked') return ''
+  if (!n) return ''
+  if (n.kind === 'contact_request') {
+    return n.request?.note?.trim() || ''
+  }
+  if (n.kind === 'revoked' || n.kind === 'contact_accepted' || n.kind === 'contact_removed') {
+    return ''
+  }
   if (n.summary?.summary?.trim()) return n.summary.summary.trim()
   if (n.summary?.status === 'generating') return tr('正在生成速览摘要…')
   return ''
 })
 
+const canOpenTarget = computed(
+  () => notice.value?.kind === 'granted' || notice.value?.kind === 'updated',
+)
+
 async function openTarget() {
   const n = notice.value
-  if (!n || n.kind === 'revoked') return
+  if (!n || !canOpenTarget.value) return
   studio.dismissShareNotice(n.id)
   if (n.targetType === 'thread') {
     await studio.jumpToThread(n.targetId)
-  } else {
+  } else if (n.targetType === 'workspace') {
     const key = sharedWsKey(n.ownerUserId, n.targetId)
     await studio.setRailFilterWorkspace(key)
     studio.openCanvas('files')
+  }
+}
+
+async function acceptContactRequest() {
+  const n = notice.value
+  if (!n || n.kind !== 'contact_request' || acting.value) return
+  const userId = n.request?.userId ?? n.ownerUserId
+  if (!userId) return
+  acting.value = true
+  try {
+    await studio.acceptContact(userId)
+    studio.dismissShareNotice(n.id)
+  } catch (e: unknown) {
+    studio.setError(e instanceof Error && e.message ? e.message : tr('同意申请失败'))
+  } finally {
+    acting.value = false
+  }
+}
+
+async function rejectContactRequest() {
+  const n = notice.value
+  if (!n || n.kind !== 'contact_request' || acting.value) return
+  const userId = n.request?.userId ?? n.ownerUserId
+  if (!userId) return
+  acting.value = true
+  try {
+    await studio.rejectContact(userId)
+    studio.dismissShareNotice(n.id)
+  } catch (e: unknown) {
+    studio.setError(e instanceof Error && e.message ? e.message : tr('拒绝申请失败'))
+  } finally {
+    acting.value = false
   }
 }
 
@@ -94,9 +147,13 @@ onBeforeUnmount(clearTimer)
         <span v-if="notice.kind === 'revoked'" class="sn-revoked-ic">
           <ShieldOff :size="15" />
         </span>
+        <span v-else-if="notice.kind === 'contact_removed'" class="sn-revoked-ic">
+          <UserMinus :size="15" />
+        </span>
         <MemberAvatar
           v-else
           :name="notice.ownerName"
+          :username="notice.request?.username || (notice.targetType === 'contact' ? notice.title : '')"
           :user-id="notice.ownerUserId"
           :size="28"
         />
@@ -113,8 +170,27 @@ onBeforeUnmount(clearTimer)
       </div>
 
       <div class="sn-ops">
+        <template v-if="notice.kind === 'contact_request'">
+          <button
+            type="button"
+            class="sn-accept-btn"
+            :disabled="acting"
+            @click="acceptContactRequest"
+          >
+            <Check :size="12" />
+            <span>{{ tr('同意') }}</span>
+          </button>
+          <button
+            type="button"
+            class="sn-reject-btn"
+            :disabled="acting"
+            @click="rejectContactRequest"
+          >
+            {{ tr('拒绝') }}
+          </button>
+        </template>
         <button
-          v-if="notice.kind !== 'revoked'"
+          v-else-if="canOpenTarget"
           type="button"
           class="sn-view-btn"
           @click="openTarget"
@@ -141,7 +217,7 @@ onBeforeUnmount(clearTimer)
   top: calc(var(--safe-top, 0px) + var(--topbar-height) + 10px);
   right: 14px;
   z-index: 97;
-  width: min(410px, calc(100vw - 24px));
+  width: min(420px, calc(100vw - 24px));
   display: flex;
   align-items: center;
   gap: 10px;
@@ -156,8 +232,12 @@ onBeforeUnmount(clearTimer)
   backdrop-filter: var(--glass-blur-popover);
   -webkit-backdrop-filter: var(--glass-blur-popover);
 }
-.share-notice.revoked {
+.share-notice.revoked,
+.share-notice.contact_removed {
   border-color: color-mix(in srgb, var(--warn) 38%, var(--glass-rim-border-side));
+}
+.share-notice.contact_request {
+  border-color: color-mix(in srgb, var(--accent-color) 32%, var(--glass-rim-border-side));
 }
 .sn-lead {
   flex-shrink: 0;
@@ -221,8 +301,45 @@ onBeforeUnmount(clearTimer)
 .sn-ops {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex-shrink: 0;
+}
+.sn-accept-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--accent-solid);
+  transition: filter 120ms ease;
+}
+.sn-accept-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.sn-reject-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  background: color-mix(in srgb, var(--glass-tint) 36%, transparent);
+  transition: background 120ms ease, color 120ms ease;
+}
+.sn-reject-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+.sn-accept-btn:disabled,
+.sn-reject-btn:disabled {
+  opacity: 0.55;
+  pointer-events: none;
 }
 .sn-view-btn {
   display: inline-flex;

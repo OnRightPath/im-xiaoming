@@ -380,11 +380,11 @@ export class SeqEventStream {
         ws.close()
         return
       }
-      // Control frames (resync and cross-tenant share notifications) may carry cursor zero.
+      // Control frames (resync and cross-tenant share/contact notifications) may carry cursor zero.
       const isControlFrame =
         ev?.kind === '__resync__' ||
         ev?.kind === '__shared_resync__' ||
-        (typeof ev?.kind === 'string' && ev.kind.startsWith('share.'))
+        (typeof ev?.kind === 'string' && (ev.kind.startsWith('share.') || ev.kind.startsWith('contact.')))
       if (!ev?.kind || (!isControlFrame && (!Number.isSafeInteger(ev.seq) || ev.seq < 1))) {
         ws.close()
         return

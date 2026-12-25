@@ -11,6 +11,7 @@ import (
 
 var (
 	ErrQuotaExceeded = errors.New("tenant cost quota exceeded")
+	ErrRateLimited   = errors.New("rate limit exceeded")
 	ErrAgentDenied   = errors.New("agent not authorized for tenant")
 	ErrModelDenied   = errors.New("model not authorized for tenant")
 	ErrInvalidInput  = errors.New("invalid input")

@@ -55,7 +55,7 @@ func classifyDomainErr(err error) (int, string) {
 		errors.Is(err, policy.ErrModelDenied),
 		errors.Is(err, sandbox.ErrSandboxUnavailable):
 		return http.StatusForbidden, err.Error()
-	case errors.Is(err, policy.ErrQuotaExceeded):
+	case errors.Is(err, policy.ErrQuotaExceeded), errors.Is(err, policy.ErrRateLimited):
 		return http.StatusTooManyRequests, err.Error()
 	case errors.Is(err, store.ErrAgendaOwned):
 		return http.StatusConflict, err.Error()

@@ -34,6 +34,7 @@ import ChatSelectionBar from './ChatSelectionBar.vue'
 import LeftRail from './LeftRail.vue'
 import TopBar from './TopBar.vue'
 
+const ContactsModal = defineAsyncComponent(() => import('@/modals/ContactsModal.vue'))
 const CreateGroupModal = defineAsyncComponent(() => import('@/modals/CreateGroupModal.vue'))
 const SearchPaletteModal = defineAsyncComponent(() => import('@/modals/SearchPaletteModal.vue'))
 const SettingsModal = defineAsyncComponent(() => import('@/modals/SettingsModal.vue'))
@@ -291,6 +292,7 @@ onBeforeUnmount(() => {
       :login-agent-id="studio.settingsAgentAuthId"
       @close="studio.settingsOpen = false; studio.settingsAgentAuthId = ''" />
     <WorkspaceManagerModal v-if="studio.workspaceModalOpen" @close="studio.workspaceModalOpen = false" />
+    <ContactsModal v-if="studio.contactsModalOpen" @close="studio.closeContactsModal()" />
   </div>
 </template>
 

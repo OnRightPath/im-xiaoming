@@ -55,13 +55,30 @@ func parseOwnerUserIDQuery(r *http.Request, tc *tenant.Context) (int64, bool) {
 	return id, true
 }
 
-func (s *Server) HandleFamilyMembers(w http.ResponseWriter, r *http.Request, _ *tenant.Context) {
+func (s *Server) HandleContacts(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	members := s.listFamilyMembers()
-	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+	contacts := s.listFamilyMembers(tc.UserID)
+	incoming := s.listIncomingContactRequests(tc.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"contacts":         contacts,
+		"incomingRequests": incoming,
+	})
+}
+
+func (s *Server) HandleFamilyMembers(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	members := s.listFamilyMembers(tc.UserID)
+	incoming := s.listIncomingContactRequests(tc.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"members":          members,
+		"incomingRequests": incoming,
+	})
 }
 
 func (s *Server) HandleQueryShared(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -69,35 +86,49 @@ func (s *Server) HandleQueryShared(w http.ResponseWriter, r *http.Request, tc *t
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	familyMembers, ownShares, shared := s.buildSharedBundle(tc, nil)
+	familyMembers, contactRequests, ownShares, shared := s.buildSharedBundle(tc, nil)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"familyMembers": familyMembers,
-		"ownShares":     ownShares,
-		"shared":        shared,
+		"familyMembers":   familyMembers,
+		"contactRequests": contactRequests,
+		"ownShares":       ownShares,
+		"shared":          shared,
 	})
 }
 
-func (s *Server) listFamilyMembers() []share.FamilyMember {
-	out := []share.FamilyMember{}
-	if s.control == nil {
+func (s *Server) listFamilyMembers(userID int64) []share.ContactView {
+	out := []share.ContactView{}
+	if s.control == nil || userID <= 0 {
 		return out
 	}
-	users, err := s.control.ListActiveUsers()
+	users, err := s.control.ListAcceptedContacts(userID)
 	if err != nil {
 		return out
 	}
 	for _, u := range users {
-		out = append(out, share.FamilyMember{
-			ID:          u.ID,
-			Username:    u.Username,
-			DisplayName: share.DisplayName(u),
-			Role:        u.Role,
-		})
+		if u == nil || u.ID == userID || u.Disabled {
+			continue
+		}
+		out = append(out, share.ContactViewFromUser(u))
 	}
 	return out
 }
 
-func (s *Server) buildSharedBundle(tc *tenant.Context, ownBoot *projection.BootstrapPayload) ([]share.FamilyMember, ownSharesPayload, sharedPayload) {
+func (s *Server) listIncomingContactRequests(userID int64) []share.ContactRequestView {
+	out := []share.ContactRequestView{}
+	if s.control == nil || userID <= 0 {
+		return out
+	}
+	recs, err := s.control.ListIncomingContactRequests(userID)
+	if err != nil {
+		return out
+	}
+	for _, rec := range recs {
+		out = append(out, share.ContactRequestViewFromRecord(rec))
+	}
+	return out
+}
+
+func (s *Server) buildSharedBundle(tc *tenant.Context, ownBoot *projection.BootstrapPayload) ([]share.ContactView, []share.ContactRequestView, ownSharesPayload, sharedPayload) {
 	ownShares := ownSharesPayload{
 		Threads:    map[string]ownThreadShareMeta{},
 		Workspaces: map[string]ownWorkspaceShareMeta{},
@@ -110,24 +141,24 @@ func (s *Server) buildSharedBundle(tc *tenant.Context, ownBoot *projection.Boots
 		Snapshots:  []map[string]any{},
 	}
 
+	var userID int64
+	if tc != nil {
+		userID = tc.UserID
+	}
+	familyMembers := s.listFamilyMembers(userID)
+	contactRequests := s.listIncomingContactRequests(userID)
+
 	usersMap := map[int64]*store.UserRecord{}
-	familyMembers := []share.FamilyMember{}
 	if s.control != nil {
 		if list, err := s.control.ListActiveUsers(); err == nil {
 			for _, u := range list {
 				usersMap[u.ID] = u
-				familyMembers = append(familyMembers, share.FamilyMember{
-					ID:          u.ID,
-					Username:    u.Username,
-					DisplayName: share.DisplayName(u),
-					Role:        u.Role,
-				})
 			}
 		}
 	}
 
 	if s.shares == nil || tc == nil {
-		return familyMembers, ownShares, shared
+		return familyMembers, contactRequests, ownShares, shared
 	}
 
 	// 1. Build ownShares for tc's own workspaces & threads.
@@ -336,7 +367,7 @@ func (s *Server) buildSharedBundle(tc *tenant.Context, ownBoot *projection.Boots
 		shared.Threads = append(shared.Threads, ent.view)
 	}
 
-	return familyMembers, ownShares, shared
+	return familyMembers, contactRequests, ownShares, shared
 }
 
 func (s *Server) threadParticipants(ownerUserID int64, th *projection.ThreadView, users map[int64]*store.UserRecord) []share.ParticipantView {

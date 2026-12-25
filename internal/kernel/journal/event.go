@@ -88,6 +88,12 @@ const (
 	EventShareRevoked        EventKind = "share.revoked"
 	EventShareSummaryUpdated EventKind = "share.summary.updated"
 	EventControlSharedResync EventKind = "__shared_resync__"
+
+	// Contact consent control frames emitted over WebSocket stream (seq = 0, not persisted to tenant journal).
+	EventContactRequested EventKind = "contact.requested"
+	EventContactAccepted  EventKind = "contact.accepted"
+	EventContactRejected  EventKind = "contact.rejected"
+	EventContactRemoved   EventKind = "contact.removed"
 )
 
 // Event is the atomic, immutable unit persisted in a tenant Journal and streamed to clients.

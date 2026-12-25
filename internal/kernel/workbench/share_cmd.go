@@ -406,6 +406,13 @@ func (s *Service) shareThreadUpsert(tc *tenant.Context, raw json.RawMessage) (ma
 	if tid == "" || p.TargetUserID <= 0 || p.TargetUserID == tc.UserID || (perm != store.SharePermissionView && perm != store.SharePermissionCollaborate) {
 		return nil, fmt.Errorf("%w: invalid share.thread.upsert payload", policy.ErrInvalidInput)
 	}
+	areContacts, err := s.control.AreContacts(tc.UserID, p.TargetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !areContacts {
+		return nil, fmt.Errorf("%w: 请先添加对方为联系人并等待同意后再共享", tenant.ErrForbidden)
+	}
 	targetUser, err := s.control.GetUserByID(p.TargetUserID)
 	if err != nil || targetUser == nil || targetUser.Disabled {
 		return nil, fmt.Errorf("%w: target user not found", policy.ErrNotFound)
@@ -437,30 +444,67 @@ func (s *Service) shareThreadUpsert(tc *tenant.Context, raw json.RawMessage) (ma
 		prevEffPerm, _ = s.shares.ThreadPermission(tc.UserID, th.ID, th.WorkspaceID, th.CreatedSeq, p.TargetUserID)
 	}
 
-	latestSeq, _ := s.journal.LatestSeq(tc.UserID)
-	workspaceShared := false
+	var safeDir string
 	if p.IncludeWorkspace {
-		safeDir, canShare, reason := share.CanShareWorkspace(tc, wsView)
+		var canShare bool
+		var reason string
+		safeDir, canShare, reason = share.CanShareWorkspace(tc, wsView)
 		if !canShare {
 			return nil, fmt.Errorf("%w: %s", policy.ErrInvalidInput, reason)
 		}
+	}
+
+	latestSeq, _ := s.journal.LatestSeq(tc.UserID)
+	workspaceShared := false
+	var wsCreated bool
+	var wsRec *store.WorkspaceShareRecord
+	var wsSumView *share.SummaryView
+	var shouldGenWS bool
+
+	s.shareGateMu.RLock()
+	stillContacts, err := s.control.AreContacts(tc.UserID, p.TargetUserID)
+	if err != nil {
+		s.shareGateMu.RUnlock()
+		return nil, err
+	}
+	if !stillContacts {
+		s.shareGateMu.RUnlock()
+		return nil, fmt.Errorf("%w: 请先添加对方为联系人并等待同意后再共享", tenant.ErrForbidden)
+	}
+	if p.IncludeWorkspace {
 		includeExisting := false
 		wsPerm := perm
 		if existingWS, err := s.control.GetWorkspaceShare(tc.UserID, wsView.ID, p.TargetUserID); err == nil && existingWS != nil {
 			includeExisting = existingWS.IncludeExistingThreads
 			wsPerm = share.MaxPermission(existingWS.Permission, perm)
 		}
-		wsCreated, wsRec, err := s.control.UpsertWorkspaceShare(tc.UserID, wsView.ID, p.TargetUserID, wsPerm, includeExisting, latestSeq)
+		wsCreated, wsRec, err = s.control.UpsertWorkspaceShare(tc.UserID, wsView.ID, p.TargetUserID, wsPerm, includeExisting, latestSeq)
 		if err != nil {
+			s.shareGateMu.RUnlock()
 			return nil, err
 		}
 		if s.shares != nil {
 			s.shares.UpsertWorkspaceShare(wsRec)
 		}
 		workspaceShared = true
+	} else if s.shares != nil && th.WorkspaceID != "" {
+		workspaceShared = s.shares.WorkspacePermission(tc.UserID, th.WorkspaceID, p.TargetUserID) != ""
+	}
 
-		shouldGenWS, wsSumRec, _ := s.control.BeginShareSummaryGeneration(tc.UserID, store.ShareTargetWorkspace, wsView.ID, latestSeq, false)
-		wsSumView := share.SummaryViewFromRecord(wsSumRec)
+	_, rec, err := s.control.UpsertThreadShare(tc.UserID, th.ID, p.TargetUserID, perm)
+	if err != nil {
+		s.shareGateMu.RUnlock()
+		return nil, err
+	}
+	if s.shares != nil {
+		s.shares.UpsertThreadShare(rec)
+	}
+	s.shareGateMu.RUnlock()
+
+	if p.IncludeWorkspace && wsRec != nil {
+		var wsSumRec *store.ShareSummaryRecord
+		shouldGenWS, wsSumRec, _ = s.control.BeginShareSummaryGeneration(tc.UserID, store.ShareTargetWorkspace, wsView.ID, latestSeq, false)
+		wsSumView = share.SummaryViewFromRecord(wsSumRec)
 		if s.shareNotifier != nil {
 			users := s.activeUsersMap()
 			wsSharedWith := s.buildWorkspaceSharedWith(tc.UserID, wsView.ID, users)
@@ -487,16 +531,6 @@ func (s *Service) shareThreadUpsert(tc *tenant.Context, raw json.RawMessage) (ma
 		if shouldGenWS {
 			s.triggerShareSummaryAsync(tc, store.ShareTargetWorkspace, wsView.ID, latestSeq, safeDir)
 		}
-	} else if s.shares != nil && th.WorkspaceID != "" {
-		workspaceShared = s.shares.WorkspacePermission(tc.UserID, th.WorkspaceID, p.TargetUserID) != ""
-	}
-
-	_, rec, err := s.control.UpsertThreadShare(tc.UserID, th.ID, p.TargetUserID, perm)
-	if err != nil {
-		return nil, err
-	}
-	if s.shares != nil {
-		s.shares.UpsertThreadShare(rec)
 	}
 
 	effPerm := perm
@@ -658,6 +692,13 @@ func (s *Service) shareWorkspaceUpsert(tc *tenant.Context, raw json.RawMessage) 
 	if wsID == "" || p.TargetUserID <= 0 || p.TargetUserID == tc.UserID || (perm != store.SharePermissionView && perm != store.SharePermissionCollaborate) {
 		return nil, fmt.Errorf("%w: invalid share.workspace.upsert payload", policy.ErrInvalidInput)
 	}
+	areContacts, err := s.control.AreContacts(tc.UserID, p.TargetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !areContacts {
+		return nil, fmt.Errorf("%w: 请先添加对方为联系人并等待同意后再共享", tenant.ErrForbidden)
+	}
 	targetUser, err := s.control.GetUserByID(p.TargetUserID)
 	if err != nil || targetUser == nil || targetUser.Disabled {
 		return nil, fmt.Errorf("%w: target user not found", policy.ErrNotFound)
@@ -688,13 +729,26 @@ func (s *Service) shareWorkspaceUpsert(tc *tenant.Context, raw json.RawMessage) 
 		prevPerm = s.shares.WorkspacePermission(tc.UserID, wsID, p.TargetUserID)
 	}
 	latestSeq, _ := s.journal.LatestSeq(tc.UserID)
+
+	s.shareGateMu.RLock()
+	stillContacts, err := s.control.AreContacts(tc.UserID, p.TargetUserID)
+	if err != nil {
+		s.shareGateMu.RUnlock()
+		return nil, err
+	}
+	if !stillContacts {
+		s.shareGateMu.RUnlock()
+		return nil, fmt.Errorf("%w: 请先添加对方为联系人并等待同意后再共享", tenant.ErrForbidden)
+	}
 	created, rec, err := s.control.UpsertWorkspaceShare(tc.UserID, wsID, p.TargetUserID, perm, p.IncludeExistingThreads, latestSeq)
 	if err != nil {
+		s.shareGateMu.RUnlock()
 		return nil, err
 	}
 	if s.shares != nil {
 		s.shares.UpsertWorkspaceShare(rec)
 	}
+	s.shareGateMu.RUnlock()
 
 	// If downgraded from collaborate -> view, immediately close PTYs and cancel active runs/idle ACP
 	// where collaborate was lost. If includeExistingThreads flipped true -> false, also cancel active

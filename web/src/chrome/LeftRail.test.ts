@@ -119,4 +119,33 @@ describe('LeftRail personal tools', () => {
       wrapper.unmount()
     }
   })
+
+  it('shows pending contact dot on user trigger and opens ContactsModal from user menu', async () => {
+    const studio = useStudioStore()
+    studio.isMobile = true
+    studio.railOpen = true
+
+    const wrapper = mount(LeftRail)
+    try {
+      expect(wrapper.find('.user-pending-dot').exists()).toBe(false)
+
+      studio.incomingContactRequests = [
+        { userId: 2, username: 'bob', displayName: 'Bob', note: 'hi', createdAt: '' },
+      ]
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.user-pending-dot').exists()).toBe(true)
+
+      await wrapper.get('.user-trigger').trigger('click')
+      const contactsBtn = wrapper.get('.user-contacts-item')
+      expect(contactsBtn.text()).toContain('联系人')
+      expect(wrapper.get('.user-contacts-badge').text()).toBe('1')
+
+      await contactsBtn.trigger('click')
+      expect(studio.contactsModalOpen).toBe(true)
+      expect(studio.railOpen).toBe(false)
+      expect(wrapper.find('.user-menu').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

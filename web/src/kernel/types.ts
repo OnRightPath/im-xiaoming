@@ -138,6 +138,36 @@ export interface FamilyMember {
   role: 'admin' | 'user' | string
 }
 
+export type ContactView = FamilyMember
+
+export interface ContactRequestView {
+  userId: number
+  username: string
+  displayName: string
+  note: string
+  createdAt: string
+}
+
+export interface ContactRequestedPayload {
+  request: ContactRequestView
+}
+
+export interface ContactAcceptedPayload {
+  contact: ContactView
+  acceptedByUserId: number
+}
+
+export interface ContactRejectedPayload {
+  userId: number
+}
+
+export interface ContactRemovedPayload {
+  userId: number
+  removedByUserId: number
+  username?: string
+  displayName?: string
+}
+
 export type SharePermission = 'view' | 'collaborate'
 export type EffectivePermission = 'owner' | SharePermission
 
@@ -582,6 +612,10 @@ interface EventPayload {
   'share.updated': ShareControlPayload
   'share.revoked': ShareControlPayload
   'share.summary.updated': ShareSummaryControlPayload
+  'contact.requested': ContactRequestedPayload
+  'contact.accepted': ContactAcceptedPayload
+  'contact.rejected': ContactRejectedPayload
+  'contact.removed': ContactRemovedPayload
 }
 
 export interface ShareControlPayload {
@@ -740,6 +774,7 @@ export interface BootstrapPayload {
   usage?: UsageSummary
   recentUsage?: UsageEntry[]
   familyMembers?: FamilyMember[]
+  contactRequests?: ContactRequestView[]
   ownShares?: OwnSharesPayload
   shared?: SharedBootstrapPayload
 }

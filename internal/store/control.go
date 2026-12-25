@@ -241,6 +241,23 @@ CREATE TABLE IF NOT EXISTS share_summaries (
 	PRIMARY KEY (owner_user_id, target_type, target_id),
 	FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS user_contacts (
+	user_low_id  INTEGER NOT NULL,
+	user_high_id INTEGER NOT NULL,
+	requester_id INTEGER NOT NULL,
+	status       TEXT    NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
+	note         TEXT    NOT NULL DEFAULT '',
+	created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (user_low_id, user_high_id),
+	CHECK (user_low_id < user_high_id),
+	CHECK (requester_id = user_low_id OR requester_id = user_high_id),
+	FOREIGN KEY (user_low_id)  REFERENCES users(id) ON DELETE CASCADE,
+	FOREIGN KEY (user_high_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_contacts_low  ON user_contacts(user_low_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_contacts_high ON user_contacts(user_high_id, status, updated_at DESC);
 `
 
 // ControlStore holds the global control plane (users, auth tokens, agents, pricing).

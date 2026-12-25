@@ -7,6 +7,12 @@ import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import type {
   AnchorView,
   ArtifactView,
+  ContactAcceptedPayload,
+  ContactRejectedPayload,
+  ContactRemovedPayload,
+  ContactRequestedPayload,
+  ContactRequestView,
+  ContactView,
   FamilyMember,
   JournalEvent,
   OwnSharesPayload,
@@ -79,19 +85,29 @@ export function mergeShareSummary(
 
 export interface ShareNotice {
   id: string
-  kind: 'granted' | 'updated' | 'revoked'
-  targetType: 'thread' | 'workspace'
+  kind: 'granted' | 'updated' | 'revoked' | 'contact_request' | 'contact_accepted' | 'contact_removed'
+  targetType: 'thread' | 'workspace' | 'contact'
   targetId: string
   ownerUserId: number
   ownerName: string
   title: string
   permission?: SharePermission
   summary?: ShareSummaryView
+  request?: ContactRequestView
   createdAt: number
+}
+
+export interface ContactRequestResult {
+  ok?: boolean
+  submitted?: boolean
+  alreadyContact?: boolean
+  autoAccepted?: boolean
+  contact?: ContactView
 }
 
 export interface SharedQueryResponse {
   familyMembers?: FamilyMember[]
+  contactRequests?: ContactRequestView[]
   ownShares?: OwnSharesPayload
   shared?: SharedBootstrapPayload
 }
@@ -142,6 +158,8 @@ function summaryDismissKey(targetType: 'thread' | 'workspace', targetId: string,
 
 export function createShareModule(deps: ShareModuleDeps) {
   const familyMembers = shallowRef<FamilyMember[]>([])
+  const incomingContactRequests = shallowRef<ContactRequestView[]>([])
+  const pendingContactCount = computed(() => incomingContactRequests.value.length)
   const ownShares = reactive<OwnSharesPayload>({
     threads: {},
     workspaces: {},
@@ -315,11 +333,15 @@ export function createShareModule(deps: ShareModuleDeps) {
 
   function hydrateFromBootstrap(data: {
     familyMembers?: FamilyMember[]
+    contactRequests?: ContactRequestView[]
     ownShares?: OwnSharesPayload
     shared?: SharedBootstrapPayload
   }) {
     if (Array.isArray(data.familyMembers)) {
       familyMembers.value = data.familyMembers
+    }
+    if (Array.isArray(data.contactRequests)) {
+      incomingContactRequests.value = data.contactRequests
     }
     if (data.ownShares) {
       const prevThreadSummaries = new Map<string, ShareSummaryView>()
@@ -439,6 +461,144 @@ export function createShareModule(deps: ShareModuleDeps) {
       return
     }
     shareNotices.value = shareNotices.value.filter((n) => n.id !== id)
+  }
+
+  function dismissContactRequestNotice(userId: number) {
+    shareNotices.value = shareNotices.value.filter(
+      (n) => !(n.kind === 'contact_request' && n.ownerUserId === userId),
+    )
+  }
+
+  function upsertContactLocally(contact: ContactView) {
+    if (!contact?.id) return
+    const idx = familyMembers.value.findIndex((m) => m.id === contact.id)
+    if (idx >= 0) {
+      const next = familyMembers.value.slice()
+      next[idx] = contact
+      familyMembers.value = next
+    } else {
+      familyMembers.value = [...familyMembers.value, contact]
+    }
+  }
+
+  function upsertIncomingRequestLocally(req: ContactRequestView) {
+    if (!req?.userId) return
+    const idx = incomingContactRequests.value.findIndex((r) => r.userId === req.userId)
+    if (idx >= 0) {
+      const next = incomingContactRequests.value.slice()
+      next[idx] = req
+      incomingContactRequests.value = next
+    } else {
+      incomingContactRequests.value = [req, ...incomingContactRequests.value]
+    }
+  }
+
+  function removeIncomingRequestLocally(userId: number) {
+    incomingContactRequests.value = incomingContactRequests.value.filter((r) => r.userId !== userId)
+  }
+
+  function stripOwnSharesForUser(userId: number) {
+    for (const [tid, meta] of Object.entries(ownShares.threads)) {
+      if (!meta?.sharedWith?.some((r) => r.userId === userId)) continue
+      const next = meta.sharedWith.filter((r) => r.userId !== userId)
+      ownShares.threads[tid] = {
+        ...meta,
+        isShared: next.length > 0,
+        sharedWith: next,
+      }
+    }
+    for (const [wid, meta] of Object.entries(ownShares.workspaces)) {
+      if (!meta?.sharedWith?.some((r) => r.userId === userId)) continue
+      const next = meta.sharedWith.filter((r) => r.userId !== userId)
+      ownShares.workspaces[wid] = {
+        ...meta,
+        isShared: next.length > 0,
+        sharedWith: next,
+      }
+    }
+  }
+
+  function removeContactLocally(userId: number) {
+    familyMembers.value = familyMembers.value.filter((m) => m.id !== userId)
+    removeIncomingRequestLocally(userId)
+    dismissContactRequestNotice(userId)
+    stripOwnSharesForUser(userId)
+  }
+
+  function onContactControlEvent(ev: JournalEvent) {
+    const me = deps.getCurrentUserId()
+
+    if (ev.kind === 'contact.requested') {
+      const p = ev.payload as ContactRequestedPayload
+      const req = p?.request
+      if (!req?.userId) return
+      upsertIncomingRequestLocally(req)
+      pushNotice({
+        kind: 'contact_request',
+        targetType: 'contact',
+        targetId: String(req.userId),
+        ownerUserId: req.userId,
+        ownerName: req.displayName || req.username || tr('联系人'),
+        title: req.username || '',
+        request: req,
+      })
+      return
+    }
+
+    if (ev.kind === 'contact.accepted') {
+      const p = ev.payload as ContactAcceptedPayload
+      const contact = p?.contact
+      if (!contact?.id) return
+      upsertContactLocally(contact)
+      removeIncomingRequestLocally(contact.id)
+      dismissContactRequestNotice(contact.id)
+      if (me === undefined || p.acceptedByUserId !== me) {
+        pushNotice({
+          kind: 'contact_accepted',
+          targetType: 'contact',
+          targetId: String(contact.id),
+          ownerUserId: contact.id,
+          ownerName: contact.displayName || contact.username || tr('联系人'),
+          title: contact.username || '',
+        })
+      }
+      return
+    }
+
+    if (ev.kind === 'contact.rejected') {
+      const p = ev.payload as ContactRejectedPayload
+      if (!p?.userId) return
+      removeIncomingRequestLocally(p.userId)
+      dismissContactRequestNotice(p.userId)
+      return
+    }
+
+    if (ev.kind === 'contact.removed') {
+      const p = ev.payload as ContactRemovedPayload
+      if (!p?.userId) return
+      const existing = familyMembers.value.find((m) => m.id === p.userId)
+      const existingReq = incomingContactRequests.value.find((r) => r.userId === p.userId)
+      const contactName =
+        p.displayName ||
+        p.username ||
+        existing?.displayName ||
+        existing?.username ||
+        existingReq?.displayName ||
+        existingReq?.username ||
+        tr('联系人')
+      removeContactLocally(p.userId)
+      scheduleSharedResync()
+      if (me === undefined || p.removedByUserId !== me) {
+        pushNotice({
+          kind: 'contact_removed',
+          targetType: 'contact',
+          targetId: String(p.userId),
+          ownerUserId: p.userId,
+          ownerName: contactName,
+          title: existing?.username || p.username || '',
+        })
+      }
+    }
   }
 
   function patchNoticeSummary(ownerUserId: number, targetType: 'thread' | 'workspace', targetId: string, summary: ShareSummaryView) {
@@ -921,15 +1081,124 @@ export function createShareModule(deps: ShareModuleDeps) {
   async function refreshFamilyMembers(): Promise<FamilyMember[]> {
     const epoch = deps.sessionEpoch.value
     try {
-      const res = await apiGet<{ members?: FamilyMember[] }>('/api/family/members')
+      const res = await apiGet<{
+        members?: FamilyMember[]
+        contacts?: FamilyMember[]
+        incomingRequests?: ContactRequestView[]
+        contactRequests?: ContactRequestView[]
+      }>('/api/family/members')
       if (epoch !== deps.sessionEpoch.value) return familyMembers.value
-      if (Array.isArray(res.members)) {
-        familyMembers.value = res.members
+      const nextMembers = Array.isArray(res.members)
+        ? res.members
+        : Array.isArray(res.contacts)
+          ? res.contacts
+          : null
+      if (nextMembers) {
+        familyMembers.value = nextMembers
+      }
+      const nextRequests = Array.isArray(res.incomingRequests)
+        ? res.incomingRequests
+        : Array.isArray(res.contactRequests)
+          ? res.contactRequests
+          : null
+      if (nextRequests) {
+        incomingContactRequests.value = nextRequests
       }
     } catch {
-      // Keep cached family members on transient network error.
+      // Keep cached contacts on transient network error.
     }
     return familyMembers.value
+  }
+
+  async function requestContact(username: string, note?: string): Promise<ContactRequestResult> {
+    deps.clearError()
+    const epoch = deps.sessionEpoch.value
+    const trimmedName = username.trim()
+    const trimmedNote = note?.trim() || ''
+    const res = await dispatchCommand<ContactRequestResult>('contact.request', {
+      username: trimmedName,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+    })
+    if (epoch !== deps.sessionEpoch.value) return res
+    if (res?.contact?.id) {
+      upsertContactLocally(res.contact)
+      if (res.autoAccepted) {
+        removeIncomingRequestLocally(res.contact.id)
+        dismissContactRequestNotice(res.contact.id)
+      }
+    }
+    if (res?.autoAccepted || res?.alreadyContact) {
+      void refreshFamilyMembers()
+    }
+    return res
+  }
+
+  async function acceptContact(userId: number) {
+    deps.clearError()
+    const epoch = deps.sessionEpoch.value
+    const res = await dispatchCommand<{
+      ok?: boolean
+      contact?: ContactView
+      contacts?: ContactView[]
+      incomingRequests?: ContactRequestView[]
+    }>('contact.accept', { userId })
+    if (epoch !== deps.sessionEpoch.value) return res
+    if (Array.isArray(res?.contacts)) {
+      familyMembers.value = res.contacts
+    } else if (res?.contact?.id) {
+      upsertContactLocally(res.contact)
+    }
+    if (Array.isArray(res?.incomingRequests)) {
+      incomingContactRequests.value = res.incomingRequests
+    } else {
+      removeIncomingRequestLocally(userId)
+    }
+    dismissContactRequestNotice(userId)
+    if (!Array.isArray(res?.contacts) || !Array.isArray(res?.incomingRequests)) {
+      void refreshFamilyMembers()
+    }
+    return res
+  }
+
+  async function rejectContact(userId: number) {
+    deps.clearError()
+    const epoch = deps.sessionEpoch.value
+    const res = await dispatchCommand<{
+      ok?: boolean
+      incomingRequests?: ContactRequestView[]
+    }>('contact.reject', { userId })
+    if (epoch !== deps.sessionEpoch.value) return res
+    if (Array.isArray(res?.incomingRequests)) {
+      incomingContactRequests.value = res.incomingRequests
+    } else {
+      removeIncomingRequestLocally(userId)
+    }
+    dismissContactRequestNotice(userId)
+    if (!Array.isArray(res?.incomingRequests)) {
+      void refreshFamilyMembers()
+    }
+    return res
+  }
+
+  async function removeContact(userId: number) {
+    deps.clearError()
+    const epoch = deps.sessionEpoch.value
+    const res = await dispatchCommand<{
+      ok?: boolean
+      contacts?: ContactView[]
+      revokedCount?: number
+    }>('contact.remove', { userId })
+    if (epoch !== deps.sessionEpoch.value) return res
+    removeContactLocally(userId)
+    if (Array.isArray(res?.contacts)) {
+      familyMembers.value = res.contacts
+    } else {
+      void refreshFamilyMembers()
+    }
+    if ((res?.revokedCount ?? 0) > 0) {
+      scheduleSharedResync()
+    }
+    return res
   }
 
   async function upsertThreadShare(payload: {
@@ -1128,6 +1397,7 @@ export function createShareModule(deps: ShareModuleDeps) {
     resyncInFlight = null
     sharedDeltas.clear()
     familyMembers.value = []
+    incomingContactRequests.value = []
     for (const k of Object.keys(ownShares.threads)) delete ownShares.threads[k]
     for (const k of Object.keys(ownShares.workspaces)) delete ownShares.workspaces[k]
     Object.assign(sharedState, createEmptyState())
@@ -1224,6 +1494,8 @@ export function createShareModule(deps: ShareModuleDeps) {
 
   return {
     familyMembers,
+    incomingContactRequests,
+    pendingContactCount,
     ownShares,
     sharedState,
     sharedWorkspaces,
@@ -1252,9 +1524,14 @@ export function createShareModule(deps: ShareModuleDeps) {
     hydrateFromBootstrap,
     reduceSharedEvent,
     onShareControlEvent,
+    onContactControlEvent,
     scheduleSharedResync,
     resyncShared,
     refreshFamilyMembers,
+    requestContact,
+    acceptContact,
+    rejectContact,
+    removeContact,
     upsertThreadShare,
     revokeThreadShare,
     upsertWorkspaceShare,

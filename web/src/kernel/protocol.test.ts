@@ -256,3 +256,36 @@ it('catches synchronous WebSocket constructor throws and schedules reconnect', (
     vi.useRealTimers()
   }
 })
+
+it('accepts seq: 0 contact.* and share.* control frames without closing WebSocket', () => {
+  const close = vi.fn()
+  let socket!: { onmessage: (event: { data: string }) => void }
+  vi.stubGlobal('WebSocket', class {
+    close = close
+    onmessage = () => {}
+    constructor() { socket = this }
+  })
+  const received: any[] = []
+  const stream = new SeqEventStream(() => 5, (ev) => received.push(ev), vi.fn())
+  try {
+    stream.connect()
+    for (const kind of ['contact.requested', 'contact.accepted', 'contact.rejected', 'contact.removed', 'share.granted']) {
+      socket.onmessage({ data: JSON.stringify({ seq: 0, id: `c-${kind}`, kind, payload: { ok: true }, ts: '' }) })
+    }
+    expect(close).not.toHaveBeenCalled()
+    expect(received.map((e) => e.kind)).toEqual([
+      'contact.requested',
+      'contact.accepted',
+      'contact.rejected',
+      'contact.removed',
+      'share.granted',
+    ])
+
+    // Non-control frame with seq: 0 must still close the socket.
+    socket.onmessage({ data: JSON.stringify({ seq: 0, id: 'bad', kind: 'thread.updated', payload: {}, ts: '' }) })
+    expect(close).toHaveBeenCalledTimes(1)
+  } finally {
+    stream.disconnect()
+    vi.unstubAllGlobals()
+  }
+})

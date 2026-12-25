@@ -568,6 +568,57 @@ func (h *ShareHub) NotifyShareControl(recipientIDs []int64, ev share.ControlEven
 	}
 }
 
+// NotifyContactControl implements share.Notifier by pushing seq:0 contact control frames
+// to all connected sessions of recipientIDs (deduplicated).
+func (h *ShareHub) NotifyContactControl(recipientIDs []int64, ev share.ContactControlEvent) {
+	if h == nil || len(recipientIDs) == 0 {
+		return
+	}
+	payload := map[string]any{}
+	switch ev.Kind {
+	case journal.EventContactRequested:
+		if ev.Request != nil {
+			payload["request"] = ev.Request
+		}
+	case journal.EventContactAccepted:
+		if ev.Contact != nil {
+			payload["contact"] = ev.Contact
+		}
+		payload["acceptedByUserId"] = ev.AcceptedByUserID
+	case journal.EventContactRejected:
+		payload["userId"] = ev.UserID
+	case journal.EventContactRemoved:
+		payload["userId"] = ev.UserID
+		payload["removedByUserId"] = ev.RemovedByUserID
+	default:
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	frame := journal.Event{
+		Seq:       0,
+		ID:        uuid.NewString(),
+		Kind:      ev.Kind,
+		Payload:   raw,
+		Timestamp: time.Now().UTC(),
+	}
+
+	seen := map[int64]bool{}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, uid := range recipientIDs {
+		if uid <= 0 || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		for _, sub := range h.clients[uid] {
+			sub.enqueue(frame, 0)
+		}
+	}
+}
+
 // RevokeWorkspaceAccess implements share.Notifier: immediately closes recipient's PTY sessions.
 func (h *ShareHub) RevokeWorkspaceAccess(ownerUserID int64, workspaceID string, targetUserID int64) {
 	if h == nil || h.server == nil {

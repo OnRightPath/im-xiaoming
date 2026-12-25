@@ -999,4 +999,198 @@ describe('shareModule & studio cross-tenant isolation', () => {
     expect(forkedId).toBe('th-bob-fork')
     expect(studio.activeWorkspaceId).toBe('ws-default')
   })
+
+  it('hydrates contactRequests, handles contact.* WS control frames, and clears on reset', async () => {
+    const auth = useAuthStore()
+    auth.user = {
+      id: 2,
+      username: 'bob',
+      displayName: 'Bob',
+      role: 'user',
+      disabled: false,
+      workspaceRoot: '/home/bob',
+      skillsRoot: '/home/bob/.skills',
+      allowedAgents: ['*'],
+      quotaLimit2h: 0,
+      quotaLimitDay: 0,
+    }
+    apiGetMock.mockResolvedValue({
+      bootstrap: {
+        seq: 5,
+        workspaces: [{ id: 'ws-default', name: '默认工作区', path: '/home/bob', createdAt: '' }],
+        threads: [],
+      },
+      familyMembers: [],
+      contactRequests: [
+        { userId: 3, username: 'carol', displayName: 'Carol', note: '你好', createdAt: '2026-01-01T00:00:00Z' },
+      ],
+      ownShares: { threads: {}, workspaces: {} },
+      shared: { workspaces: [], threads: [] },
+      agents: [],
+      kernel: { tenantUserId: 2 },
+    })
+
+    const studio = useStudioStore()
+    await studio.boot()
+    expect(studio.familyMembers).toEqual([])
+    expect(studio.incomingContactRequests).toHaveLength(1)
+    expect(studio.pendingContactCount).toBe(1)
+
+    // 1. Incoming contact.requested upserts request and pushes interactive toast
+    capturedOnEvent?.({
+      seq: 0,
+      id: 'ct-1',
+      kind: 'contact.requested',
+      ts: '2026-01-02T00:00:00Z',
+      payload: {
+        request: { userId: 1, username: 'alice', displayName: 'Alice', note: '来协作吧', createdAt: '2026-01-02T00:00:00Z' },
+      },
+    })
+    expect(studio.pendingContactCount).toBe(2)
+    expect(studio.shareNotices[0]).toMatchObject({
+      kind: 'contact_request',
+      ownerUserId: 1,
+      ownerName: 'Alice',
+    })
+
+    // 2. contact.rejected removes request and dismisses matching toast
+    capturedOnEvent?.({
+      seq: 0,
+      id: 'ct-2',
+      kind: 'contact.rejected',
+      ts: '2026-01-02T00:00:10Z',
+      payload: { userId: 1 },
+    })
+    expect(studio.incomingContactRequests.map((r) => r.userId)).toEqual([3])
+    expect(studio.shareNotices.some((n) => n.kind === 'contact_request' && n.ownerUserId === 1)).toBe(false)
+
+    // 3. contact.accepted by OTHER user adds contact and pushes calm toast
+    capturedOnEvent?.({
+      seq: 0,
+      id: 'ct-3',
+      kind: 'contact.accepted',
+      ts: '2026-01-02T00:01:00Z',
+      payload: {
+        contact: { id: 1, username: 'alice', displayName: 'Alice', role: 'admin' },
+        acceptedByUserId: 1,
+      },
+    })
+    expect(studio.familyMembers.map((m) => m.id)).toEqual([1])
+    expect(studio.shareNotices.some((n) => n.kind === 'contact_accepted' && n.ownerName === 'Alice')).toBe(true)
+
+    // 4. contact.accepted by SELF adds contact & removes request without pushing a self-toast
+    studio.shareNotices.splice(0, studio.shareNotices.length)
+    capturedOnEvent?.({
+      seq: 0,
+      id: 'ct-4',
+      kind: 'contact.accepted',
+      ts: '2026-01-02T00:01:10Z',
+      payload: {
+        contact: { id: 3, username: 'carol', displayName: 'Carol', role: 'user' },
+        acceptedByUserId: 2,
+      },
+    })
+    expect(studio.familyMembers.map((m) => m.id)).toEqual([1, 3])
+    expect(studio.pendingContactCount).toBe(0)
+    expect(studio.shareNotices).toHaveLength(0)
+
+    // 5. contact.removed by OTHER user removes contact, strips ownShares, and pushes calm toast with captured name
+    studio.ownShares.threads['th-own'] = {
+      isShared: true,
+      sharedWith: [{ userId: 1, username: 'alice', displayName: 'Alice', permission: 'view' }],
+    }
+    capturedOnEvent?.({
+      seq: 0,
+      id: 'ct-5',
+      kind: 'contact.removed',
+      ts: '2026-01-02T00:02:00Z',
+      payload: { userId: 1, removedByUserId: 1 },
+    })
+    expect(studio.familyMembers.map((m) => m.id)).toEqual([3])
+    expect(studio.ownShares.threads['th-own']?.isShared).toBe(false)
+    expect(studio.shareNotices[0]).toMatchObject({
+      kind: 'contact_removed',
+      ownerUserId: 1,
+      ownerName: 'Alice',
+    })
+
+    // 6. reset clears contacts & incoming requests
+    studio.incomingContactRequests = [
+      { userId: 4, username: 'dave', displayName: 'Dave', note: '', createdAt: '' },
+    ]
+    studio.reset()
+    expect(studio.familyMembers).toEqual([])
+    expect(studio.incomingContactRequests).toEqual([])
+    expect(studio.pendingContactCount).toBe(0)
+  })
+
+  it('dispatches contact.request/accept/reject/remove actions and updates local state cleanly', async () => {
+    const auth = useAuthStore()
+    auth.user = {
+      id: 1,
+      username: 'alice',
+      displayName: 'Alice',
+      role: 'admin',
+      disabled: false,
+      workspaceRoot: '/home/alice',
+      skillsRoot: '/home/alice/.skills',
+      allowedAgents: ['*'],
+      quotaLimit2h: 0,
+      quotaLimitDay: 0,
+    }
+    apiGetMock.mockResolvedValue({})
+    const studio = useStudioStore()
+    studio.incomingContactRequests = [
+      { userId: 2, username: 'bob', displayName: 'Bob', note: '加个联系人', createdAt: '' },
+    ]
+
+    // Auto-accepted request upserts contact and removes incoming request
+    dispatchCommandMock.mockResolvedValueOnce({
+      ok: true,
+      autoAccepted: true,
+      contact: { id: 2, username: 'bob', displayName: 'Bob', role: 'user' },
+    })
+    const reqRes = await studio.requestContact('bob', '好呀')
+    expect(reqRes.autoAccepted).toBe(true)
+    expect(studio.familyMembers.map((m) => m.id)).toEqual([2])
+    expect(studio.incomingContactRequests).toEqual([])
+
+    // Accept & reject commands apply authoritative response arrays
+    studio.incomingContactRequests = [
+      { userId: 3, username: 'carol', displayName: 'Carol', note: '', createdAt: '' },
+      { userId: 4, username: 'dave', displayName: 'Dave', note: '', createdAt: '' },
+    ]
+    dispatchCommandMock.mockResolvedValueOnce({
+      ok: true,
+      contact: { id: 3, username: 'carol', displayName: 'Carol', role: 'user' },
+      contacts: [
+        { id: 2, username: 'bob', displayName: 'Bob', role: 'user' },
+        { id: 3, username: 'carol', displayName: 'Carol', role: 'user' },
+      ],
+      incomingRequests: [{ userId: 4, username: 'dave', displayName: 'Dave', note: '', createdAt: '' }],
+    })
+    await studio.acceptContact(3)
+    expect(studio.familyMembers.map((m) => m.id)).toEqual([2, 3])
+    expect(studio.incomingContactRequests.map((r) => r.userId)).toEqual([4])
+
+    dispatchCommandMock.mockResolvedValueOnce({ ok: true, incomingRequests: [] })
+    await studio.rejectContact(4)
+    expect(studio.incomingContactRequests).toEqual([])
+
+    // Remove contact removes from list and strips mutual ownShares
+    studio.ownShares.workspaces['ws-1'] = {
+      isShared: true,
+      canShare: true,
+      sharedWith: [{ userId: 2, username: 'bob', displayName: 'Bob', permission: 'collaborate' }],
+    }
+    dispatchCommandMock.mockResolvedValueOnce({
+      ok: true,
+      contacts: [{ id: 3, username: 'carol', displayName: 'Carol', role: 'user' }],
+      revokedCount: 1,
+    })
+    const rmRes = await studio.removeContact(2)
+    expect(rmRes.revokedCount).toBe(1)
+    expect(studio.familyMembers.map((m) => m.id)).toEqual([3])
+    expect(studio.ownShares.workspaces['ws-1']?.isShared).toBe(false)
+  })
 })

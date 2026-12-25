@@ -7,6 +7,7 @@ import { apiGet, dispatchCommand, SeqEventStream } from '@/kernel/protocol'
 import type {
   Agent,
   BootstrapPayload,
+  ContactRequestView,
   FamilyMember,
   KernelInfo,
   OwnSharesPayload,
@@ -52,6 +53,7 @@ interface BootstrapResponse {
   agents?: Agent[]
   kernel?: KernelInfo
   familyMembers?: FamilyMember[]
+  contactRequests?: ContactRequestView[]
   ownShares?: OwnSharesPayload
   shared?: SharedBootstrapPayload
 }
@@ -446,6 +448,7 @@ export const useStudioStore = defineStore('studio', () => {
     shareMod.restorePrefs(prefs)
     shareMod.hydrateFromBootstrap({
       familyMembers: res.familyMembers ?? b.familyMembers,
+      contactRequests: res.contactRequests ?? b.contactRequests,
       ownShares: res.ownShares ?? b.ownShares,
       shared: res.shared ?? b.shared,
     })
@@ -559,6 +562,10 @@ export const useStudioStore = defineStore('studio', () => {
         }
         if (ev.kind.startsWith('share.')) {
           shareMod.onShareControlEvent(ev)
+          return
+        }
+        if (ev.kind.startsWith('contact.')) {
+          shareMod.onContactControlEvent(ev)
           return
         }
         const meId = useAuthStore().user?.id
@@ -830,12 +837,15 @@ export const useStudioStore = defineStore('studio', () => {
     createGroupOpen: uiRefs.createGroupOpen,
     workspaceModalOpen: uiRefs.workspaceModalOpen,
     workspaceModalTab: uiRefs.workspaceModalTab,
+    contactsModalOpen: uiRefs.contactsModalOpen,
     selectionDraft: uiRefs.selectionDraft,
     threadSwitchOrigin: uiRefs.threadSwitchOrigin,
     setError: ui.setError,
     clearError: ui.clearError,
     insertQuote: ui.insertQuote,
     openWorkspaceModal: ui.openWorkspaceModal,
+    openContactsModal: ui.openContactsModal,
+    closeContactsModal: ui.closeContactsModal,
     openCanvas: ui.openCanvas,
     inspectSnapshot: ui.inspectSnapshot,
     setThreadSwitchOrigin: ui.setThreadSwitchOrigin,
@@ -862,8 +872,10 @@ export const useStudioStore = defineStore('studio', () => {
     openFile: wsMod.openFile,
     openFileInNewTab: wsMod.openFileInNewTab,
 
-    // Family sharing domain module & canvas/thread capability contract
+    // Family sharing & mutual contacts domain module & canvas/thread capability contract
     familyMembers: shareMod.familyMembers,
+    incomingContactRequests: shareMod.incomingContactRequests,
+    pendingContactCount: shareMod.pendingContactCount,
     ownShares: shareMod.ownShares,
     sharedState: shareMod.sharedState,
     sharedWorkspaces: shareMod.sharedWorkspaces,
@@ -886,6 +898,10 @@ export const useStudioStore = defineStore('studio', () => {
     reopenShareSummary: shareMod.reopenShareSummary,
     isShareSummaryDismissed: shareMod.isShareSummaryDismissed,
     refreshFamilyMembers: shareMod.refreshFamilyMembers,
+    requestContact: shareMod.requestContact,
+    acceptContact: shareMod.acceptContact,
+    rejectContact: shareMod.rejectContact,
+    removeContact: shareMod.removeContact,
     upsertThreadShare: shareMod.upsertThreadShare,
     revokeThreadShare: shareMod.revokeThreadShare,
     upsertWorkspaceShare: shareMod.upsertWorkspaceShare,

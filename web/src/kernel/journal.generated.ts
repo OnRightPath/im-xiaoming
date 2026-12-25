@@ -57,6 +57,10 @@ export type JournalKind =
   | "share.revoked"
   | "share.summary.updated"
   | "__shared_resync__"
+  | "contact.requested"
+  | "contact.accepted"
+  | "contact.rejected"
+  | "contact.removed"
 
 export interface Event {
   seq: number

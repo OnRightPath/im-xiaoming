@@ -82,6 +82,9 @@ type Service struct {
 	scheduler       *scheduler.Service
 	shares          *share.Index
 	shareNotifier   share.Notifier
+	shareGateMu     sync.RWMutex
+	contactReqMu    sync.Mutex
+	contactReqHits  map[int64][]time.Time
 
 	summaryMu       sync.Mutex
 	summaryInFlight map[string]bool
@@ -185,8 +188,28 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	}
 	crossTenant := ownerUserID != tc.UserID
 
-	// Handle share commands directly before generic cross-tenant routing.
+	// Handle contact & share commands directly before generic cross-tenant routing.
 	switch cmdType {
+	case "contact.request":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.contactRequest(tc, raw)
+	case "contact.accept":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.contactAccept(tc, raw)
+	case "contact.reject":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.contactReject(tc, raw)
+	case "contact.remove":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.contactRemove(tc, raw)
 	case "share.thread.upsert":
 		if crossTenant {
 			return nil, tenant.ErrForbidden

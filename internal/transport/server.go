@@ -122,6 +122,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/btw/ask", s.auth.RequireAuth(s.HandleBtwAsk))
 
 	// Family Sharing Directory & Projections
+	s.mux.HandleFunc("/api/contacts", s.auth.RequireAuth(s.HandleContacts))
 	s.mux.HandleFunc("/api/family/members", s.auth.RequireAuth(s.HandleFamilyMembers))
 	s.mux.HandleFunc("/api/query/shared", s.auth.RequireAuth(s.HandleQueryShared))
 

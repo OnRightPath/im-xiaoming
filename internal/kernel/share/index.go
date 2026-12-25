@@ -56,6 +56,58 @@ type FamilyMember struct {
 	Role        string `json:"role"`
 }
 
+// ContactView is the canonical JSON DTO for an accepted contact (identical to FamilyMember).
+type ContactView = FamilyMember
+
+func ContactViewFromUser(u *store.UserRecord) ContactView {
+	if u == nil {
+		return ContactView{}
+	}
+	return ContactView{
+		ID:          u.ID,
+		Username:    u.Username,
+		DisplayName: DisplayName(u),
+		Role:        u.Role,
+	}
+}
+
+// ContactRequestView is the canonical JSON DTO for a pending incoming contact request.
+type ContactRequestView struct {
+	UserID      int64  `json:"userId"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	Note        string `json:"note"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+func ContactRequestViewFromRecord(rec store.ContactRequestRecord) ContactRequestView {
+	dn := strings.TrimSpace(rec.DisplayName)
+	if dn == "" {
+		dn = rec.Username
+	}
+	created := ""
+	if !rec.CreatedAt.IsZero() {
+		created = rec.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
+	}
+	return ContactRequestView{
+		UserID:      rec.UserID,
+		Username:    rec.Username,
+		DisplayName: dn,
+		Note:        rec.Note,
+		CreatedAt:   created,
+	}
+}
+
+// ContactControlEvent is pushed via ShareHub as a seq:0 WebSocket contact control frame.
+type ContactControlEvent struct {
+	Kind             journal.EventKind
+	Request          *ContactRequestView
+	Contact          *ContactView
+	UserID           int64
+	AcceptedByUserID int64
+	RemovedByUserID  int64
+}
+
 // ParticipantView describes a member who has access to a shared thread or workspace.
 type ParticipantView struct {
 	UserID                 int64  `json:"userId"`
@@ -101,6 +153,7 @@ type ControlEvent struct {
 // Notifier bridges domain share mutations to transport WS/PTY/turn revocation hooks.
 type Notifier interface {
 	NotifyShareControl(recipientIDs []int64, ev ControlEvent)
+	NotifyContactControl(recipientIDs []int64, ev ContactControlEvent)
 	RevokeWorkspaceAccess(ownerUserID int64, workspaceID string, targetUserID int64)
 	RevokeThreadAccess(ownerUserID int64, threadID string, targetUserID int64)
 	RevokeMemberAccess(userID int64, affected []RevokedPair)

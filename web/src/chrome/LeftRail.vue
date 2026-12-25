@@ -325,6 +325,14 @@ function openSettings() {
   closeRailOnMobile()
 }
 
+function openContacts() {
+  userMenuOpen.value = false
+  wsMenuOpen.value = false
+  closeWorkspaceShare()
+  studio.openContactsModal()
+  closeRailOnMobile()
+}
+
 watch(
   () => auth.theme,
   (next, prev) => {
@@ -364,6 +372,17 @@ function onDocPointerDown(e: Event) {
 watch(wsMenuOpen, (open) => {
   if (!open) closeWorkspaceShare()
 })
+
+watch(
+  () => studio.contactsModalOpen,
+  (open) => {
+    if (open) {
+      wsMenuOpen.value = false
+      userMenuOpen.value = false
+      closeWorkspaceShare()
+    }
+  },
+)
 
 function onDocKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
@@ -1031,6 +1050,13 @@ onBeforeUnmount(() => {
         <div v-if="userMenuOpen" class="popover-menu user-menu">
           <UserMenuUsage />
           <div class="popover-sep" />
+          <button type="button" class="popover-item user-contacts-item" @click="openContacts">
+            <Users :size="13" />
+            <span class="user-contacts-label">{{ tr("联系人") }}</span>
+            <span v-if="studio.pendingContactCount > 0" class="user-contacts-badge mono">
+              {{ studio.pendingContactCount }}
+            </span>
+          </button>
           <button type="button" class="popover-item danger" @click="handleLogout">
             <LogOut :size="13" />
             <span>{{ tr("退出登录") }}</span>
@@ -1042,10 +1068,17 @@ onBeforeUnmount(() => {
             type="button"
             class="user-trigger"
             :class="{ open: userMenuOpen }"
-            :title="tr('账号与用量')"
+            :title="studio.pendingContactCount > 0 ? tr('有 {0} 条联系人申请待处理', [studio.pendingContactCount]) : tr('账号与用量')"
             @click="userMenuOpen = !userMenuOpen; wsMenuOpen = false"
           >
-            <span class="avatar">{{ (auth.user?.displayName || auth.user?.username || 'U').slice(0, 1).toUpperCase() }}</span>
+            <span class="avatar-wrap">
+              <span class="avatar">{{ (auth.user?.displayName || auth.user?.username || 'U').slice(0, 1).toUpperCase() }}</span>
+              <span
+                v-if="studio.pendingContactCount > 0"
+                class="user-pending-dot"
+                aria-hidden="true"
+              />
+            </span>
             <span class="user-name">{{ auth.user?.displayName || auth.user?.username }}</span>
             <ChevronsUpDown :size="11" class="ws-chev" />
           </button>
@@ -1902,6 +1935,11 @@ onBeforeUnmount(() => {
 .user-trigger.open {
   background: color-mix(in srgb, var(--glass-tint) 30%, transparent);
 }
+.avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
 .avatar {
   width: calc(26px * var(--ui-scale));
   height: calc(26px * var(--ui-scale));
@@ -1913,6 +1951,34 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+}
+.user-pending-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-solid);
+  box-shadow: 0 0 0 1.5px var(--glass-rail-bg, var(--bg-surface));
+}
+.user-contacts-label {
+  flex: 1;
+  text-align: left;
+}
+.user-contacts-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: var(--ui-font-meta);
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--accent-solid);
   flex-shrink: 0;
 }
 .user-name {

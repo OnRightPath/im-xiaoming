@@ -101,6 +101,8 @@ func (s *Service) adminUserDelete(tc *tenant.Context, raw json.RawMessage) (map[
 	if s.shares != nil {
 		affected = s.shares.SnapshotAffectedByUser(p.ID)
 	}
+	contactPeers, _ := s.control.ListAcceptedContacts(p.ID)
+	pendingTargets, _ := s.control.ListOutgoingPendingContactTargets(p.ID)
 	if err := s.control.DeleteMember(p.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, policy.ErrNotFound
@@ -115,6 +117,7 @@ func (s *Service) adminUserDelete(tc *tenant.Context, raw json.RawMessage) (map[
 	}
 	if s.shareNotifier != nil {
 		s.shareNotifier.RevokeMemberAccess(p.ID, affected)
+		s.notifyContactsOfUserUnavailable(p.ID, tc.UserID, contactPeers, pendingTargets)
 	}
 	return map[string]any{"ok": true, "id": p.ID}, nil
 }
@@ -189,9 +192,16 @@ func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[
 	}
 
 	prevUser, _ := s.control.GetUserByID(p.ID)
+	wasActive := prevUser == nil || !prevUser.Disabled
 	var affected []share.RevokedPair
-	if patch.Disabled != nil && *patch.Disabled && s.shares != nil {
-		affected = s.shares.SnapshotAffectedByUser(p.ID)
+	var contactPeers []*store.UserRecord
+	var pendingTargets []int64
+	if patch.Disabled != nil && *patch.Disabled && wasActive {
+		if s.shares != nil {
+			affected = s.shares.SnapshotAffectedByUser(p.ID)
+		}
+		contactPeers, _ = s.control.ListAcceptedContacts(p.ID)
+		pendingTargets, _ = s.control.ListOutgoingPendingContactTargets(p.ID)
 	}
 
 	updated, err := s.control.PatchUser(p.ID, patch)
@@ -211,6 +221,7 @@ func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[
 			}
 			if s.shareNotifier != nil {
 				s.shareNotifier.RevokeMemberAccess(p.ID, affected)
+				s.notifyContactsOfUserUnavailable(p.ID, tc.UserID, contactPeers, pendingTargets)
 			}
 		} else if s.shares != nil {
 			s.shares.SetUserActive(p.ID, true)
@@ -222,6 +233,33 @@ func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[
 		s.revokeUnshareableWorkspacesAfterDemotion(updated)
 	}
 	return map[string]any{"user": updated}, nil
+}
+
+func (s *Service) notifyContactsOfUserUnavailable(userID, actorUserID int64, contactPeers []*store.UserRecord, pendingTargets []int64) {
+	if s.shareNotifier == nil || userID <= 0 {
+		return
+	}
+	if len(contactPeers) > 0 {
+		peerIDs := make([]int64, 0, len(contactPeers))
+		for _, peer := range contactPeers {
+			if peer != nil && peer.ID > 0 && peer.ID != userID {
+				peerIDs = append(peerIDs, peer.ID)
+			}
+		}
+		if len(peerIDs) > 0 {
+			s.shareNotifier.NotifyContactControl(peerIDs, share.ContactControlEvent{
+				Kind:            journal.EventContactRemoved,
+				UserID:          userID,
+				RemovedByUserID: actorUserID,
+			})
+		}
+	}
+	if len(pendingTargets) > 0 {
+		s.shareNotifier.NotifyContactControl(pendingTargets, share.ContactControlEvent{
+			Kind:   journal.EventContactRejected,
+			UserID: userID,
+		})
+	}
 }
 
 func (s *Service) revokeUnshareableWorkspacesAfterDemotion(owner *store.UserRecord) {

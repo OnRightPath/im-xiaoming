@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, CopyPlus, Eye, Folder, Loader2, Pencil, RefreshCw, Sparkles, Users, X } from 'lucide-vue-next'
+import { Check, CopyPlus, Eye, Folder, Loader2, Pencil, RefreshCw, Sparkles, UserPlus, Users, X } from 'lucide-vue-next'
 import type { SharePermission, ShareRecipient, ShareSummaryView } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
@@ -96,6 +96,11 @@ const headingTitle = computed(() => {
   }
   return props.targetType === 'workspace' ? tr('共享项目') : tr('共享对话')
 })
+
+function openContactsModal() {
+  emit('close')
+  studio.openContactsModal()
+}
 
 function setBusy(userId: number, busy: boolean) {
   const next = new Set(busyUserIds.value)
@@ -385,8 +390,21 @@ onBeforeUnmount(() => {
         <div v-else-if="inlineNote" class="sp-alert info" role="status">{{ inlineNote }}</div>
 
         <div class="sp-list">
-          <div v-if="!candidateMembers.length" class="sp-empty">
-            {{ tr('暂无其他家庭成员') }}
+          <div v-if="!candidateMembers.length" class="sp-empty-state">
+            <div class="sp-empty-title">{{ tr('暂无可分享的联系人') }}</div>
+            <p class="sp-empty-desc">{{ tr('添加对方用户名并经对方同意后，即可一键共享') }}</p>
+            <button type="button" class="btn btn-primary btn-sm sp-add-contact-btn" @click="openContactsModal">
+              {{ tr('+ 添加联系人') }}
+            </button>
+            <button
+              v-if="studio.pendingContactCount > 0"
+              type="button"
+              class="sp-pending-pill"
+              @click="openContactsModal"
+            >
+              <span class="sp-pending-dot" aria-hidden="true" />
+              <span>{{ tr('有 {0} 条联系人申请待处理', [studio.pendingContactCount]) }}</span>
+            </button>
           </div>
           <div
             v-for="m in candidateMembers"
@@ -520,6 +538,20 @@ onBeforeUnmount(() => {
             {{ currentSummary.summary }}
           </p>
         </div>
+
+        <div v-if="candidateMembers.length > 0" class="sp-contacts-foot">
+          <button type="button" class="sp-manage-contacts-btn" @click="openContactsModal">
+            <UserPlus :size="12.5" />
+            <span>{{ tr('管理联系人 / 添加') }}</span>
+            <span
+              v-if="studio.pendingContactCount > 0"
+              class="sp-manage-badge mono"
+              :title="tr('有 {0} 条联系人申请待处理', [studio.pendingContactCount])"
+            >
+              {{ studio.pendingContactCount }}
+            </span>
+          </button>
+        </div>
       </template>
     </section>
   </Teleport>
@@ -617,11 +649,84 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   max-height: 220px;
 }
-.sp-empty {
-  padding: 14px 8px;
+.sp-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 10px 10px;
   text-align: center;
-  font-size: 12px;
+}
+.sp-empty-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+}
+.sp-empty-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--vibrancy-text-muted, var(--ink-muted));
+}
+.sp-add-contact-btn {
+  margin-top: 4px;
+}
+.sp-pending-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 11%, transparent);
+  transition: background 130ms ease;
+}
+.sp-pending-pill:hover {
+  background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+}
+.sp-pending-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-color);
+  flex-shrink: 0;
+}
+.sp-contacts-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--glass-border) 62%, transparent);
+}
+.sp-manage-contacts-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  transition: background 120ms ease, color 120ms ease;
+}
+.sp-manage-contacts-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent-color);
+}
+.sp-manage-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--accent-solid);
 }
 .sp-member-row {
   display: flex;

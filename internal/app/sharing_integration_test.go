@@ -105,13 +105,29 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	bobTok, bobID := login("bob", "bob-pass-123")
-	_, carolID := login("carol", "carol-pass-123")
+	carolTok, carolID := login("carol", "carol-pass-123")
 
-	// 1. Non-admin Bob can query GET /api/family/members.
+	// 1. Zero default contacts for BOTH admin (Alice) and non-admin (Bob) until mutual consent.
 	resp, membersBody := reqJSON(bobTok, http.MethodGet, "/api/family/members", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Empty(t, membersBody["members"].([]any))
+	require.Empty(t, membersBody["incomingRequests"].([]any))
+
+	resp, aliceContactsBody := reqJSON(aliceTok, http.MethodGet, "/api/contacts", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Empty(t, aliceContactsBody["contacts"].([]any))
+
+	// Establish mutual contact between Alice and Bob.
+	resp, _ = cmd(aliceTok, "contact.request", map[string]any{"username": "bob", "note": "family"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = cmd(bobTok, "contact.accept", map[string]any{"userId": aliceID})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, membersBody = reqJSON(bobTok, http.MethodGet, "/api/family/members", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 	members := membersBody["members"].([]any)
-	require.Len(t, members, 3)
+	require.Len(t, members, 1)
+	require.Equal(t, "alice", members[0].(map[string]any)["username"])
 
 	// 2. Alice registers a shareable project workspace and creates two threads: one older private, one shared.
 	resp, wsReg := cmd(aliceTok, "workspace.register", map[string]any{"name": "family-trip", "createNew": true, "initGit": true})
@@ -502,7 +518,11 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Len(t, forkedAfter["turns"].([]any), 2)
 
-	// 10. Member deletion cascade: share workspace with Carol -> delete Carol -> shares wiped & Carol removed from familyMembers.
+	// 10. Member deletion cascade: establish Alice<->Carol contact, share workspace with Carol -> delete Carol -> shares wiped & Carol removed from Alice's contacts.
+	resp, _ = cmd(aliceTok, "contact.request", map[string]any{"username": "carol"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = cmd(carolTok, "contact.accept", map[string]any{"userId": aliceID})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 	resp, _ = cmd(aliceTok, "share.workspace.upsert", map[string]any{
 		"workspaceId": wsID, "targetUserId": carolID, "permission": "view",
 	})
@@ -512,9 +532,10 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	wsShares, err := c.Control.ListAllWorkspaceShares()
 	require.NoError(t, err)
 	require.Empty(t, wsShares)
-	resp, membersAfter := reqJSON(bobTok, http.MethodGet, "/api/family/members", nil)
+	resp, membersAfter := reqJSON(aliceTok, http.MethodGet, "/api/family/members", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Len(t, membersAfter["members"].([]any), 2)
+	require.Len(t, membersAfter["members"].([]any), 1)
+	require.Equal(t, "bob", membersAfter["members"].([]any)[0].(map[string]any)["username"])
 
 	// 11. Admin demotion immediately revokes shared host-path workspaces outside owner's WorkspaceRoot!
 	hostDir := filepath.Join(t.TempDir(), "host-shared-proj")
@@ -553,4 +574,378 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, wsSharesAfterDemote)
 	_ = tenant.RoleUser
+}
+
+func TestMutualContactConsent_EndToEndIntegration(t *testing.T) {
+	dataDir := t.TempDir()
+	studioBin := buildStudioAgent(t)
+
+	cfg := config.Default()
+	cfg.DataDir = dataDir
+	cfg.WorkspaceBaseDir = filepath.Join(dataDir, "workspaces")
+	cfg.BootstrapAdmin = "alice"
+	cfg.BootstrapPass = "alice-pass-123"
+	cfg.SandboxMode = sandbox.ModeDisabled
+	cfg.AllowUnsandboxedNonAdmin = true
+	cfg.StudioAgentBin = studioBin
+
+	c, err := app.Build(cfg)
+	require.NoError(t, err)
+	defer c.Close()
+
+	srv := httptest.NewServer(c.Handler())
+	defer srv.Close()
+
+	login := func(user, pass string) (string, int64) {
+		body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
+		resp, err := http.Post(srv.URL+"/api/auth/login", "application/json", bytes.NewReader(body))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var out struct {
+			Token string `json:"token"`
+			User  struct {
+				ID int64 `json:"id"`
+			} `json:"user"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+		return out.Token, out.User.ID
+	}
+
+	reqJSON := func(token, method, path string, body any) (*http.Response, map[string]any) {
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, r)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, err)
+		m := map[string]any{}
+		_ = json.Unmarshal(raw, &m)
+		return resp, m
+	}
+
+	cmd := func(token, cmdType string, payload any) (*http.Response, map[string]any) {
+		return reqJSON(token, http.MethodPost, "/api/cmd", map[string]any{
+			"type":    cmdType,
+			"payload": payload,
+		})
+	}
+
+	connectWS := func(token string) (*websocket.Conn, <-chan journal.Event) {
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/stream?afterSeq=0"
+		hdr := http.Header{"Authorization": []string{"Bearer " + token}}
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+		require.NoError(t, err)
+		ch := make(chan journal.Event, 128)
+		go func() {
+			defer close(ch)
+			for {
+				var ev journal.Event
+				if err := conn.ReadJSON(&ev); err != nil {
+					return
+				}
+				ch <- ev
+			}
+		}()
+		return conn, ch
+	}
+
+	waitEvent := func(ch <-chan journal.Event, desc string, pred func(journal.Event) bool) journal.Event {
+		t.Helper()
+		var seen []string
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev, ok := <-ch:
+				require.True(t, ok, "WS closed while waiting for %s (seen=%v)", desc, seen)
+				seen = append(seen, string(ev.Kind))
+				if pred(ev) {
+					return ev
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s (seen=%v)", desc, seen)
+			}
+		}
+	}
+
+	aliceTok, aliceID := login("alice", "alice-pass-123")
+	for _, u := range []struct{ user, name, pass string }{
+		{"bob", "Bob", "bob-pass-123"},
+		{"carol", "Carol", "carol-pass-123"},
+		{"dave", "Dave", "dave-pass-123"},
+		{"disableduser", "Disabled", "disabled-pass-123"},
+	} {
+		resp, _ := cmd(aliceTok, "admin.user.create", map[string]any{
+			"username": u.user, "displayName": u.name, "password": u.pass, "role": "user",
+		})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	disabledRec, err := c.Control.GetUserByUsername("disableduser")
+	require.NoError(t, err)
+	resp, _ := cmd(aliceTok, "admin.user.update", map[string]any{"id": disabledRec.ID, "disabled": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	bobTok, bobID := login("bob", "bob-pass-123")
+	carolTok, carolID := login("carol", "carol-pass-123")
+	daveTok, _ := login("dave", "dave-pass-123")
+
+	// 1. Zero default visibility for BOTH admin (Alice) and non-admin (Bob) across all endpoints.
+	for _, tok := range []string{aliceTok, bobTok} {
+		resp, body := reqJSON(tok, http.MethodGet, "/api/contacts", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Empty(t, body["contacts"].([]any))
+		require.Empty(t, body["incomingRequests"].([]any))
+
+		resp, body = reqJSON(tok, http.MethodGet, "/api/family/members", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Empty(t, body["members"].([]any))
+		require.Empty(t, body["incomingRequests"].([]any))
+
+		resp, body = reqJSON(tok, http.MethodGet, "/api/query/bootstrap", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Empty(t, body["familyMembers"].([]any))
+		require.Empty(t, body["contactRequests"].([]any))
+
+		resp, body = reqJSON(tok, http.MethodGet, "/api/query/shared", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Empty(t, body["familyMembers"].([]any))
+		require.Empty(t, body["contactRequests"].([]any))
+	}
+
+	// 2. Both Alice (admin!) and Bob get HTTP 403 when attempting to share before mutual contact.
+	resp, wsARes := cmd(aliceTok, "workspace.register", map[string]any{"name": "alice-proj", "createNew": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	wsAID := wsARes["id"].(string)
+	resp, thARes := cmd(aliceTok, "thread.create", map[string]any{"workspaceId": wsAID, "title": "Alice Thread", "agentId": "studio-pilot"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	thAID := thARes["thread"].(map[string]any)["id"].(string)
+
+	resp, wsBRes := cmd(bobTok, "workspace.register", map[string]any{"name": "bob-proj", "createNew": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	wsBID := wsBRes["id"].(string)
+	resp, thBRes := cmd(bobTok, "thread.create", map[string]any{"workspaceId": wsBID, "title": "Bob Thread", "agentId": "studio-pilot"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	thBID := thBRes["thread"].(map[string]any)["id"].(string)
+
+	_, err = c.Journal.AppendForUser(aliceID, journal.EventTurnUserMessage, wsAID, thAID, "u-1", "alice", projection.UserMessage{
+		Content: "hello shared world", IsolatedTargets: []string{}, SenderUserID: aliceID, SenderUsername: "alice",
+	})
+	require.NoError(t, err)
+
+	for _, attempt := range []struct {
+		tok     string
+		cmdType string
+		payload map[string]any
+	}{
+		{aliceTok, "share.thread.upsert", map[string]any{"threadId": thAID, "targetUserId": bobID, "permission": "view"}},
+		{aliceTok, "share.workspace.upsert", map[string]any{"workspaceId": wsAID, "targetUserId": bobID, "permission": "view"}},
+		{bobTok, "share.thread.upsert", map[string]any{"threadId": thBID, "targetUserId": aliceID, "permission": "view"}},
+		{bobTok, "share.workspace.upsert", map[string]any{"workspaceId": wsBID, "targetUserId": aliceID, "permission": "view"}},
+	} {
+		resp, errBody := cmd(attempt.tok, attempt.cmdType, attempt.payload)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Contains(t, errBody["error"], "请先添加对方为联系人并等待同意后再共享")
+	}
+
+	// Connect live WS streams for Alice, Bob, and Carol.
+	aliceWS, aliceCh := connectWS(aliceTok)
+	defer aliceWS.Close()
+	bobWS, bobCh := connectWS(bobTok)
+	defer bobWS.Close()
+	carolWS, carolCh := connectWS(carolTok)
+	defer carolWS.Close()
+
+	// 3. Self-request 400 + anti-enumeration (unknown / disabled / valid / duplicate / cooldown).
+	resp, errBody := cmd(aliceTok, "contact.request", map[string]any{"username": "@alice"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, errBody["error"], "不能添加自己为联系人")
+
+	resp, rUnknown := cmd(aliceTok, "contact.request", map[string]any{"username": "nonexistent-user-xyz"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, map[string]any{"ok": true, "submitted": true}, rUnknown)
+
+	resp, rDisabled := cmd(aliceTok, "contact.request", map[string]any{"username": "disableduser"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, map[string]any{"ok": true, "submitted": true}, rDisabled)
+
+	resp, rValid := cmd(aliceTok, "contact.request", map[string]any{"username": "bob", "note": "一起协作"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, map[string]any{"ok": true, "submitted": true}, rValid)
+
+	reqEv := waitEvent(bobCh, "contact.requested for bob", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRequested && ev.Seq == 0
+	})
+	var reqPayload struct {
+		Request struct {
+			UserID   int64  `json:"userId"`
+			Username string `json:"username"`
+			Note     string `json:"note"`
+		} `json:"request"`
+	}
+	require.NoError(t, json.Unmarshal(reqEv.Payload, &reqPayload))
+	require.Equal(t, aliceID, reqPayload.Request.UserID)
+	require.Equal(t, "alice", reqPayload.Request.Username)
+	require.Equal(t, "一起协作", reqPayload.Request.Note)
+
+	// Bob rejects -> ONLY Bob receives contact.rejected (never Alice!), then Alice's cooldown retry returns identical neutral response.
+	resp, _ = cmd(bobTok, "contact.reject", map[string]any{"userId": aliceID})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = waitEvent(bobCh, "contact.rejected on bob", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRejected && ev.Seq == 0
+	})
+	resp, rCool := cmd(aliceTok, "contact.request", map[string]any{"username": "bob", "note": "again"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, map[string]any{"ok": true, "submitted": true}, rCool)
+
+	// Verify Alice never received contact.rejected.
+	select {
+	case ev := <-aliceCh:
+		if ev.Kind == journal.EventContactRejected {
+			t.Fatal("requester must NEVER receive contact.rejected")
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 4. Mutual auto-accept between Bob and Carol.
+	resp, _ = cmd(bobTok, "contact.request", map[string]any{"username": "carol"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = waitEvent(carolCh, "contact.requested for carol", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRequested && ev.Seq == 0
+	})
+	resp, autoBody := cmd(carolTok, "contact.request", map[string]any{"username": "bob"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, true, autoBody["autoAccepted"])
+	_ = waitEvent(bobCh, "auto contact.accepted for bob", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactAccepted && ev.Seq == 0
+	})
+	_ = waitEvent(carolCh, "auto contact.accepted for carol", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactAccepted && ev.Seq == 0
+	})
+
+	// 5. Explicit accept between Bob and Alice -> bidirectional sharing + PTYs + fork survival on contact.remove!
+	resp, _ = cmd(bobTok, "contact.request", map[string]any{"username": "alice", "note": "hi alice"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = waitEvent(aliceCh, "contact.requested for alice", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRequested && ev.Seq == 0
+	})
+	resp, accBody := cmd(aliceTok, "contact.accept", map[string]any{"userId": bobID})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, true, accBody["ok"])
+	_ = waitEvent(aliceCh, "contact.accepted for alice", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactAccepted && ev.Seq == 0
+	})
+	_ = waitEvent(bobCh, "contact.accepted for bob", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactAccepted && ev.Seq == 0
+	})
+
+	// Share in BOTH directions (Alice->Bob and Bob->Alice).
+	for _, sh := range []struct {
+		tok     string
+		cmdType string
+		payload map[string]any
+	}{
+		{aliceTok, "share.workspace.upsert", map[string]any{"workspaceId": wsAID, "targetUserId": bobID, "permission": "collaborate", "includeExistingThreads": true}},
+		{aliceTok, "share.thread.upsert", map[string]any{"threadId": thAID, "targetUserId": bobID, "permission": "collaborate"}},
+		{bobTok, "share.workspace.upsert", map[string]any{"workspaceId": wsBID, "targetUserId": aliceID, "permission": "collaborate", "includeExistingThreads": true}},
+		{bobTok, "share.thread.upsert", map[string]any{"threadId": thBID, "targetUserId": aliceID, "permission": "collaborate"}},
+	} {
+		resp, _ = cmd(sh.tok, sh.cmdType, sh.payload)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+
+	// Bob forks Alice's shared thread BEFORE contact removal -> personal copy must survive!
+	resp, forkRes := cmd(bobTok, "share.thread.fork", map[string]any{"ownerUserId": aliceID, "threadId": thAID})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	forkedByBobID := forkRes["thread"].(map[string]any)["id"].(string)
+
+	// Open PTYs in BOTH directions.
+	openPTY := func(tok, wsID string, ownerID int64) (*websocket.Conn, <-chan struct{}) {
+		u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/pty?workspaceId=" + wsID + "&ownerUserId=" + strconv.FormatInt(ownerID, 10)
+		conn, _, err := websocket.DefaultDialer.Dial(u, http.Header{"Authorization": []string{"Bearer " + tok}})
+		require.NoError(t, err)
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		return conn, closed
+	}
+	bobPTY, bobPTYClosed := openPTY(bobTok, wsAID, aliceID)
+	defer bobPTY.Close()
+	alicePTY, alicePTYClosed := openPTY(aliceTok, wsBID, bobID)
+	defer alicePTY.Close()
+
+	// Alice removes Bob -> BOTH PTYs close immediately, ALL 4 shares revoked, WS frames delivered!
+	resp, remBody := cmd(aliceTok, "contact.remove", map[string]any{"userId": bobID})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, float64(4), remBody["revokedCount"])
+	require.Empty(t, remBody["contacts"].([]any))
+
+	for name, ch := range map[string]<-chan struct{}{"bobPTY": bobPTYClosed, "alicePTY": alicePTYClosed} {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s was NOT closed immediately upon contact.remove", name)
+		}
+	}
+
+	_ = waitEvent(bobCh, "contact.removed for bob", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRemoved && ev.Seq == 0
+	})
+	_ = waitEvent(aliceCh, "contact.removed for alice", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRemoved && ev.Seq == 0
+	})
+
+	// Cross-tenant access & re-sharing immediately blocked (403) in both directions.
+	resp, _ = reqJSON(bobTok, http.MethodGet, "/api/query/files?workspaceId="+wsAID+"&ownerUserId="+strconv.FormatInt(aliceID, 10), nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp, _ = reqJSON(aliceTok, http.MethodGet, "/api/query/files?workspaceId="+wsBID+"&ownerUserId="+strconv.FormatInt(bobID, 10), nil)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp, _ = cmd(aliceTok, "share.thread.upsert", map[string]any{"threadId": thAID, "targetUserId": bobID, "permission": "view"})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// Personal fork created BEFORE contact.remove survives intact!
+	resp, forkedAfter := reqJSON(bobTok, http.MethodGet, "/api/query/thread?id="+forkedByBobID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, forkedAfter["turns"].([]any), 1)
+
+	// 6. Disabling Carol notifies Bob (contact.removed) AND Alice (contact.rejected for Carol's pending request).
+	resp, _ = cmd(carolTok, "contact.request", map[string]any{"username": "alice", "note": "please accept"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = waitEvent(aliceCh, "carol contact.requested for alice", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRequested && ev.Seq == 0
+	})
+	resp, _ = cmd(aliceTok, "admin.user.update", map[string]any{"id": carolID, "disabled": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	_ = waitEvent(bobCh, "carol contact.removed on bob", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRemoved && ev.Seq == 0 && strings.Contains(string(ev.Payload), strconv.FormatInt(carolID, 10))
+	})
+	_ = waitEvent(aliceCh, "carol contact.rejected on alice", func(ev journal.Event) bool {
+		return ev.Kind == journal.EventContactRejected && ev.Seq == 0 && strings.Contains(string(ev.Payload), strconv.FormatInt(carolID, 10))
+	})
+
+	// 7. Rate limit (10 requests per 10 min -> 11th returns HTTP 429).
+	for i := 0; i < 10; i++ {
+		resp, body := cmd(daveTok, "contact.request", map[string]any{"username": "probe-nonexistent"})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, true, body["submitted"])
+	}
+	resp, rlBody := cmd(daveTok, "contact.request", map[string]any{"username": "probe-nonexistent"})
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	require.Contains(t, rlBody["error"], "添加联系人操作过于频繁，请稍后再试")
 }
