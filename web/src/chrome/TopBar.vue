@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
-import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
+import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, ChevronRight, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { CanvasLens } from '@/kernel/types'
 import { useScratchStore } from '@/stores/scratchStore'
@@ -26,7 +26,6 @@ const wsSearchEl = ref<HTMLInputElement | null>(null)
 const wsMovedPulse = ref(false)
 let wsMovedTimer: ReturnType<typeof setTimeout> | null = null
 
-const monAnchorEl = ref<HTMLElement | null>(null)
 const monitorOpen = ref(false)
 const desktopToolsAnchorEl = ref<HTMLElement | null>(null)
 const desktopToolsOpen = ref(false)
@@ -97,25 +96,26 @@ watch(() => stage.activeSpoke, spoke => {
   }
 })
 
-function toggleMonitor() {
-  monitorOpen.value = !monitorOpen.value
-  if (monitorOpen.value) {
-    wsPopOpen.value = false
-    desktopToolsOpen.value = false
-  }
-}
-
 function toggleDesktopTools() {
+  if (monitorOpen.value) {
+    monitorOpen.value = false
+    return
+  }
   desktopToolsOpen.value = !desktopToolsOpen.value
   if (desktopToolsOpen.value) {
     wsPopOpen.value = false
-    monitorOpen.value = false
   }
 }
 
 function desktopOpenLens(id: CanvasLens) {
   desktopToolsOpen.value = false
   toggleLens(id)
+}
+
+function desktopOpenMonitor() {
+  desktopToolsOpen.value = false
+  wsPopOpen.value = false
+  monitorOpen.value = true
 }
 
 function lensShortcut(id: CanvasLens) {
@@ -208,11 +208,9 @@ function onDocPointerDown(e: Event) {
   ) {
     wsPopOpen.value = false
   }
-  if (monitorOpen.value && monAnchorEl.value && !monAnchorEl.value.contains(target)) {
-    monitorOpen.value = false
-  }
-  if (desktopToolsOpen.value && desktopToolsAnchorEl.value && !desktopToolsAnchorEl.value.contains(target)) {
+  if ((desktopToolsOpen.value || monitorOpen.value) && desktopToolsAnchorEl.value && !desktopToolsAnchorEl.value.contains(target)) {
     desktopToolsOpen.value = false
+    monitorOpen.value = false
   }
   if (mobileMoreOpen.value && mobileMoreAnchorEl.value && !mobileMoreAnchorEl.value.contains(target)) {
     mobileMoreOpen.value = false
@@ -724,33 +722,15 @@ function toggleLens(id: CanvasLens) {
         <span v-if="scratch.openCount > 0" class="scratch-cnt mono">{{ scratch.openCount }}</span>
       </button>
 
-      <div ref="monAnchorEl" class="mon-anchor">
-        <button
-          type="button"
-          class="bar-pill-icon top-glass-orb mon-trigger"
-          :class="{ active: monitorOpen || (studio.canvasOpen && studio.activeLens === 'monitor') }"
-          :title="tr('服务器监测')"
-          aria-haspopup="dialog"
-          :aria-expanded="monitorOpen"
-          @click="toggleMonitor"
-        >
-          <Activity :size="14" />
-        </button>
-        <MonitorPopover
-          v-if="monitorOpen"
-          @open-detail="openMonitorDetail"
-        />
-      </div>
-
       <div ref="desktopToolsAnchorEl" class="tools-anchor">
         <button
           type="button"
           class="bar-pill-icon top-glass-orb tools-trigger"
-          :class="{ active: desktopToolsOpen || (studio.canvasOpen && (studio.activeLens === 'files' || studio.activeLens === 'terminal')) }"
-          :title="tr('文件与终端')"
-          :aria-label="tr('文件与终端')"
+          :class="{ active: desktopToolsOpen || monitorOpen || (studio.canvasOpen && (studio.activeLens === 'files' || studio.activeLens === 'terminal' || studio.activeLens === 'monitor')) }"
+          :title="tr('工作区工具')"
+          :aria-label="tr('工作区工具')"
           aria-haspopup="menu"
-          :aria-expanded="desktopToolsOpen"
+          :aria-expanded="desktopToolsOpen || monitorOpen"
           @click="toggleDesktopTools"
         >
           <MoreHorizontal :size="15" />
@@ -769,7 +749,23 @@ function toggleLens(id: CanvasLens) {
             <span class="tool-item-label">{{ l.label }}</span>
             <kbd v-if="lensShortcut(l.id)" class="tool-item-kbd mono">{{ lensShortcut(l.id) }}</kbd>
           </button>
+          <div class="popover-sep" />
+          <button
+            type="button"
+            class="popover-item desktop-tool-item"
+            :class="{ selected: studio.canvasOpen && studio.activeLens === 'monitor' }"
+            role="menuitem"
+            @click="desktopOpenMonitor"
+          >
+            <Activity :size="14" class="tool-item-ic" />
+            <span class="tool-item-label">{{ tr('服务器监测') }}</span>
+            <ChevronRight :size="13" class="tool-item-chev" />
+          </button>
         </div>
+        <MonitorPopover
+          v-if="monitorOpen"
+          @open-detail="openMonitorDetail"
+        />
       </div>
     </div>
   </header>
@@ -1260,7 +1256,6 @@ function toggleLens(id: CanvasLens) {
   flex-shrink: 0;
 }
 
-.mon-anchor,
 .tools-anchor {
   position: relative;
   flex-shrink: 0;
@@ -1303,6 +1298,11 @@ function toggleLens(id: CanvasLens) {
   border-radius: 5px;
   background: color-mix(in srgb, var(--glass-tint) 30%, transparent);
   border: 1px solid color-mix(in srgb, var(--glass-border) 72%, transparent);
+}
+
+.tool-item-chev {
+  color: var(--vibrancy-text-muted, var(--ink-muted));
+  flex-shrink: 0;
 }
 
 .scratch-entry-pill {

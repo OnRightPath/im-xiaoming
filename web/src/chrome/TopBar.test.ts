@@ -141,23 +141,40 @@ describe('TopBar conversation controls', () => {
     wrapper.unmount()
   })
 
-  it('folds files and terminal into the desktop overflow orb while keeping monitor visible and omitting personal tools', async () => {
+  it('folds files, terminal, and server monitor into the desktop overflow orb while omitting personal tools', async () => {
     const studio = seedRunningThread()
     studio.isMobile = false
     const stage = useStageStore()
-    const wrapper = mount(TopBar)
+    const wrapper = mount(TopBar, {
+      global: {
+        stubs: {
+          MonitorPopover: {
+            template: '<div class="mon-pop-stub"><button class="open-detail" @click="$emit(\'open-detail\')" /></div>',
+          },
+        },
+      },
+    })
     try {
       expect(wrapper.find('.personal-tools').exists()).toBe(false)
       expect(wrapper.find('.lens-seg').exists()).toBe(false)
-      expect(wrapper.find('.mon-trigger').exists()).toBe(true)
+      expect(wrapper.find('.mon-trigger').exists()).toBe(false)
       expect(wrapper.find('.desktop-tools-menu').exists()).toBe(false)
 
       await wrapper.get('.tools-trigger').trigger('click')
       const menu = wrapper.get('.desktop-tools-menu')
       const items = menu.findAll('.desktop-tool-item')
-      expect(items.map(i => i.find('.tool-item-label').text())).toEqual(['文件', '终端'])
+      expect(items.map(i => i.find('.tool-item-label').text())).toEqual(['文件', '终端', '服务器监测'])
 
-      await items[1].trigger('click')
+      await items[2].trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.desktop-tools-menu').exists()).toBe(false)
+      expect(wrapper.find('.mon-pop-stub').exists()).toBe(true)
+
+      await wrapper.get('.tools-trigger').trigger('click')
+      expect(wrapper.find('.mon-pop-stub').exists()).toBe(false)
+
+      await wrapper.get('.tools-trigger').trigger('click')
+      await wrapper.findAll('.desktop-tool-item')[1].trigger('click')
       expect(stage.activeSpoke).toBe('canvas')
       expect(stage.canvasLens).toBe('terminal')
       expect(wrapper.find('.desktop-tools-menu').exists()).toBe(false)
