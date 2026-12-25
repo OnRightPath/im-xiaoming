@@ -59,9 +59,8 @@ function openAgenda() {
 .personal-tools {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-  padding: 2px 10px 9px;
-  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 54%, transparent);
+  gap: 4px;
+  padding: 2px 8px 8px;
   flex-shrink: 0;
 }
 button {
@@ -73,46 +72,40 @@ button {
   min-width: 0;
   height: var(--ui-control-h);
   padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--glass-border-strong) 56%, transparent);
-  background: color-mix(in srgb, var(--glass-tint) 28%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-light-specular) 52%, transparent);
-  color: var(--vibrancy-text-primary, var(--ink-primary));
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
   font-size: var(--ui-font-control);
   font-weight: 500;
   white-space: nowrap;
   transition:
-    background 150ms var(--ease-out),
-    border-color 150ms var(--ease-out),
-    color 150ms var(--ease-out),
-    box-shadow 160ms var(--ease-liquid),
-    transform 140ms var(--ease-liquid);
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out);
 }
 .tool-ic {
-  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  color: currentColor;
+  opacity: 0.76;
   flex-shrink: 0;
-  transition: color 150ms var(--ease-out);
+  transition: opacity 150ms var(--ease-out);
 }
 button:hover {
-  background: color-mix(in srgb, var(--glass-tint) 46%, transparent);
-  border-color: color-mix(in srgb, var(--accent-color) 32%, var(--glass-border-strong));
-  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--glass-tint) 26%, transparent);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
 }
 button:hover .tool-ic,
 button[aria-pressed='true'] .tool-ic {
-  color: var(--accent-color);
+  opacity: 1;
 }
 button:active {
-  transform: scale(0.985);
+  background-color: var(--touch-press-wash);
+  transition-duration: 70ms;
 }
 button[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--accent-color) 14%, var(--glass-tint) 26%);
-  border-color: color-mix(in srgb, var(--accent-color) 42%, var(--glass-border-strong));
+  background-color: color-mix(in srgb, var(--accent-color) 11%, color-mix(in srgb, var(--glass-tint) 22%, transparent));
   color: var(--accent-color);
   font-weight: 600;
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--glass-light-specular) 60%, transparent),
-    0 1px 4px color-mix(in srgb, var(--accent-color) 14%, transparent);
 }
 strong {
   display: inline-flex;
@@ -123,21 +116,20 @@ strong {
   padding: 0 5px;
   border-radius: 99px;
   font-size: var(--ui-font-meta);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1;
-  color: #ffffff;
-  background: var(--accent-solid);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent-solid) 32%, transparent);
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
   flex-shrink: 0;
 }
 strong.is-waiting {
-  background: var(--warn);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--warn) 34%, transparent);
+  color: var(--warn);
+  background: var(--warn-soft);
 }
 @media (max-width: 768px) {
   .personal-tools {
-    padding: 4px 10px 10px;
-    gap: 8px;
+    padding: 4px 8px 8px;
+    gap: 6px;
   }
   button {
     height: calc(38px * var(--ui-scale));
