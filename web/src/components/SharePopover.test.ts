@@ -64,10 +64,10 @@ describe('SharePopover', () => {
       },
     })
     try {
-      const checkbox = wrapper.get('input[type="checkbox"]')
-      expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+      const includeWsSwitch = wrapper.get('[role="switch"][aria-label="同时共享所属项目目录"]')
+      expect(includeWsSwitch.attributes('aria-checked')).toBe('false')
 
-      await wrapper.get('[role="switch"]').trigger('click')
+      await wrapper.get('[role="switch"][aria-label="共享给 Bob"]').trigger('click')
       await flushPromises()
       expect(dispatchCommandMock).toHaveBeenCalledWith('share.thread.upsert', {
         threadId: 'th-1',
@@ -106,11 +106,11 @@ describe('SharePopover', () => {
       },
     })
     try {
-      const optIn = wrapper.get('input[type="checkbox"]')
-      expect((optIn.element as HTMLInputElement).checked).toBe(false)
-      await optIn.setValue(true)
+      const optIn = wrapper.get('[role="switch"][aria-label="包含已有历史对话"]')
+      expect(optIn.attributes('aria-checked')).toBe('false')
+      await optIn.trigger('click')
 
-      await wrapper.get('[role="switch"]').trigger('click')
+      await wrapper.get('[role="switch"][aria-label="共享给 Bob"]').trigger('click')
       await flushPromises()
       expect(dispatchCommandMock).toHaveBeenCalledWith('share.workspace.upsert', {
         workspaceId: 'ws-1',
@@ -160,12 +160,17 @@ describe('SharePopover', () => {
         targetId: 'th-empty',
         title: '新对话',
         inline: true,
+        canShareWorkspace: true,
+        workspaceName: 'im-xiaoming',
       },
     })
     try {
       expect(wrapper.text()).toContain('暂无可分享的联系人')
       expect(wrapper.text()).toContain('添加对方用户名并经对方同意后，即可一键共享')
       expect(wrapper.text()).toContain('有 2 条联系人申请待处理')
+      // Never show dangling workspace share toggle when no contacts exist
+      expect(wrapper.find('.sp-opt-strip').exists()).toBe(false)
+      expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
 
       await wrapper.get('.sp-add-contact-btn').trigger('click')
       expect(wrapper.emitted('close')).toHaveLength(1)

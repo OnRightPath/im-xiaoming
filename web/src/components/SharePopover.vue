@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, CopyPlus, Eye, Folder, Loader2, Pencil, RefreshCw, Sparkles, UserPlus, Users, X } from 'lucide-vue-next'
+import { Check, CopyPlus, Eye, Folder, Loader2, MessageSquare, Pencil, RefreshCw, Sparkles, UserPlus, Users, X } from 'lucide-vue-next'
 import type { SharePermission, ShareRecipient, ShareSummaryView } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
@@ -233,7 +233,8 @@ function updatePosition() {
   const anchor = props.anchorEl
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const width = Math.min(340, vw - 24)
+  const desiredWidth = !props.readonly && candidateMembers.value.length === 0 ? 304 : 340
+  const width = Math.min(desiredWidth, vw - 24)
   if (!anchor) {
     posStyle.value = {
       top: '60px',
@@ -285,7 +286,7 @@ function onDocKeydown(e: KeyboardEvent) {
 let unregisterOverlay: (() => void) | null = null
 
 watch(
-  () => props.anchorEl,
+  [() => props.anchorEl, () => candidateMembers.value.length],
   () => {
     void nextTick(updatePosition)
   },
@@ -329,27 +330,29 @@ onBeforeUnmount(() => {
       :aria-label="headingTitle"
       @pointerdown.stop
     >
-      <header class="sp-head">
-        <div class="sp-head-left">
-          <Users :size="14" class="sp-head-ic" />
-          <span class="sp-title">{{ headingTitle }}</span>
-          <span v-if="!readonly && currentSharedList.length > 0" class="sp-cnt mono">
-            {{ currentSharedList.length }}
-          </span>
-        </div>
-        <button
-          v-if="!inline"
-          type="button"
-          class="sp-close"
-          :title="tr('关闭')"
-          :aria-label="tr('关闭')"
-          @click="emit('close')"
-        >
-          <X :size="13.5" />
-        </button>
-      </header>
+      <div class="sp-header-block">
+        <header class="sp-head">
+          <div class="sp-head-left">
+            <Users :size="14" class="sp-head-ic" />
+            <span class="sp-title">{{ headingTitle }}</span>
+            <span v-if="!readonly && currentSharedList.length > 0" class="sp-cnt mono">
+              {{ currentSharedList.length }}
+            </span>
+          </div>
+          <button
+            v-if="!inline"
+            type="button"
+            class="sp-close"
+            :title="tr('关闭')"
+            :aria-label="tr('关闭')"
+            @click="emit('close')"
+          >
+            <X :size="13.5" />
+          </button>
+        </header>
 
-      <div v-if="title" class="sp-target-sub" :title="title">{{ title }}</div>
+        <div v-if="title" class="sp-target-sub" :title="title">{{ title }}</div>
+      </div>
 
       <!-- Recipient Read-Only Participant View -->
       <template v-if="readonly">
@@ -391,10 +394,14 @@ onBeforeUnmount(() => {
 
         <div class="sp-list">
           <div v-if="!candidateMembers.length" class="sp-empty-state">
+            <span class="sp-empty-halo" aria-hidden="true">
+              <UserPlus :size="17" />
+            </span>
             <div class="sp-empty-title">{{ tr('暂无可分享的联系人') }}</div>
             <p class="sp-empty-desc">{{ tr('添加对方用户名并经对方同意后，即可一键共享') }}</p>
-            <button type="button" class="btn btn-primary btn-sm sp-add-contact-btn" @click="openContactsModal">
-              {{ tr('+ 添加联系人') }}
+            <button type="button" class="sp-add-contact-btn" @click="openContactsModal">
+              <UserPlus :size="13.5" />
+              <span>{{ tr('添加联系人') }}</span>
             </button>
             <button
               v-if="studio.pendingContactCount > 0"
@@ -459,32 +466,53 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- Contextual Default-Off Opt-In Toggles -->
+        <!-- Contextual Default-Off Opt-In Toggles (shown only when contacts exist) -->
         <div
-          v-if="targetType === 'thread' && (canShareWorkspace || workspaceAlreadyShared)"
+          v-if="candidateMembers.length > 0 && targetType === 'thread' && (canShareWorkspace || workspaceAlreadyShared)"
           class="sp-opt-strip"
         >
-          <template v-if="workspaceAlreadyShared">
-            <Folder :size="13" class="sp-opt-ic ok" />
+          <div v-if="workspaceAlreadyShared" class="sp-opt-status">
+            <Folder :size="13.5" class="sp-opt-ic ok" />
             <span class="sp-opt-label">{{ tr('所属项目已共享') }}<template v-if="workspaceName"> · {{ workspaceName }}</template></span>
-          </template>
-          <label v-else class="sp-opt-toggle">
-            <input v-model="includeWorkspace" type="checkbox" class="sp-checkbox" />
+          </div>
+          <div
+            v-else
+            class="sp-opt-toggle"
+            @click="includeWorkspace = !includeWorkspace"
+          >
+            <Folder :size="13.5" class="sp-opt-ic" />
             <span class="sp-opt-copy">
               <span class="sp-opt-label">{{ tr('同时共享所属项目目录') }}</span>
               <span v-if="workspaceName" class="sp-opt-sub">{{ workspaceName }}</span>
             </span>
-          </label>
+            <span class="sp-opt-switch-wrap" @click.stop>
+              <GlassSwitch
+                v-model="includeWorkspace"
+                class="sp-opt-switch"
+                :label="tr('同时共享所属项目目录')"
+              />
+            </span>
+          </div>
         </div>
 
-        <div v-else-if="targetType === 'workspace'" class="sp-opt-strip">
-          <label class="sp-opt-toggle">
-            <input v-model="includeExistingThreads" type="checkbox" class="sp-checkbox" />
+        <div v-else-if="candidateMembers.length > 0 && targetType === 'workspace'" class="sp-opt-strip">
+          <div
+            class="sp-opt-toggle"
+            @click="includeExistingThreads = !includeExistingThreads"
+          >
+            <MessageSquare :size="13.5" class="sp-opt-ic" />
             <span class="sp-opt-copy">
               <span class="sp-opt-label">{{ tr('包含已有历史对话') }}</span>
               <span class="sp-opt-sub">{{ tr('关闭时仅共享目录与之后新建的协作对话') }}</span>
             </span>
-          </label>
+            <span class="sp-opt-switch-wrap" @click.stop>
+              <GlassSwitch
+                v-model="includeExistingThreads"
+                class="sp-opt-switch"
+                :label="tr('包含已有历史对话')"
+              />
+            </span>
+          </div>
         </div>
 
         <!-- Share Summary Quick Preview / Edit for Sharer -->
@@ -563,9 +591,9 @@ onBeforeUnmount(() => {
   z-index: 95;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 11px 12px 12px;
-  border-radius: 18px;
+  gap: 10px;
+  padding: 13px 14px 14px;
+  border-radius: 20px;
   overflow: hidden;
 }
 .share-pop.is-inline {
@@ -576,7 +604,14 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--glass-tint) 22%, transparent);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  padding: 9px 10px;
+  padding: 10px 11px;
+}
+.sp-header-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 52%, transparent);
 }
 .sp-head {
   display: flex;
@@ -596,7 +631,8 @@ onBeforeUnmount(() => {
 }
 .sp-title {
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--vibrancy-text-primary, var(--ink-primary));
 }
 .sp-cnt {
@@ -608,13 +644,14 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent-color) 13%, transparent);
 }
 .sp-close {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--vibrancy-text-muted, var(--ink-muted));
+  transition: background 140ms var(--ease-out), color 140ms var(--ease-out);
 }
 .sp-close:hover {
   background: var(--bg-hover);
@@ -622,8 +659,7 @@ onBeforeUnmount(() => {
 }
 .sp-target-sub {
   font-size: 11.5px;
-  color: var(--vibrancy-text-secondary, var(--ink-secondary));
-  margin-top: -4px;
+  color: var(--vibrancy-text-muted, var(--ink-muted));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -654,22 +690,71 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 14px 10px 10px;
+  padding: 16px 14px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--glass-tint) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--glass-border) 55%, transparent);
   text-align: center;
 }
+.sp-empty-halo {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 11%, color-mix(in srgb, var(--glass-tint) 36%, transparent));
+  border: 1px solid color-mix(in srgb, var(--accent-color) 20%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim-border-top) 85%, transparent);
+}
 .sp-empty-title {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 580;
+  letter-spacing: -0.01em;
   color: var(--vibrancy-text-primary, var(--ink-primary));
 }
 .sp-empty-desc {
   margin: 0;
+  max-width: 236px;
   font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--vibrancy-text-muted, var(--ink-muted));
+  line-height: 1.5;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
 }
 .sp-add-contact-btn {
-  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 580;
+  letter-spacing: -0.005em;
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 13%, var(--glass-pill-bg));
+  border: 1px solid color-mix(in srgb, var(--accent-color) 28%, var(--glass-rim-border-side));
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-border-top),
+    0 2px 8px -2px color-mix(in srgb, var(--accent-color) 18%, transparent);
+  transition:
+    background 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-liquid),
+    transform 120ms var(--ease-out);
+}
+.sp-add-contact-btn:hover {
+  background: color-mix(in srgb, var(--accent-color) 20%, var(--glass-pill-bg));
+  border-color: color-mix(in srgb, var(--accent-color) 40%, var(--glass-rim-border-side));
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-border-top),
+    0 4px 12px -2px color-mix(in srgb, var(--accent-color) 26%, transparent);
+}
+.sp-add-contact-btn:active {
+  transform: scale(0.98);
 }
 .sp-pending-pill {
   display: inline-flex;
@@ -810,29 +895,50 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 .sp-opt-strip {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--glass-border) 55%, transparent);
+}
+.sp-opt-status {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 8px;
-  border-top: 1px solid color-mix(in srgb, var(--glass-border) 68%, transparent);
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--glass-tint) 16%, transparent);
 }
 .sp-opt-toggle {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--glass-tint) 14%, transparent);
   cursor: pointer;
   width: 100%;
+  transition: background 130ms var(--ease-out);
 }
-.sp-checkbox {
-  margin-top: 2px;
-  accent-color: var(--accent-color);
+.sp-opt-toggle:hover {
+  background: color-mix(in srgb, var(--glass-tint) 24%, transparent);
+}
+.sp-opt-ic {
+  color: var(--vibrancy-text-muted, var(--ink-muted));
   flex-shrink: 0;
 }
 .sp-opt-copy {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+}
+.sp-opt-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.sp-opt-switch {
+  transform: scale(0.84);
+  transform-origin: right center;
 }
 .sp-opt-label {
   font-size: 12px;
@@ -961,6 +1067,7 @@ onBeforeUnmount(() => {
 }
 .sp-fork-btn {
   width: 100%;
+  border-radius: 999px;
 }
 .spin {
   animation: spin 1s linear infinite;
