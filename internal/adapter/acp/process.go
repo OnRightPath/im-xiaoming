@@ -29,6 +29,32 @@ func (a *Adapter) spawnConn(ctx context.Context, req actor.RunRequest) (*connCli
 	return a.spawnPrepared(ctx, req, policy)
 }
 
+func isNoHostToolsProfile(p actor.Profile) bool {
+	return p == actor.ProfileTitle || p == actor.ProfileBtw || p == actor.ProfileSummary
+}
+
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func effectiveOwnerUserID(req actor.RunRequest) int64 {
+	if req.OwnerUserID > 0 {
+		return req.OwnerUserID
+	}
+	if req.Tenant != nil {
+		return req.Tenant.UserID
+	}
+	return 0
+}
+
+func poolOwnerUserID(actorID, ownerID int64) int64 {
+	if ownerID > 0 && ownerID != actorID {
+		return ownerID
+	}
+	return 0
+}
+
 func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authPolicy string) (*connClient, error) {
 	// Validate the working directory before directory creation and credential preparation.
 	cwd, err := req.Tenant.ResolveWorkspacePath(req.CWD)
@@ -38,8 +64,10 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authP
 	if req.Agent.IsIsolated() {
 		return a.spawnIsolated(ctx, req)
 	}
-	if err := os.MkdirAll(cwd, 0o755); err != nil {
-		return nil, fmt.Errorf("prepare ACP workspace: %w", err)
+	if !(req.Tenant.ScopedWorkspaceReadOnly && dirExists(cwd)) {
+		if err := os.MkdirAll(cwd, 0o755); err != nil {
+			return nil, fmt.Errorf("prepare ACP workspace: %w", err)
+		}
 	}
 
 	extraEnv := map[string]string{}
@@ -128,12 +156,13 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authP
 	_ = stdoutW.Close()
 
 	c := &connClient{
-		adapter:   a,
-		tc:        req.Tenant,
-		agent:     req.Agent,
-		threadID:  req.ThreadID,
-		titleOnly: req.Profile == actor.ProfileTitle,
-		cwd:       cwd,
+		adapter:     a,
+		tc:          req.Tenant,
+		ownerUserID: effectiveOwnerUserID(req),
+		agent:       req.Agent,
+		threadID:    req.ThreadID,
+		noHostTools: isNoHostToolsProfile(req.Profile),
+		cwd:         cwd,
 		cmd:       cmd,
 		stdin:     stdinW,
 		stdout:    stdoutR,

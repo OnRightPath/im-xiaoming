@@ -37,6 +37,7 @@ export function useComposerQueue(restoreDraft: (threadId: string, text: string) 
   })
 
   async function confirmDirectory() {
+    if (studio.isActiveThreadReadOnly) return
     const request = pendingDirectory.value
     if (!request) return
     try {
@@ -47,10 +48,13 @@ export function useComposerQueue(restoreDraft: (threadId: string, text: string) 
   }
 
   async function reviseQueue(itemId: string, value: string | number, expected: QueueItem[]) {
+    if (studio.isActiveThreadReadOnly) return
     const threadId = activeThread.value?.id
     if (!threadId) return
+    const ownerScope = studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}
     try {
       await dispatchCommand('thread.queue.revise', {
+        ...ownerScope,
         threadId, itemId, expected,
         ...(typeof value === 'string' ? { content: value } : { position: value }),
       })
@@ -60,13 +64,14 @@ export function useComposerQueue(restoreDraft: (threadId: string, text: string) 
   }
 
   async function clearQueue() {
-    if (!activeThread.value) return
+    if (studio.isActiveThreadReadOnly || !activeThread.value) return
     const threadId = activeThread.value.id
+    const ownerScope = studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}
     const epoch = studio.sessionEpoch
-    const { seq } = await dispatchCommand<{ seq?: number }>('thread.queue.clear', { threadId })
+    const { seq } = await dispatchCommand<{ seq?: number }>('thread.queue.clear', { ...ownerScope, threadId })
     if (!seq || epoch !== studio.sessionEpoch) return
     scratch.flash(tr('队列已清空'), async () => {
-      const { review } = await dispatchCommand<{ review?: QueueItem[] }>('thread.queue.undo', { threadId, seq })
+      const { review } = await dispatchCommand<{ review?: QueueItem[] }>('thread.queue.undo', { ...ownerScope, threadId, seq })
       if (!review?.length || epoch !== studio.sessionEpoch) return
       restoreDraft(threadId, review.map(item => item.content).join('\n\n'))
       scratch.flash(tr('队列已变化，内容已放回原会话输入框'))
@@ -74,10 +79,12 @@ export function useComposerQueue(restoreDraft: (threadId: string, text: string) 
   }
 
   async function prioritizeQueueItem(itemId: string, interrupt = false) {
-    if (!activeThread.value || !itemId) return
+    if (studio.isActiveThreadReadOnly || !activeThread.value || !itemId) return
+    const ownerScope = studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}
     if (interrupt) pulseZap(itemId)
     triggerQueueCatch()
     await dispatchCommand('thread.queue.prioritize', {
+      ...ownerScope,
       threadId: activeThread.value.id,
       itemId,
       interrupt,
@@ -85,8 +92,10 @@ export function useComposerQueue(restoreDraft: (threadId: string, text: string) 
   }
 
   async function removeQueueItem(itemId: string) {
-    if (!activeThread.value || !itemId) return
+    if (studio.isActiveThreadReadOnly || !activeThread.value || !itemId) return
+    const ownerScope = studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}
     await dispatchCommand('thread.queue.remove', {
+      ...ownerScope,
       threadId: activeThread.value.id,
       itemId,
     })

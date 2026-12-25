@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
-import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, ChevronRight, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
+import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, ChevronRight, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Share2, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
+import MemberAvatar from '@/components/MemberAvatar.vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { CanvasLens } from '@/kernel/types'
 import { useScratchStore } from '@/stores/scratchStore'
@@ -13,6 +14,7 @@ import { registerCommand } from '@/shortcuts/registry'
 import { keyLabel, shortcutTitle } from '@/shortcuts/preferences'
 
 const MonitorPopover = defineAsyncComponent(() => import('@/components/MonitorPopover.vue'))
+const SharePopover = defineAsyncComponent(() => import('@/components/SharePopover.vue'))
 
 const studio = useStudioStore()
 const stage = useStageStore()
@@ -27,6 +29,9 @@ const wsMovedPulse = ref(false)
 let wsMovedTimer: ReturnType<typeof setTimeout> | null = null
 
 const monitorOpen = ref(false)
+const shareAnchorEl = ref<HTMLElement | null>(null)
+const sharePopOpen = ref(false)
+const mobileShareExpanded = ref(false)
 const desktopToolsAnchorEl = ref<HTMLElement | null>(null)
 const desktopToolsOpen = ref(false)
 const mobileMoreAnchorEl = ref<HTMLElement | null>(null)
@@ -39,24 +44,89 @@ const showRunActions = computed(
   () => Boolean(studio.activeThread?.running) && stage.spokeOpen && !stage.companionOpen,
 )
 
+const activeThreadIsOwn = computed(() => studio.isOwnThread(studio.activeThread))
+const activeShareRecipients = computed(() => studio.sharedRecipientsForThread(studio.activeThread))
+const activeShareAvatars = computed(() => {
+  const th = studio.activeThread
+  if (!th) return []
+  const list: { userId?: number; name: string; username?: string }[] = []
+  if (!activeThreadIsOwn.value && (th.ownerName || th.ownerUsername)) {
+    list.push({ userId: th.ownerUserId, name: th.ownerName || th.ownerUsername || '', username: th.ownerUsername })
+  }
+  for (const r of activeShareRecipients.value) {
+    if (!list.some((x) => x.userId && x.userId === r.userId)) {
+      list.push({ userId: r.userId, name: r.displayName || r.username, username: r.username })
+    }
+  }
+  return list
+})
+const activeThreadWsShareMeta = computed(() => {
+  const wid = studio.activeThread?.workspaceId
+  if (!wid || !activeThreadIsOwn.value) return undefined
+  return studio.ownShares.workspaces[wid]
+})
+const canShareActiveThreadWorkspace = computed(() => {
+  if (!activeThreadIsOwn.value) return false
+  const wid = studio.activeThread?.workspaceId
+  if (!wid || wid === 'ws-default') return false
+  const meta = activeThreadWsShareMeta.value
+  return meta ? meta.canShare : true
+})
+const activeThreadWorkspaceAlreadyShared = computed(() =>
+  Boolean(activeThreadWsShareMeta.value?.isShared),
+)
+
+function toggleSharePop() {
+  if (!studio.activeThread) return
+  sharePopOpen.value = !sharePopOpen.value
+  if (sharePopOpen.value) {
+    wsPopOpen.value = false
+    monitorOpen.value = false
+    desktopToolsOpen.value = false
+  }
+}
+
+async function forkFromSharePopover() {
+  const th = studio.activeThread
+  if (!th || !th.ownerUserId) return
+  try {
+    const newId = await studio.forkSharedThread({ ownerUserId: th.ownerUserId, threadId: th.id })
+    if (newId) scratch.flash(tr('已复制到你的对话'))
+  } catch (e: unknown) {
+    studio.setError(e instanceof Error && e.message ? e.message : tr('复制对话失败'))
+  }
+}
+
 async function cancelActiveThread() {
   const tid = studio.activeThread?.id
-  if (!tid || cancellingRun.value) return
+  if (!tid || cancellingRun.value || studio.isActiveThreadReadOnly) return
   cancellingRun.value = true
   try {
-    await dispatchCommand('thread.cancel', { threadId: tid })
+    await dispatchCommand('thread.cancel', {
+      ...(studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}),
+      threadId: tid,
+    })
   } finally {
     cancellingRun.value = false
   }
 }
 
-const quickLenses = computed<{ id: CanvasLens; label: string; icon: Component }[]>(() => [
-  { id: 'files', label: tr("文件"), icon: FileCode2 },
-  { id: 'terminal', label: tr("终端"), icon: TerminalSquare },
-])
+const quickLenses = computed<{ id: CanvasLens; label: string; icon: Component }[]>(() => {
+  const list: { id: CanvasLens; label: string; icon: Component }[] = [
+    { id: 'files', label: tr("文件"), icon: FileCode2 },
+  ]
+  if (studio.canOpenTerminal) {
+    list.push({ id: 'terminal', label: tr("终端"), icon: TerminalSquare })
+  }
+  return list
+})
 
 const currentThreadWorkspace = computed(() => {
-  const wid = studio.activeThread?.workspaceId || studio.activeWorkspace?.id
+  const th = studio.activeThread
+  if (th && !studio.isOwnThread(th)) {
+    return studio.activeWorkspace
+  }
+  const wid = th?.workspaceId || studio.activeWorkspace?.id
   if (!wid) return null
   return studio.workspaceById[wid] || studio.activeWorkspace || null
 })
@@ -79,8 +149,13 @@ function updateWsMenuPos() {
 
 function toggleWsPop() {
   if (!studio.activeThread) return
+  if (!studio.canMoveActiveThreadWorkspace) {
+    studio.openCanvas('files')
+    return
+  }
   wsPopOpen.value = !wsPopOpen.value
   if (wsPopOpen.value) {
+    sharePopOpen.value = false
     monitorOpen.value = false
     desktopToolsOpen.value = false
     wsSearch.value = ''
@@ -88,6 +163,11 @@ function toggleWsPop() {
     void nextTick(() => wsSearchEl.value?.focus())
   }
 }
+
+watch(() => studio.activeThreadId, () => {
+  sharePopOpen.value = false
+  mobileShareExpanded.value = false
+})
 
 watch(() => stage.activeSpoke, spoke => {
   if (spoke === 'canvas') {
@@ -133,9 +213,11 @@ function toggleMobileMore() {
   mobileMoreOpen.value = !mobileMoreOpen.value
   if (mobileMoreOpen.value) {
     wsPopOpen.value = false
+    sharePopOpen.value = false
     monitorOpen.value = false
     desktopToolsOpen.value = false
     mobileWsExpanded.value = false
+    mobileShareExpanded.value = false
   }
 }
 
@@ -289,7 +371,7 @@ const titleInputEl = ref<HTMLInputElement | null>(null)
 
 function startRename() {
   const th = studio.activeThread
-  if (!th) return
+  if (!th || !studio.canRenameActiveThread) return
   titleDraft.value = th.title || ''
   editingTitle.value = true
   void nextTick(() => {
@@ -389,6 +471,7 @@ function toggleLens(id: CanvasLens) {
       </button>
       <span class="run-pill-sep" aria-hidden="true" />
       <button
+        v-if="!studio.isActiveThreadReadOnly"
         type="button"
         class="run-pill-stop"
         :disabled="cancellingRun"
@@ -416,6 +499,58 @@ function toggleLens(id: CanvasLens) {
 
     <!-- Sleek Frosted Glass Mobile Action Sheet (zero lost features, 1 tap away) -->
     <div v-if="mobileMoreOpen" class="popover-menu mobile-more-menu" role="menu">
+      <template v-if="studio.activeThread">
+        <button
+          type="button"
+          class="popover-item mobile-share-row"
+          :class="{ active: mobileShareExpanded || studio.isActiveThreadShared }"
+          @click="mobileShareExpanded = !mobileShareExpanded"
+        >
+          <Share2 :size="14.5" class="mobile-share-ic" />
+          <span class="mobile-share-label">
+            {{
+              activeThreadIsOwn
+                ? (activeShareAvatars.length > 0 ? tr('已共享 ({0})', [activeShareAvatars.length]) : tr('共享对话'))
+                : tr('由 {0} 共享', [studio.activeThread.ownerName || studio.activeThread.ownerUsername || tr('家庭成员')])
+            }}
+          </span>
+          <span v-if="activeShareAvatars.length > 0" class="avatar-stack">
+            <MemberAvatar
+              v-for="(m, idx) in activeShareAvatars.slice(0, 3)"
+              :key="m.userId || idx"
+              :name="m.name"
+              :username="m.username"
+              :user-id="m.userId"
+              :size="18"
+              ring
+            />
+          </span>
+          <ChevronDown :size="13" class="ws-rebind-chev" :class="{ open: mobileShareExpanded }" />
+        </button>
+
+        <div v-if="mobileShareExpanded" class="mobile-share-panel">
+          <SharePopover
+            target-type="thread"
+            :target-id="studio.activeThread.id"
+            :title="studio.activeThread.title"
+            inline
+            :readonly="!activeThreadIsOwn"
+            :owner-name="studio.activeThread.ownerName || studio.activeThread.ownerUsername"
+            :owner-user-id="studio.activeThread.ownerUserId"
+            :my-permission="studio.activeThread.sharePermission"
+            :shared-with="activeShareRecipients"
+            :summary="studio.activeThreadSummary"
+            :workspace-id="studio.activeThread.workspaceId"
+            :workspace-name="currentThreadWorkspace?.name"
+            :can-share-workspace="canShareActiveThreadWorkspace"
+            :workspace-already-shared="activeThreadWorkspaceAlreadyShared"
+            @close="mobileShareExpanded = false; mobileMoreOpen = false"
+            @fork="mobileMoreOpen = false; forkFromSharePopover()"
+          />
+        </div>
+        <div class="popover-sep" />
+      </template>
+
       <div class="mobile-tool-grid">
         <button
           type="button"
@@ -427,6 +562,7 @@ function toggleLens(id: CanvasLens) {
           <span>{{ tr("文件") }}</span>
         </button>
         <button
+          v-if="studio.canOpenTerminal"
           type="button"
           class="mobile-tool-tile"
           :class="{ active: studio.canvasOpen && studio.activeLens === 'terminal' }"
@@ -456,7 +592,7 @@ function toggleLens(id: CanvasLens) {
         </button>
       </div>
 
-      <template v-if="studio.activeThread && currentThreadWorkspace">
+      <template v-if="studio.activeThread && currentThreadWorkspace && studio.canMoveActiveThreadWorkspace">
         <div class="popover-sep" />
         <button
           type="button"
@@ -489,11 +625,11 @@ function toggleLens(id: CanvasLens) {
           <Search :size="13.5" />
           <span>{{ tr("搜索") }}</span>
         </button>
-        <button v-if="studio.activeThread" type="button" class="popover-item mobile-link-btn" @click="mobileStartRename">
+        <button v-if="studio.activeThread && studio.canRenameActiveThread" type="button" class="popover-item mobile-link-btn" @click="mobileStartRename">
           <Pencil :size="13.5" />
           <span>{{ tr("重命名") }}</span>
         </button>
-        <button v-if="studio.activeThread" type="button" class="popover-item mobile-link-btn" @click="mobileRegenerateTitle">
+        <button v-if="studio.activeThread && activeThreadIsOwn" type="button" class="popover-item mobile-link-btn" @click="mobileRegenerateTitle">
           <Wand2 :size="13.5" />
           <span>{{ tr("AI 标题") }}</span>
         </button>
@@ -570,13 +706,13 @@ function toggleLens(id: CanvasLens) {
           <button
             type="button"
             class="ws-rebind-trigger"
-            :class="{ open: wsPopOpen, scratch: currentThreadWorkspace.name === '临时', 'just-moved': wsMovedPulse }"
-            :title="tr('当前工作目录：{0}（点击切换/移动对话目录）', [currentThreadWorkspace.path || currentThreadWorkspace.name])"
+            :class="{ open: wsPopOpen, scratch: currentThreadWorkspace.name === '临时', 'just-moved': wsMovedPulse, 'is-shared-ws': !studio.canMoveActiveThreadWorkspace }"
+            :title="studio.canMoveActiveThreadWorkspace ? tr('当前工作目录：{0}（点击切换/移动对话目录）', [currentThreadWorkspace.path || currentThreadWorkspace.name]) : currentThreadWorkspace.name"
             @click="toggleWsPop"
           >
             <Folder :size="12" class="ws-rebind-ic" />
             <span class="ws-rebind-name">{{ currentThreadWorkspace.name }}</span>
-            <ChevronDown :size="11" class="ws-rebind-chev" />
+            <ChevronDown v-if="studio.canMoveActiveThreadWorkspace" :size="11" class="ws-rebind-chev" />
           </button>
         </div>
 
@@ -595,19 +731,20 @@ function toggleLens(id: CanvasLens) {
           @blur="commitRename"
         />
         <div v-else class="title-group" @dblclick="startRename">
-          <span class="thread-heading" :title="tr('双击重命名会话')">
+          <span class="thread-heading" :title="studio.canRenameActiveThread ? tr('双击重命名会话') : studio.activeThread?.title">
             {{ studio.activeThread?.title || tr("工作台") }}
           </span>
-          <span v-if="studio.activeThread" class="title-edit-actions">
+          <span v-if="studio.activeThread && studio.canRenameActiveThread" class="title-edit-actions">
             <button
               type="button"
               class="title-edit-btn"
-        :title="shortcutTitle('thread.rename', tr('重命名会话'))"
+              :title="shortcutTitle('thread.rename', tr('重命名会话'))"
               @click="startRename"
             >
               <Pencil :size="12" />
             </button>
             <button
+              v-if="activeThreadIsOwn"
               type="button"
               class="title-edit-btn"
               :title="tr('让 AI 重新总结会话标题')"
@@ -618,6 +755,55 @@ function toggleLens(id: CanvasLens) {
           </span>
         </div>
       </div>
+
+      <!-- Desktop Share Trigger right next to [Directory · Title] capsule -->
+      <button
+        v-if="showThreadContext && studio.activeThread && !editingTitle"
+        ref="shareAnchorEl"
+        type="button"
+        class="top-share-pill"
+        :class="{ open: sharePopOpen, shared: activeShareAvatars.length > 0 }"
+        data-native-no-drag="true"
+        :title="activeThreadIsOwn ? tr('共享对话') : tr('查看共享成员')"
+        :aria-label="activeThreadIsOwn ? tr('共享对话') : tr('查看共享成员')"
+        aria-haspopup="dialog"
+        :aria-expanded="sharePopOpen"
+        @click="toggleSharePop"
+      >
+        <span v-if="activeShareAvatars.length > 0" class="avatar-stack">
+          <MemberAvatar
+            v-for="(m, idx) in activeShareAvatars.slice(0, 3)"
+            :key="m.userId || idx"
+            :name="m.name"
+            :username="m.username"
+            :user-id="m.userId"
+            :size="20"
+            ring
+          />
+          <span v-if="activeShareAvatars.length > 3" class="avatar-more mono">+{{ activeShareAvatars.length - 3 }}</span>
+        </span>
+        <Share2 v-else :size="14" />
+      </button>
+
+      <SharePopover
+        v-if="sharePopOpen && studio.activeThread"
+        target-type="thread"
+        :target-id="studio.activeThread.id"
+        :title="studio.activeThread.title"
+        :anchor-el="shareAnchorEl"
+        :readonly="!activeThreadIsOwn"
+        :owner-name="studio.activeThread.ownerName || studio.activeThread.ownerUsername"
+        :owner-user-id="studio.activeThread.ownerUserId"
+        :my-permission="studio.activeThread.sharePermission"
+        :shared-with="activeShareRecipients"
+        :summary="studio.activeThreadSummary"
+        :workspace-id="studio.activeThread.workspaceId"
+        :workspace-name="currentThreadWorkspace?.name"
+        :can-share-workspace="canShareActiveThreadWorkspace"
+        :workspace-already-shared="activeThreadWorkspaceAlreadyShared"
+        @close="sharePopOpen = false"
+        @fork="forkFromSharePopover"
+      />
 
       <!-- Directory Rebind Popover (sibling of .top-context-island so live Kyant backdrop-filter refracts page freely) -->
       <div
@@ -682,6 +868,7 @@ function toggleLens(id: CanvasLens) {
         </button>
         <span class="run-pill-sep" aria-hidden="true" />
         <button
+          v-if="!studio.isActiveThreadReadOnly"
           type="button"
           class="run-pill-stop"
           :disabled="cancellingRun"
@@ -1183,6 +1370,69 @@ function toggleLens(id: CanvasLens) {
 .archived-restore-pill:hover {
   color: var(--accent-color);
   background: var(--glass-pill-bg-hover);
+}
+
+.top-share-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--ui-control-h);
+  height: var(--ui-control-h);
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-topbar-island-bg);
+  background-clip: padding-box;
+  box-shadow: var(--glass-seg-track-shadow);
+  backdrop-filter: var(--glass-blur-pill);
+  -webkit-backdrop-filter: var(--glass-blur-pill);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  flex-shrink: 0;
+  transition: background 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 170ms var(--ease-liquid);
+}
+.top-share-pill:hover,
+.top-share-pill.open {
+  background: var(--glass-pill-bg-hover);
+  box-shadow: var(--glass-pill-shadow-hover);
+  color: var(--accent-color);
+}
+.top-share-pill.shared {
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--accent-color) 24%, transparent);
+}
+.avatar-stack {
+  display: inline-flex;
+  align-items: center;
+}
+.avatar-stack > :deep(.member-avatar) + :deep(.member-avatar) {
+  margin-left: -6px;
+}
+.avatar-more {
+  margin-left: 3px;
+  font-size: var(--ui-font-meta);
+  font-weight: 600;
+  color: var(--accent-color);
+}
+.mobile-share-row {
+  gap: 8px;
+  font-weight: 560;
+}
+.mobile-share-row.active .mobile-share-ic {
+  color: var(--accent-color);
+}
+.mobile-share-ic {
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  flex-shrink: 0;
+}
+.mobile-share-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-share-panel {
+  padding: 4px 2px 2px;
 }
 
 .reconn-tag {

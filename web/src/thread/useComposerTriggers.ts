@@ -1,6 +1,7 @@
 import { t as tr } from '@/i18n'
 import { computed, nextTick, ref, watch, type ComputedRef, type Ref } from 'vue'
-import type { Agent, ThreadView } from '@/kernel/types'
+import type { Agent, SlashCommand, ThreadView } from '@/kernel/types'
+import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 
 export function isSlashCommand(text: string): boolean {
@@ -43,6 +44,7 @@ export function useComposerTriggers(options: {
   closeOpenMenu: () => void
 }) {
   const studio = useStudioStore()
+  const auth = useAuthStore()
   const { draft, textareaEl, drawerOpen, activeThread, currentAgent, hasAttachments } = options
 
   const slashAgentId = computed(() => {
@@ -50,12 +52,24 @@ export function useComposerTriggers(options: {
     if (thread?.kind === 'group' && thread.groupMembers?.length) return thread.groupHostId || thread.groupMembers[0]
     return currentAgent.value?.id || ''
   })
-  const slashCommands = computed(() => studio.agentMetaFor(slashAgentId.value)?.commands || [])
+  const builtinSlashCommands = computed<SlashCommand[]>(() => [
+    {
+      name: 'btw',
+      description: tr('私密旁路提问（仅自己可见，不写入主对话）'),
+      inputHint: tr('问题'),
+    },
+  ])
+  const slashCommands = computed<SlashCommand[]>(() => studio.agentMetaFor(slashAgentId.value)?.commands || [])
   const slashDismissed = ref(false)
   const slashActiveIdx = ref(0)
 
   const slashOpen = computed(() => !drawerOpen.value && !slashDismissed.value && /^\/[^\s/]*$/u.test(draft.value))
   const slashQuery = computed(() => (slashOpen.value ? draft.value.slice(1).toLowerCase() : ''))
+  const btwCommand = computed<string | undefined>(() => {
+    const match = /^\/btw(?:\s+([\s\S]*))?$/i.exec(draft.value.trimStart())
+    if (!match) return undefined
+    return (match[1] || '').trim()
+  })
   const agendaCommand = computed(() => {
     if (hasAttachments.value) return
     const match = /^\/(日程|agenda)\s+([\s\S]*)$/i.exec(draft.value)
@@ -64,6 +78,7 @@ export function useComposerTriggers(options: {
     }
   })
   const slashInputHint = computed(() => {
+    if (btwCommand.value !== undefined) return tr('回车打开私密旁路提问（不写入对话）')
     if (agendaCommand.value !== undefined) return tr('回车交给小明安排')
     if (slashOpen.value && draft.value === '/' && !slashCommands.value.length) {
       return studio.probingAgent ? tr('正在获取命令…') : tr('未获取到命令列表，仍可直接输入 /命令')
@@ -79,10 +94,23 @@ export function useComposerTriggers(options: {
   const filteredSlashCommands = computed(() => {
     const q = slashQuery.value
     const list = slashCommands.value
-    if (!q) return list
-    const matches = list.filter(
+    if (!q) {
+      const existing = new Set(list.map((c) => c.name.toLowerCase()))
+      const extras = builtinSlashCommands.value.filter((c) => !existing.has(c.name.toLowerCase()))
+      return [...list, ...extras]
+    }
+    const builtins = builtinSlashCommands.value.filter(
       (c) => c.name.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q),
     )
+    const builtinNames = new Set(builtins.map((c) => c.name.toLowerCase()))
+    const matches = [
+      ...builtins,
+      ...list.filter(
+        (c) =>
+          !builtinNames.has(c.name.toLowerCase()) &&
+          (c.name.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q)),
+      ),
+    ]
     const rank = (name: string) => (name === q ? 0 : name.startsWith(q) ? 1 : 2)
     return matches.sort((left, right) => rank(left.name.toLowerCase()) - rank(right.name.toLowerCase()))
   })
@@ -189,7 +217,19 @@ export function useComposerTriggers(options: {
   })
 
   const filteredMentionAgents = computed(() => {
-    const list = studio.agents.filter((a) => a.enabled !== false)
+    const shared = studio.isActiveThreadShared
+    const isAdmin = auth.user?.role === 'admin'
+    const allowed = auth.user?.allowedAgents
+    const allowAll = !Array.isArray(allowed) || allowed.length === 0 || allowed.includes('*')
+    const list = studio.agents.filter((a) => {
+      if (a.enabled === false) return false
+      if (shared) {
+        if (a.backend === 'isolated' || a.id.startsWith('isolated-') || Boolean(a.sandboxId)) return false
+        if (a.adminOnly && !isAdmin) return false
+        if (!isAdmin && !allowAll && !allowed.includes(a.id)) return false
+      }
+      return true
+    })
     const q = mentionMatch.value?.query || ''
     if (!q) return list
     return list.filter(
@@ -303,6 +343,7 @@ export function useComposerTriggers(options: {
     slashActiveIdx,
     slashOpen,
     slashQuery,
+    btwCommand,
     agendaCommand,
     slashInputHint,
     filteredSlashCommands,

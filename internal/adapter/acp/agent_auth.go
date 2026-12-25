@@ -446,7 +446,7 @@ func (a *Adapter) beginAuthChange(binding, agentID string) (func(), error) {
 	a.mu.Unlock()
 	for _, conn := range retired {
 		if a.policy != nil {
-			a.policy.CancelThreadApprovals(conn.tc.UserID, conn.threadID)
+			a.policy.CancelThreadApprovals(conn.policyUserID(), conn.threadID)
 		}
 		conn.close()
 	}

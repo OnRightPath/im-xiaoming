@@ -24,6 +24,7 @@ import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
 const props = defineProps<{
   pick: PointPick | null
   busy?: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -126,15 +127,18 @@ function glyphIcon(g: SymbolGlyph) {
 }
 
 function openInput() {
+  if (props.readOnly) return
   expanded.value = true
   void nextTick(() => inputEl.value?.focus())
 }
 
 function submitSymbol(action: SymbolAction) {
+  if (props.readOnly) return
   emit('commit', { intent: action.intent, note: action.prompt })
 }
 
 function submitNote(applyNow = false) {
+  if (props.readOnly) return
   const text = note.value.trim()
   if (!text) return
   emit('commit', { intent: 'edit', note: text, applyNow })
@@ -161,61 +165,63 @@ function onNoteKeydown(e: KeyboardEvent) {
       @pointerdown.stop
       @mousedown.stop
     >
-      <template v-if="!expanded">
-        <!-- ✂ 标删（红色删除线，交 AI 处理） -->
-        <button
-          type="button"
-          class="sym-btn danger"
-          :title="tr('✂ 标删（压红删除线，随批注交 AI 清理）')"
-          :aria-label="tr('标删')"
-          :disabled="busy"
-          @click="guardClick(() => emit('commit', { intent: 'delete', note: tr('删除此处') }))"
-        >
-          <Scissors :size="14" />
-        </button>
+      <template v-if="!expanded || readOnly">
+        <template v-if="!readOnly">
+          <!-- ✂ 标删（红色删除线，交 AI 处理） -->
+          <button
+            type="button"
+            class="sym-btn danger"
+            :title="tr('✂ 标删（压红删除线，随批注交 AI 清理）')"
+            :aria-label="tr('标删')"
+            :disabled="busy"
+            @click="guardClick(() => emit('commit', { intent: 'delete', note: tr('删除此处') }))"
+          >
+            <Scissors :size="14" />
+          </button>
 
-        <!-- ⚡✂ 免 AI 0.1s 直删 -->
-        <button
-          v-if="pick.canDirectDelete"
-          type="button"
-          class="sym-btn ok"
-          :title="tr('⚡ 直删（不唤醒 AI，0.1 秒直接删掉此段）')"
-          :aria-label="tr('直删')"
-          :disabled="busy"
-          @click="guardClick(() => emit('directDelete'))"
-        >
-          <Zap :size="14" />
-        </button>
+          <!-- ⚡✂ 免 AI 0.1s 直删 -->
+          <button
+            v-if="pick.canDirectDelete"
+            type="button"
+            class="sym-btn ok"
+            :title="tr('⚡ 直删（不唤醒 AI，0.1 秒直接删掉此段）')"
+            :aria-label="tr('直删')"
+            :disabled="busy"
+            @click="guardClick(() => emit('directDelete'))"
+          >
+            <Zap :size="14" />
+          </button>
 
-        <span v-if="pick.symbolActions?.length" class="sym-sep" aria-hidden="true" />
+          <span v-if="pick.symbolActions?.length" class="sym-sep" aria-hidden="true" />
 
-        <!-- 各 Surface 自带的约定俗成符号（→← 精简 / ←→ 展开 / A↑ / ↔ / 🎨 / ≡） -->
-        <button
-          v-for="act in pick.symbolActions || []"
-          :key="act.id"
-          type="button"
-          class="sym-btn"
-          :title="act.tooltip"
-          :aria-label="act.tooltip"
-          :disabled="busy"
-          @click="guardClick(() => submitSymbol(act))"
-        >
-          <component :is="glyphIcon(act.glyph)" :size="14" />
-        </button>
+          <!-- 各 Surface 自带的约定俗成符号（→← 精简 / ←→ 展开 / A↑ / ↔ / 🎨 / ≡） -->
+          <button
+            v-for="act in pick.symbolActions || []"
+            :key="act.id"
+            type="button"
+            class="sym-btn"
+            :title="act.tooltip"
+            :aria-label="act.tooltip"
+            :disabled="busy"
+            @click="guardClick(() => submitSymbol(act))"
+          >
+            <component :is="glyphIcon(act.glyph)" :size="14" />
+          </button>
 
-        <span class="sym-sep" aria-hidden="true" />
+          <span class="sym-sep" aria-hidden="true" />
 
-        <!-- ✎ 定制批注 -->
-        <button
-          type="button"
-          class="sym-btn accent"
-          :title="tr('✎ 写一句定制修改批注')"
-          :aria-label="tr('批注')"
-          :disabled="busy"
-          @click="guardClick(openInput)"
-        >
-          <PenLine :size="13.5" />
-        </button>
+          <!-- ✎ 定制批注 -->
+          <button
+            type="button"
+            class="sym-btn accent"
+            :title="tr('✎ 写一句定制修改批注')"
+            :aria-label="tr('批注')"
+            :disabled="busy"
+            @click="guardClick(openInput)"
+          >
+            <PenLine :size="13.5" />
+          </button>
+        </template>
 
         <!-- ✦ 不明白 → 送白板讲透 -->
         <button

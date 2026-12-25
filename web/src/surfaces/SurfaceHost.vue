@@ -59,6 +59,7 @@ const MonitorSurface = defineAsyncComponent(() => import('./MonitorSurface.vue')
 const SpreadsheetSurface = defineAsyncComponent(() => import('./SpreadsheetSurface.vue'))
 const TerminalSurface = defineAsyncComponent(() => import('./TerminalSurface.vue'))
 const WebSurface = defineAsyncComponent(() => import('./WebSurface.vue'))
+const ShareSummaryCard = defineAsyncComponent(() => import('@/thread/ShareSummaryCard.vue'))
 
 const studio = useStudioStore()
 const patchTurn = computed(() => studio.activePatchId
@@ -69,14 +70,14 @@ const scratch = useScratchStore()
 
 const directory = useCanvasDirectory()
 const {
-  currentDir, entries, dirOpen, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
+  currentDir, entries, dirOpen, dirReadOnly, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
   uploadProgress, uploadingMeta, uploadFiles, cancelUpload,
 } = directory
 const {
   content: fileContent, kind: fileKind, rawUrl: fileRawUrl, previewUrl: filePreviewUrl,
-  fileSize, fileFormat, docxDoc, archiveListing, fileWorkspaceId, targetLine, positionWarning,
+  fileSize, fileFormat, docxDoc, archiveListing, fileWorkspaceId, fileOwnerUserId, targetLine, positionWarning,
   fileError, loadingFile, saving, baseVersion, hasInlineContent, preferSource, aiUpdatedBadge,
-  isWebArtifact, isTextSpreadsheet, isReadOnlyExternal, openFileInternal, handleDirectEdit,
+  isWebArtifact, isTextSpreadsheet, isReadOnly, openFileInternal, handleDirectEdit,
   clearFile, fileGeneration, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
 } = useCanvasFile(directory)
 const drawerMenuOpen = ref(false)
@@ -87,6 +88,25 @@ let workspaceVersion = 0
 const createMode = ref<null | 'file' | 'dir'>(null)
 const newPath = ref('')
 const reopenNote = ref('')
+
+const activeScopeOwnerUserId = computed(() => studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId)
+const activeScopeThreadId = computed(() => {
+  const isThreadOnly = Boolean(
+    studio.activeWorkspace?.threadOnlyShare ||
+    (studio.activeThread?.shareSource === 'thread' && !studio.activeWorkspaceOwnerUserId),
+  )
+  return isThreadOnly && studio.activeThread?.id ? studio.activeThread.id : undefined
+})
+const isDrawerReadOnly = computed(() => Boolean(studio.isActiveCanvasReadOnly || dirReadOnly.value))
+const isCanvasReadOnly = computed(() => isReadOnly.value)
+const activeWorkspaceOwnerName = computed(() => studio.activeWorkspace?.ownerName || '')
+const showWorkspaceSummary = computed(() =>
+  Boolean(
+    studio.activeWorkspace &&
+    !studio.activeWorkspace.threadOnlyShare &&
+    (studio.activeWorkspaceSummary || studio.activeWorkspaceOwnerUserId),
+  ),
+)
 
 onErrorCaptured((err) => {
   const msg = err instanceof Error ? err.message : String(err || tr("未知渲染错误"))
@@ -100,7 +120,8 @@ const activeFileName = computed(() => {
   return parts[parts.length - 1] || studio.activeFilePath
 })
 const quickFiles = computed(() => entries.value.filter((e) => !e.isDir).slice(0, 4))
-const fileDownloadHref = (path: string) => fileDownloadUrl(studio.activeWorkspace?.id || '', path)
+const fileDownloadHref = (path: string) =>
+  fileDownloadUrl(studio.activeWorkspace?.id || '', path, activeScopeOwnerUserId.value, activeScopeThreadId.value)
 const activeDownloadHref = computed(() => appendDownloadParam(fileRawUrl.value))
 const unregisterSurfaceDirtyGuard = registerDirtyGuard(() =>
   draftDirty.value || creating.value || uploading.value,
@@ -136,7 +157,7 @@ const focusedAnchor = computed(
 
 async function handleDirectDelete() {
   const pick = pointing.activePick.value
-  if (!pick || pick.target.kind !== 'text' || isReadOnlyExternal.value) return
+  if (!pick || pick.target.kind !== 'text' || isCanvasReadOnly.value) return
   const next = deleteDirectTextTarget(fileContent.value, pick.target)
   if (next === null) return
   pointing.activePick.value = null
@@ -144,6 +165,7 @@ async function handleDirectDelete() {
 }
 
 async function handlePickCommit(payload: { intent: PointIntent; note: string; applyNow?: boolean }) {
+  if (isCanvasReadOnly.value) return
   const pick = pointing.activePick.value
   if (!pick) return
   const created = await pointing.createAnchorFromPick(pick, payload.intent, payload.note)
@@ -184,6 +206,7 @@ async function handleSaveScratch() {
 }
 
 async function handleReopenFocused() {
+  if (isCanvasReadOnly.value) return
   const anc = focusedAnchor.value
   if (!anc) return
   await pointing.reopenAnchor(anc.id, reopenNote.value.trim() || undefined)
@@ -191,7 +214,9 @@ async function handleReopenFocused() {
 }
 
 async function submitCreate() {
+  if (isDrawerReadOnly.value) return
   const wsId = studio.activeWorkspace?.id
+  const ownerUserId = activeScopeOwnerUserId.value
   const mode = createMode.value
   const raw = newPath.value.trim().replace(/^\/+/, '').replace(/^\.\//, '').replace(/\/{2,}/g, '/').replace(/\/+$/, '')
   if (!wsId || !mode || !raw || creating.value) return
@@ -205,7 +230,11 @@ async function submitCreate() {
     const target = dir ? `${dir}/${raw}` : raw
     fileError.value = ''
     if (mode === 'dir') {
-      await dispatchCommand('workspace.dir.create', { workspaceId: wsId, path: target })
+      await dispatchCommand('workspace.dir.create', {
+        workspaceId: wsId,
+        path: target,
+        ...(ownerUserId ? { ownerUserId } : {}),
+      })
       if (!current()) return
       await loadDir(dir)
     } else {
@@ -216,7 +245,7 @@ async function submitCreate() {
       }
       let existsRemotely = false
       try {
-        await queryFile(wsId, target)
+        await queryFile(wsId, target, undefined, { ownerUserId })
         existsRemotely = true
       } catch (e) {
         // The API returns the OS stat error in its JSON response.
@@ -227,7 +256,12 @@ async function submitCreate() {
         fileError.value = tr("文件已存在，请更换名称：{0}", [target])
         return
       }
-      await dispatchCommand('workspace.file.write', { workspaceId: wsId, path: target, content: '' })
+      await dispatchCommand('workspace.file.write', {
+        workspaceId: wsId,
+        path: target,
+        content: '',
+        ...(ownerUserId ? { ownerUserId } : {}),
+      })
       if (!current()) return
       await loadDir(dir)
       if (!current()) return
@@ -244,12 +278,14 @@ async function submitCreate() {
 }
 
 async function removeFile(item: FileNode) {
+  if (isDrawerReadOnly.value) return
   const wsId = studio.activeWorkspace?.id
+  const ownerUserId = activeScopeOwnerUserId.value
   if (!wsId) return
   if (!window.confirm(tr("删除「{0}」？删除后可短时撤销。", [item.name]))) return
   const version = workspaceVersion
   const epoch = studio.sessionEpoch
-  const input = { workspaceId: wsId, path: item.path }
+  const input = { workspaceId: wsId, path: item.path, ...(ownerUserId ? { ownerUserId } : {}) }
   try {
     const result = await dispatchCommand<{token: string; journalFailed: boolean}>('workspace.file.trash', input)
     if (epoch !== studio.sessionEpoch) return
@@ -312,7 +348,7 @@ let unregisterApplyShortcut: (() => void) | null = null
 
 onMounted(() => {
   unregisterApplyShortcut = registerCommand('canvas.apply', () => {
-    if (stage.activeSpoke === 'canvas' && stage.canvasLens === 'files'
+    if (!isCanvasReadOnly.value && stage.activeSpoke === 'canvas' && stage.canvasLens === 'files'
       && pointing.openAnchors.value.length && !pointing.activePick.value) {
       void pointing.applyOpenBatch()
     }
@@ -383,7 +419,7 @@ onBeforeUnmount(() => {
         <span v-if="pointing.notice.value" class="host-toast">{{ pointing.notice.value }}</span>
         <span v-if="pointing.batchError.value" class="host-toast err">{{ pointing.batchError.value }}</span>
 
-        <button v-if="showingWeb" type="button" class="inspect-toggle"
+        <button v-if="showingWeb && !isCanvasReadOnly" type="button" class="inspect-toggle"
           :aria-pressed="inspect" :class="{ active: inspect || before }"
           :title="before ? tr('预览') : tr('正常浏览交互（按住 Alt 可临时点选元素）')"
           @click="before ? compareWeb() : inspect = !inspect">
@@ -401,10 +437,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <TaskReview v-if="stage.canvasLens === 'files' && stage.taskSession && stage.taskSession.workspaceId === studio.activeWorkspaceId"
+    <TaskReview v-if="!isCanvasReadOnly && stage.canvasLens === 'files' && stage.taskSession && stage.taskSession.workspaceId === studio.activeWorkspaceId"
       :key="stage.taskSession.episode.id" :session="stage.taskSession" :saving="saving" :line="targetLine || undefined"
       :path="studio.activeFilePath"
-      :version="!isReadOnlyExternal && !draftDirty && !loadingFile && hasInlineContent && !showingWeb ? baseVersion : undefined" />
+      :version="!isCanvasReadOnly && !draftDirty && !loadingFile && hasInlineContent && !showingWeb ? baseVersion : undefined" />
     <div v-if="draftConflict && stage.canvasLens === 'files'" class="upload-warning" role="alert">
       <span>{{ tr('已恢复草稿。磁盘内容已变化，请对照阅读后再保存。') }}</span>
       <button type="button" class="btn btn-sm" :disabled="saving" @click="acceptBaseVersion">{{ tr('已核对，继续编辑') }}</button>
@@ -426,10 +462,10 @@ onBeforeUnmount(() => {
       <div
         v-if="stage.canvasLens === 'files'"
         class="files-stage-wrap"
-        :class="{ 'drag-over': dragOver }"
-        @dragover.prevent="dragOver = true"
+        :class="{ 'drag-over': dragOver && !isDrawerReadOnly }"
+        @dragover.prevent="!isDrawerReadOnly && (dragOver = true)"
         @dragleave="dragOver = false"
-        @drop.prevent="(e) => { dragOver = false; uploadFiles(e.dataTransfer?.files || null) }"
+        @drop.prevent="(e) => { dragOver = false; if (!isDrawerReadOnly) uploadFiles(e.dataTransfer?.files || null) }"
       >
         <aside v-if="dirOpen || !studio.activeFilePath" class="file-drawer">
           <div class="drawer-bar">
@@ -440,7 +476,17 @@ onBeforeUnmount(() => {
               {{ currentDir || studio.activeWorkspace?.name || tr("工作区") }}
             </span>
 
-            <div ref="drawerMenuAnchorEl" class="drawer-menu-anchor">
+            <button
+              v-if="isDrawerReadOnly"
+              type="button"
+              class="icon-btn drawer-refresh-btn"
+              :title="tr('刷新目录')"
+              :aria-label="tr('刷新目录')"
+              @click="refreshDirFromMenu"
+            >
+              <RefreshCw :size="13" />
+            </button>
+            <div v-else ref="drawerMenuAnchorEl" class="drawer-menu-anchor">
               <button
                 type="button"
                 class="icon-btn"
@@ -471,10 +517,10 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <input ref="uploadInputEl" type="file" multiple class="sr-only" @change="(e) => uploadFiles((e.target as HTMLInputElement).files)" />
+            <input v-if="!isDrawerReadOnly" ref="uploadInputEl" type="file" multiple class="sr-only" @change="(e) => uploadFiles((e.target as HTMLInputElement).files)" />
           </div>
 
-          <div v-if="createMode" class="create-row">
+          <div v-if="createMode && !isDrawerReadOnly" class="create-row">
             <input
               v-model="newPath"
               class="field create-field"
@@ -520,7 +566,7 @@ onBeforeUnmount(() => {
               >
                 <Download :size="12" />
               </a>
-              <button type="button" class="entry-del" :title="tr('删除')" :aria-label="tr('删除')" @click.stop="removeFile(item)">
+              <button v-if="!isDrawerReadOnly" type="button" class="entry-del" :title="tr('删除')" :aria-label="tr('删除')" @click.stop="removeFile(item)">
                 <Trash2 :size="11.5" />
               </button>
             </div>
@@ -529,6 +575,16 @@ onBeforeUnmount(() => {
         </aside>
 
         <div class="active-surface">
+          <div v-if="showWorkspaceSummary && studio.activeWorkspace" class="ws-summary-wrap">
+            <ShareSummaryCard
+              target-type="workspace"
+              :target-id="studio.activeWorkspace.id"
+              :owner-user-id="studio.activeWorkspaceOwnerUserId"
+              :summary="studio.activeWorkspaceSummary"
+              :is-owner="!studio.activeWorkspaceOwnerUserId"
+              :owner-name="activeWorkspaceOwnerName"
+            />
+          </div>
           <div v-if="fileError" class="surface-msg err">
             <span>{{ fileError }}</span>
             <div v-if="activeDownloadHref || canReload" class="surface-msg-actions">
@@ -575,8 +631,9 @@ onBeforeUnmount(() => {
             v-else-if="showingWeb"
             ref="webPreview"
             embedded
-            :inspect="inspect"
+            :inspect="inspect && !isCanvasReadOnly"
             :before="before"
+            :read-only="isCanvasReadOnly"
             :file-path="studio.activeFilePath"
             :content="fileContent"
             :anchors="pointing.fileAnchors.value"
@@ -604,7 +661,7 @@ onBeforeUnmount(() => {
             :before-content="pointing.beforeContent.value"
             :show-inline-diff="pointing.showInlineDiff.value"
             :target-line="targetLine"
-            :read-only="isReadOnlyExternal"
+            :read-only="isCanvasReadOnly"
             :saving="saving"
             :save-blocked="draftConflict"
             @pick="(p) => { pointing.focusedAnchorId.value = ''; pointing.activePick.value = p }"
@@ -624,7 +681,8 @@ onBeforeUnmount(() => {
             :document-model="docxDoc"
             :raw-url="fileRawUrl"
             :preview-url="filePreviewUrl"
-            :read-only="isReadOnlyExternal"
+            :read-only="isCanvasReadOnly"
+            :owner-user-id="fileOwnerUserId"
             @pick="(p) => { pointing.focusedAnchorId.value = ''; pointing.activePick.value = p }"
             @dirty="draftDirty = $event"
             @updated="(doc) => { docxDoc = doc }"
@@ -647,6 +705,7 @@ onBeforeUnmount(() => {
             :format="fileFormat"
             :file-size="fileSize"
             :anchors="pointing.fileAnchors.value"
+            :enable-pointing="fileKind === 'pdf' || fileKind === 'office' || !isCanvasReadOnly"
             @pick="(p) => { pointing.focusedAnchorId.value = ''; pointing.activePick.value = p }"
             @focus-anchor="(id) => (pointing.focusedAnchorId.value = id)"
           />
@@ -664,37 +723,39 @@ onBeforeUnmount(() => {
             </div>
             <div class="av-quote">{{ focusedAnchor.quote }}</div>
             <div class="av-note">{{ focusedAnchor.note }}</div>
-            <div v-if="focusedAnchor.status === 'resolved'" class="av-ops">
-              <button type="button" class="btn btn-primary btn-sm" @click="pointing.acceptAnchor(focusedAnchor.id)">
-                <Check :size="12" />
-                <span>{{ tr("接受") }}</span>
-              </button>
-              <button type="button" class="btn btn-outline btn-sm" :disabled="!focusedAnchor.snapshotId || pointing.running.value" @click="pointing.rollbackSnapshot(focusedAnchor.snapshotId)">
-                <RotateCcw :size="12" />
-                <span>{{ tr("撤回本批") }}</span>
-              </button>
-              <input
-                v-model="reopenNote"
-                class="av-input"
-                :placeholder="tr('不满意？补充要求回车再指…')"
-                @keydown.enter="handleEnterKey($event, handleReopenFocused)"
-              />
-            </div>
-            <div v-else class="av-ops">
-              <button
-                type="button"
-                class="btn btn-primary btn-sm"
-                :disabled="pointing.running.value"
-                @click="pointing.applyOpenBatch([focusedAnchor])"
-              >
-                <Send :size="12" />
-                <span>{{ tr("立刻改这处") }}</span>
-              </button>
-              <button type="button" class="btn btn-ghost btn-sm" @click="pointing.deleteAnchor(focusedAnchor.id)">
-                <Trash2 :size="12" />
-                <span>{{ tr("移除") }}</span>
-              </button>
-            </div>
+            <template v-if="!isCanvasReadOnly">
+              <div v-if="focusedAnchor.status === 'resolved'" class="av-ops">
+                <button type="button" class="btn btn-primary btn-sm" @click="pointing.acceptAnchor(focusedAnchor.id)">
+                  <Check :size="12" />
+                  <span>{{ tr("接受") }}</span>
+                </button>
+                <button type="button" class="btn btn-outline btn-sm" :disabled="!focusedAnchor.snapshotId || pointing.running.value" @click="pointing.rollbackSnapshot(focusedAnchor.snapshotId)">
+                  <RotateCcw :size="12" />
+                  <span>{{ tr("撤回本批") }}</span>
+                </button>
+                <input
+                  v-model="reopenNote"
+                  class="av-input"
+                  :placeholder="tr('不满意？补充要求回车再指…')"
+                  @keydown.enter="handleEnterKey($event, handleReopenFocused)"
+                />
+              </div>
+              <div v-else class="av-ops">
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="pointing.running.value"
+                  @click="pointing.applyOpenBatch([focusedAnchor])"
+                >
+                  <Send :size="12" />
+                  <span>{{ tr("立刻改这处") }}</span>
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" @click="pointing.deleteAnchor(focusedAnchor.id)">
+                  <Trash2 :size="12" />
+                  <span>{{ tr("移除") }}</span>
+                </button>
+              </div>
+            </template>
           </div>
 
           <ExecutionDock
@@ -707,6 +768,7 @@ onBeforeUnmount(() => {
             :running="pointing.running.value"
             :has-inline-diff="pointing.beforeContent.value !== null"
             :show-inline-diff="pointing.showInlineDiff.value"
+            :read-only="isCanvasReadOnly"
             @focus="(id) => (pointing.focusedAnchorId.value = id)"
             @apply-all="pointing.applyOpenBatch()"
             @accept-all="pointing.acceptAllResolved()"
@@ -723,6 +785,8 @@ onBeforeUnmount(() => {
         :turn-id="patchTurn.id"
         :thread-id="patchTurn.threadId"
         :workspace-id="studio.activeWorkspace.id"
+        :read-only="isCanvasReadOnly"
+        :owner-user-id="activeScopeOwnerUserId"
         @close="studio.activePatchId = ''"
       />
       <DiffSurface v-else-if="stage.canvasLens === 'diff'" />
@@ -734,6 +798,7 @@ onBeforeUnmount(() => {
       v-if="pointing.activePick.value"
       :pick="pointing.activePick.value"
       :busy="pointing.running.value"
+      :read-only="isCanvasReadOnly"
       @close="pointing.activePick.value = null"
       @commit="handlePickCommit"
       @direct-delete="handleDirectDelete"
@@ -1089,6 +1154,10 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
+}
+.ws-summary-wrap {
+  padding: 6px 16px 4px;
+  flex-shrink: 0;
 }
 .surface-msg {
   flex: 1;

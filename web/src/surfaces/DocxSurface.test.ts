@@ -54,3 +54,25 @@ it('publishes only the latest Word render after removing unsafe markup', async (
     vi.unstubAllGlobals()
   }
 })
+
+it('forwards ownerUserId on collaborative docx edits and blocks editing in readOnly mode', async () => {
+  const documentModel = { version: 'v1', blocks: [{ id: 'p-0', text: 'original' }] }
+  vi.mocked(dispatchCommand).mockReset().mockResolvedValueOnce({ document: { version: 'v2', blocks: [{ id: 'p-0', text: 'updated' }] } })
+  const wrapper = mount(DocxSurface, { props: { workspaceId: 'ws-shared', ownerUserId: 19, filePath: 'plan.docx', documentModel } })
+  try {
+    await wrapper.get('.blk-view').trigger('dblclick')
+    await wrapper.get('textarea').setValue('updated')
+    await wrapper.get('.blk-ops .btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommand).toHaveBeenCalledWith('docx.apply_edits', expect.objectContaining({
+      workspaceId: 'ws-shared', ownerUserId: 19, path: 'plan.docx', version: 'v1',
+    }))
+
+    await wrapper.setProps({ readOnly: true })
+    expect(wrapper.find('.blk-edit-btn').exists()).toBe(false)
+    await wrapper.get('.blk-view').trigger('dblclick')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})

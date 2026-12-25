@@ -55,6 +55,57 @@ func (r *Runtime) agentRoster(tc *tenant.Context, th *projection.ThreadView, all
 	return out
 }
 
+// resolveSharedMentions parses explicit @agent mentions in a shared thread against ALL
+// enabled agents (plus isolated aliases), rejecting any isolated or disallowed/adminOnly
+// mention with policy.ErrAgentDenied BEFORE persisting the message.
+func (r *Runtime) resolveSharedMentions(actorTC *tenant.Context, th *projection.ThreadView, prompt string) ([]*store.AgentRecord, error) {
+	if IsSlashCommand(prompt) || !strings.ContainsAny(prompt, "@＠") {
+		return nil, nil
+	}
+	if len(grouprouting.IsolatedMentions(prompt)) > 0 {
+		return nil, policy.ErrAgentDenied
+	}
+	if r.control == nil {
+		return nil, nil
+	}
+	all, err := r.control.ListAgents()
+	if err != nil {
+		return nil, err
+	}
+	// Include ALL enabled agents and ALL isolated agents so disallowed/adminOnly/isolated
+	// mentions are caught and rejected with 403 rather than silently falling back to human-only.
+	var candidates []*store.AgentRecord
+	byID := make(map[string]*store.AgentRecord, len(all))
+	for _, ag := range all {
+		if ag != nil && (ag.Enabled || ag.IsIsolated()) {
+			byID[ag.ID] = ag
+		}
+	}
+	if th != nil && th.Kind == "group" {
+		for _, id := range th.GroupMembers {
+			if ag := byID[id]; ag != nil {
+				candidates = append(candidates, ag)
+				delete(byID, id)
+			}
+		}
+	}
+	for _, ag := range all {
+		if ag != nil && byID[ag.ID] != nil {
+			candidates = append(candidates, ag)
+		}
+	}
+	matched := matchMentionedAgents(prompt, candidates)
+	for _, ag := range matched {
+		if ag.IsIsolated() {
+			return nil, fmt.Errorf("%w: isolated agent cannot run in shared thread", policy.ErrAgentDenied)
+		}
+		if !r.isAgentCallable(actorTC, ag) {
+			return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, ag.ID)
+		}
+	}
+	return matched, nil
+}
+
 func (r *Runtime) resolveTargetAgents(tc *tenant.Context, th *projection.ThreadView, prompt string) ([]*store.AgentRecord, error) {
 	targets, err := r.selectAgents(tc, th, prompt)
 	if err != nil {

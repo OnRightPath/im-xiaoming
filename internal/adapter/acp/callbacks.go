@@ -227,7 +227,7 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	c.stateMu.RLock()
 	t := c.turn
 	c.stateMu.RUnlock()
-	if c.titleOnly || (c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat)) {
+	if c.noHostTools || (c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat)) {
 		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
 	if t != nil && t.req.Profile == actor.ProfileChat {
@@ -249,7 +249,7 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	}
 
 	reqID := uuid.NewString()
-	ch := c.adapter.policy.RegisterApproval(reqID, c.tc.UserID, c.threadID)
+	ch := c.adapter.policy.RegisterApproval(reqID, c.policyUserID(), c.threadID)
 	defer c.adapter.policy.UnregisterApproval(reqID)
 
 	opts := make([]map[string]any, 0, len(req.Options))
@@ -294,7 +294,7 @@ func (c *connClient) ReadTextFile(ctx context.Context, req sdk.ReadTextFileReque
 		return sdk.ReadTextFileResponse{}, err
 	}
 	var content string
-	if !c.tc.IsAdmin() {
+	if !c.tc.IsAdmin() || strings.TrimSpace(c.tc.ScopedWorkspaceRoot) != "" {
 		wsRoot, rel, relErr := resolveTenantWorkspaceRel(c.tc, safePath)
 		if relErr != nil {
 			return sdk.ReadTextFileResponse{}, relErr
@@ -310,10 +310,17 @@ func (c *connClient) ReadTextFile(ctx context.Context, req sdk.ReadTextFileReque
 }
 
 func resolveTenantWorkspaceRel(tc *tenant.Context, safePath string) (string, string, error) {
-	if tc == nil || strings.TrimSpace(tc.WorkspaceRoot) == "" {
+	if tc == nil {
 		return "", "", tenant.ErrPathEscape
 	}
-	wsRoot, err := tenant.ResolveInside(tc.WorkspaceRoot, ".")
+	baseRoot := strings.TrimSpace(tc.WorkspaceRoot)
+	if strings.TrimSpace(tc.ScopedWorkspaceRoot) != "" {
+		baseRoot = strings.TrimSpace(tc.ScopedWorkspaceRoot)
+	}
+	if baseRoot == "" {
+		return "", "", tenant.ErrPathEscape
+	}
+	wsRoot, err := tenant.ResolveInside(baseRoot, ".")
 	if err != nil {
 		return "", "", err
 	}
@@ -458,7 +465,7 @@ func readBoundedTextLinesFromFile(f *os.File, linePtr, limitPtr *int, maxBytes i
 }
 
 func (c *connClient) WriteTextFile(_ context.Context, req sdk.WriteTextFileRequest) (sdk.WriteTextFileResponse, error) {
-	if !c.hostToolsEnabled() {
+	if !c.hostToolsEnabled() || (c.tc != nil && c.tc.ScopedWorkspaceReadOnly) {
 		return sdk.WriteTextFileResponse{}, tenant.ErrForbidden
 	}
 	target := req.Path
@@ -470,7 +477,7 @@ func (c *connClient) WriteTextFile(_ context.Context, req sdk.WriteTextFileReque
 	if err != nil {
 		return sdk.WriteTextFileResponse{}, err
 	}
-	if !c.tc.IsAdmin() {
+	if !c.tc.IsAdmin() || strings.TrimSpace(c.tc.ScopedWorkspaceRoot) != "" {
 		wsRoot, rel, relErr := resolveTenantWorkspaceRel(c.tc, safePath)
 		if relErr != nil {
 			return sdk.WriteTextFileResponse{}, relErr

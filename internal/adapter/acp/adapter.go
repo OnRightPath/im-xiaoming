@@ -16,9 +16,10 @@ import (
 )
 
 type poolKey struct {
-	userID   int64
-	threadID string
-	agentID  string
+	userID      int64 // actor user ID
+	ownerUserID int64 // storage owner user ID (0 when same as userID)
+	threadID    string
+	agentID     string
 }
 
 // Adapter implements actor.Transport using pure ACP 1.0 JSON-RPC over stdio,
@@ -178,17 +179,7 @@ func (a *Adapter) cancelGrace() time.Duration {
 	return d
 }
 
-func (a *Adapter) CancelThread(userID int64, threadID, agentID string) {
-	if a.policy != nil {
-		a.policy.CancelThreadApprovals(userID, threadID)
-	}
-	key := poolKey{userID: userID, threadID: threadID, agentID: agentID}
-	a.mu.Lock()
-	c := a.conns[key]
-	if c != nil {
-		c.retired = true
-	}
-	a.mu.Unlock()
+func (a *Adapter) cancelConn(key poolKey, c *connClient) {
 	if c == nil {
 		return
 	}
@@ -222,12 +213,114 @@ func (a *Adapter) CancelThread(userID int64, threadID, agentID string) {
 	}
 }
 
+func (a *Adapter) CancelThread(userID int64, threadID, agentID string) {
+	if a.policy != nil {
+		a.policy.CancelThreadApprovals(userID, threadID)
+	}
+	type target struct {
+		key poolKey
+		c   *connClient
+	}
+	var targets []target
+	a.mu.Lock()
+	for k, c := range a.conns {
+		if c == nil || k.threadID != threadID {
+			continue
+		}
+		if agentID != "" && k.agentID != agentID {
+			continue
+		}
+		effOwner := k.ownerUserID
+		if effOwner == 0 {
+			effOwner = k.userID
+		}
+		if k.userID == userID || effOwner == userID {
+			c.retired = true
+			targets = append(targets, target{key: k, c: c})
+		}
+	}
+	a.mu.Unlock()
+	for _, t := range targets {
+		a.cancelConn(t.key, t.c)
+	}
+}
+
+// CancelSharedThread cancels active turns and evicts idle pooled ACP connections
+// triggered by actorUserID (or any actor when actorUserID==0) on threadID belonging
+// to ownerUserID (or all threads for ownerUserID when threadID=="").
+// When actorUserID > 0 and only idle connections are evicted, thread approvals are NOT
+// cancelled so an active owner turn's approval is never disrupted.
+func (a *Adapter) CancelSharedThread(ownerUserID, actorUserID int64, threadID, agentID string) {
+	type target struct {
+		key poolKey
+		c   *connClient
+	}
+	var inFlight []target
+	var idle []*connClient
+	a.mu.Lock()
+	for k, c := range a.conns {
+		if c == nil {
+			continue
+		}
+		if threadID != "" && k.threadID != threadID {
+			continue
+		}
+		if agentID != "" && k.agentID != agentID {
+			continue
+		}
+		effOwner := k.ownerUserID
+		if effOwner == 0 {
+			effOwner = k.userID
+		}
+		if effOwner != ownerUserID {
+			continue
+		}
+		if actorUserID > 0 && k.userID != actorUserID {
+			continue
+		}
+		c.retired = true
+		if c.inFlight.Load() == 0 {
+			delete(a.conns, k)
+			idle = append(idle, c)
+		} else {
+			inFlight = append(inFlight, target{key: k, c: c})
+		}
+	}
+	a.mu.Unlock()
+
+	if a.policy != nil && threadID != "" && (actorUserID == 0 || len(inFlight) > 0) {
+		a.policy.CancelThreadApprovals(ownerUserID, threadID)
+	}
+	for _, c := range idle {
+		c.close()
+	}
+	for _, t := range inFlight {
+		a.cancelConn(t.key, t.c)
+	}
+}
+
+// CancelUserConnections cancels and evicts all pooled ACP connections where userID is actor or owner.
+func (a *Adapter) CancelUserConnections(userID int64) {
+	evicted := a.evictConns(func(k poolKey, c *connClient) bool {
+		effOwner := k.ownerUserID
+		if effOwner == 0 {
+			effOwner = k.userID
+		}
+		return k.userID == userID || effOwner == userID
+	})
+	_ = evicted
+}
+
 func (a *Adapter) ResetThread(userID int64, threadID string) {
 	if a.policy != nil {
 		a.policy.CancelThreadApprovals(userID, threadID)
 	}
 	a.evictConns(func(k poolKey, _ *connClient) bool {
-		return k.userID == userID && k.threadID == threadID
+		effOwner := k.ownerUserID
+		if effOwner == 0 {
+			effOwner = k.userID
+		}
+		return (k.userID == userID || effOwner == userID) && k.threadID == threadID
 	})
 }
 

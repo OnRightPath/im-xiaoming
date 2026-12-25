@@ -903,7 +903,7 @@ func TestACP_AcquireConnReservesBeforeEvictIdle(t *testing.T) {
 
 // [T-13] ReadTextFile honors 1-based Line, Limit, empty/EOF/out-of-range, and max byte cap.
 func TestTitleRequestsHaveNoWorkspaceTools(t *testing.T) {
-	client := &connClient{titleOnly: true, tc: testAdminTenant(t), agent: &store.AgentRecord{Backend: "acp"}}
+	client := &connClient{noHostTools: true, tc: testAdminTenant(t), agent: &store.AgentRecord{Backend: "acp"}}
 	require.Empty(t, client.sessionMCPServers())
 	_, err := client.WriteTextFile(t.Context(), sdk.WriteTextFileRequest{Path: "note", Content: "title"})
 	require.ErrorIs(t, err, tenant.ErrForbidden)

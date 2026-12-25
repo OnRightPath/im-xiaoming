@@ -81,6 +81,13 @@ const (
 
 	// Control frame emitted over WebSocket stream when a subscriber must resync.
 	EventControlResync EventKind = "__resync__"
+
+	// Share control frames emitted over WebSocket stream (seq = 0, not persisted to tenant journal).
+	EventShareGranted        EventKind = "share.granted"
+	EventShareUpdated        EventKind = "share.updated"
+	EventShareRevoked        EventKind = "share.revoked"
+	EventShareSummaryUpdated EventKind = "share.summary.updated"
+	EventControlSharedResync EventKind = "__shared_resync__"
 )
 
 // Event is the atomic, immutable unit persisted in a tenant Journal and streamed to clients.
@@ -88,6 +95,7 @@ type Event struct {
 	Seq         uint64          `json:"seq"`
 	ID          string          `json:"id"`
 	Kind        EventKind       `json:"kind"`
+	OwnerUserID int64           `json:"ownerUserId,omitempty"`
 	WorkspaceID string          `json:"workspaceId,omitempty"`
 	ThreadID    string          `json:"threadId,omitempty"`
 	TurnID      string          `json:"turnId,omitempty"`

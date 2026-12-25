@@ -59,6 +59,15 @@ type ApprovalReservation struct {
 	selection   *ProjectSelection
 }
 
+// IsRestrictedApproval reports whether this reservation is an isolated/directory
+// host approval that must never be decided by cross-tenant collaborators.
+func (r *ApprovalReservation) IsRestrictedApproval() bool {
+	if r == nil || r.pending == nil {
+		return false
+	}
+	return r.pending.export != nil || len(r.pending.options) > 0
+}
+
 // SelectProject validates a subset of the frozen manifest before journaling.
 // Only CommitApproval publishes it to the waiting turn.
 func (r *ApprovalReservation) SelectProject(option string, selection *ProjectSelection) error {

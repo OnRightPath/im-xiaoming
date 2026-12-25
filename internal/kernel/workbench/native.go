@@ -13,6 +13,7 @@ import (
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/scheduler"
+	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
 
@@ -24,7 +25,11 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 	if err := s.policy.AuthorizeTurn(r.Tenant, r.Agent.ID, r.Model); err != nil {
 		return nil, err
 	}
-	st, err := s.proj.StateFor(r.Tenant.UserID)
+	ownerUserID := r.OwnerUserID
+	if ownerUserID <= 0 {
+		ownerUserID = r.Tenant.UserID
+	}
+	st, err := s.proj.StateFor(ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -35,6 +40,23 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 	if name == "memory_recent" || name == "workspace_context" {
 		return s.actor.NativeContext(ctx, r, th, st, name == "workspace_context")
 	}
+
+	isShared := r.SharedThread || ownerUserID != r.Tenant.UserID ||
+		(s.shares != nil && s.shares.IsThreadActivelyShared(ownerUserID, th.ID, th.WorkspaceID, th.CreatedSeq))
+	if isShared {
+		switch name {
+		case "scratch_list", "scratch_create", "scratch_update", "scratch_delete",
+			"knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete",
+			"agenda_list", "agenda_create", "agenda_update", "agenda_delete",
+			"schedule_list", "schedule_run", "schedule_delete", "schedule_create", "schedule_update":
+			return nil, tenant.ErrForbidden
+		case "canvas_list", "canvas_annotate", "canvas_annotations", "canvas_annotation_update", "canvas_annotation_delete":
+			if ownerUserID != r.Tenant.UserID && !r.SharedWorkspaceWritable {
+				return nil, tenant.ErrForbidden
+			}
+		}
+	}
+
 	switch name {
 	case "knowledge_list", "knowledge_create", "knowledge_update", "knowledge_delete":
 		return s.nativeKnowledge(r, name, a)
@@ -79,10 +101,10 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 			}
 			if name == "canvas_annotation_delete" {
 				b, _ := json.Marshal(map[string]string{"id": anchor.ID})
-				return s.anchorDelete(r.Tenant, b)
+				return s.anchorDelete(ownerUserID, r.Tenant, b)
 			}
 			b, _ := json.Marshal(map[string]string{"id": anchor.ID, "note": a["note"], "status": anchor.Status})
-			return s.anchorUpdate(r.Tenant, b)
+			return s.anchorUpdate(ownerUserID, r.Tenant, b)
 		}
 		return nil, policy.ErrNotFound
 	case "canvas_list", "canvas_annotate", "canvas_annotations":
@@ -96,7 +118,7 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 					return st.WorkspaceAnnotations(th.WorkspaceID, art.ID), nil
 				}
 				b, _ := json.Marshal(projection.AnchorView{ArtifactID: art.ID, Quote: a["quote"], Note: a["note"]})
-				return s.anchorCreate(r.Tenant, b)
+				return s.anchorCreate(ownerUserID, r.Tenant, b)
 			}
 		}
 		return nil, policy.ErrNotFound

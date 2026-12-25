@@ -1,15 +1,22 @@
 import { computed, reactive, ref, type ComputedRef, type Ref } from 'vue'
 import type { ProjectedState } from '@/kernel/projector'
 import { dispatchCommand } from '@/kernel/protocol'
-import type { ThreadView, WorkspaceView } from '@/kernel/types'
+import type { SharedThreadView, SharedWorkspaceView, ThreadView, WorkspaceView } from '@/kernel/types'
 import { parseTsMs } from '@/utils/formatters'
 import { saveUserPrefs, type UserPrefs } from '@/utils/userPrefs'
+import { parseSharedWsKey, SHARED_THREADS_FILTER_KEY, sharedWsKey } from './shareModule'
 
 interface ThreadListDeps {
   projected: ProjectedState
+  sharedThreads: ComputedRef<SharedThreadView[]>
+  sharedWorkspaceByKey: ComputedRef<Record<string, SharedWorkspaceView>>
   activeThreadId: Ref<string>
   activeWorkspace: ComputedRef<WorkspaceView | null>
+  railFilterWorkspaceId: Ref<string>
   workspaceById: ComputedRef<Record<string, WorkspaceView>>
+  isOwnThread: (t: ThreadView | null | undefined) => boolean
+  isSharedThreadUnreviewed: (t: ThreadView) => boolean
+  markSharedThreadReviewed: (threadId: string, seqOverride?: number) => void
   prefUsername: () => string
 }
 
@@ -22,7 +29,19 @@ function byPinnedThenRecent(a: ThreadView, b: ThreadView) {
   return byRecentUpdate(a, b)
 }
 
-export function createThreadList({ projected, activeThreadId, activeWorkspace, workspaceById, prefUsername }: ThreadListDeps) {
+export function createThreadList({
+  projected,
+  sharedThreads,
+  sharedWorkspaceByKey,
+  activeThreadId,
+  activeWorkspace,
+  railFilterWorkspaceId,
+  workspaceById,
+  isOwnThread,
+  isSharedThreadUnreviewed,
+  markSharedThreadReviewed,
+  prefUsername,
+}: ThreadListDeps) {
   const reviewBaselineSeq = ref(0)
   const threadReviewedSeq = reactive<Record<string, number>>({})
 
@@ -31,6 +50,11 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
     for (let i = 0; i < projected.threads.length; i++) {
       const t = projected.threads[i]
       map.set(t.id, t)
+    }
+    const sh = sharedThreads.value
+    for (let i = 0; i < sh.length; i++) {
+      const t = sh[i]
+      if (!map.has(t.id)) map.set(t.id, t)
     }
     return map
   })
@@ -41,8 +65,12 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
     running?: boolean
     lastCompletedSeq?: number
     reviewedSeq?: number
+    ownerUserId?: number
   }): boolean {
     if (t.archived || t.running) return false
+    if (!isOwnThread(t as ThreadView)) {
+      return isSharedThreadUnreviewed(t as ThreadView)
+    }
     const completedSeq = t.lastCompletedSeq || 0
     if (completedSeq <= 0) return false
     const seenSeq = Math.max(
@@ -56,6 +84,10 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
   function markThreadReviewed(threadId: string, seqOverride?: number) {
     if (!threadId) return
     const th = threadById.value.get(threadId)
+    if (th && !isOwnThread(th)) {
+      markSharedThreadReviewed(threadId, seqOverride)
+      return
+    }
     const serverReviewed = th?.reviewedSeq || 0
     const completedSeq = th?.lastCompletedSeq || 0
     const nextSeq = Math.max(
@@ -103,6 +135,11 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
         syncIds.push(t.id)
       }
     }
+    for (const t of sharedThreads.value) {
+      if (idSet.has(t.id) && isSharedThreadUnreviewed(t)) {
+        markSharedThreadReviewed(t.id)
+      }
+    }
     if (Object.keys(patch).length > 0) {
       saveUserPrefs(prefUsername(), { threadReviewedSeq: patch })
     }
@@ -124,13 +161,40 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
   })
 
   const workspaceThreads = computed(() => {
-    const wsId = activeWorkspace.value?.id
+    const filterKey = railFilterWorkspaceId.value
+    if (filterKey === SHARED_THREADS_FILTER_KEY) {
+      return sharedThreads.value
+        .filter((t) => !t.archived && !sharedWorkspaceByKey.value[sharedWsKey(t.ownerUserId, t.workspaceId)])
+        .sort(byRecentUpdate)
+    }
+    const parsedShared = parseSharedWsKey(filterKey)
+    if (parsedShared) {
+      return sharedThreads.value
+        .filter(
+          (t) =>
+            !t.archived &&
+            t.ownerUserId === parsedShared.ownerUserId &&
+            t.workspaceId === parsedShared.workspaceId,
+        )
+        .sort(byRecentUpdate)
+    }
+    const ws = activeWorkspace.value
+    if (ws?.ownerUserId) {
+      return sharedThreads.value
+        .filter((t) => !t.archived && t.ownerUserId === ws.ownerUserId && t.workspaceId === ws.id)
+        .sort(byRecentUpdate)
+    }
+    const wsId = ws?.id
     return projected.threads
       .filter((t) => !t.archived && (!wsId || !t.workspaceId || t.workspaceId === wsId))
       .sort(byPinnedThenRecent)
   })
 
   const archivedWorkspaceThreads = computed(() => {
+    const filterKey = railFilterWorkspaceId.value
+    if (filterKey === SHARED_THREADS_FILTER_KEY || parseSharedWsKey(filterKey) || activeWorkspace.value?.ownerUserId) {
+      return []
+    }
     const wsId = activeWorkspace.value?.id
     return projected.threads
       .filter((t) => Boolean(t.archived) && (!wsId || !t.workspaceId || t.workspaceId === wsId))
@@ -139,15 +203,15 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
 
   const allActiveThreads = computed(() => {
     const pinnedArchivedCurId = archivedWsActiveThreadId.value
-    return projected.threads
-      .filter((t) => {
-        if (t.archived) return false
-        if (t.id === pinnedArchivedCurId || t.running || isThreadUnreviewed(t)) return true
-        if (!t.workspaceId) return true
-        const ws = workspaceById.value[t.workspaceId]
-        return !ws?.archived
-      })
-      .sort(byPinnedThenRecent)
+    const own = projected.threads.filter((t) => {
+      if (t.archived) return false
+      if (t.id === pinnedArchivedCurId || t.running || isThreadUnreviewed(t)) return true
+      if (!t.workspaceId) return true
+      const ws = workspaceById.value[t.workspaceId]
+      return !ws?.archived
+    })
+    const sh = sharedThreads.value.filter((t) => !t.archived)
+    return [...own, ...sh].sort(byPinnedThenRecent)
   })
 
   const allArchivedThreads = computed(() => {
@@ -162,17 +226,37 @@ export function createThreadList({ projected, activeThreadId, activeWorkspace, w
   })
 
   const otherRunningThreads = computed(() => {
-    const curWsId = activeWorkspace.value?.id || ''
-    return projected.threads
-      .filter((t) => !t.archived && t.running && Boolean(t.workspaceId) && t.workspaceId !== curWsId)
-      .sort(byRecentUpdate)
+    const filterKey = railFilterWorkspaceId.value
+    const curWsKey = filterKey || activeWorkspace.value?.key || activeWorkspace.value?.id || ''
+    const own = projected.threads.filter(
+      (t) => !t.archived && t.running && Boolean(t.workspaceId) && t.workspaceId !== curWsKey,
+    )
+    const sh = sharedThreads.value.filter((t) => {
+      if (t.archived || !t.running) return false
+      const key = sharedWsKey(t.ownerUserId, t.workspaceId)
+      if (curWsKey === SHARED_THREADS_FILTER_KEY) {
+        return Boolean(sharedWorkspaceByKey.value[key])
+      }
+      return key !== curWsKey
+    })
+    return [...own, ...sh].sort(byRecentUpdate)
   })
 
   const otherUnreviewedThreads = computed(() => {
-    const curWsId = activeWorkspace.value?.id || ''
-    return projected.threads
-      .filter((t) => isThreadUnreviewed(t) && Boolean(t.workspaceId) && t.workspaceId !== curWsId)
-      .sort((a, b) => (b.lastCompletedSeq || 0) - (a.lastCompletedSeq || 0))
+    const filterKey = railFilterWorkspaceId.value
+    const curWsKey = filterKey || activeWorkspace.value?.key || activeWorkspace.value?.id || ''
+    const own = projected.threads.filter(
+      (t) => isThreadUnreviewed(t) && Boolean(t.workspaceId) && t.workspaceId !== curWsKey,
+    )
+    const sh = sharedThreads.value.filter((t) => {
+      if (!isSharedThreadUnreviewed(t)) return false
+      const key = sharedWsKey(t.ownerUserId, t.workspaceId)
+      if (curWsKey === SHARED_THREADS_FILTER_KEY) {
+        return Boolean(sharedWorkspaceByKey.value[key])
+      }
+      return key !== curWsKey
+    })
+    return [...own, ...sh].sort((a, b) => (b.lastCompletedSeq || 0) - (a.lastCompletedSeq || 0))
   })
 
   const otherRecentThreads = computed(() => {

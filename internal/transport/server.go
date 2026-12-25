@@ -18,6 +18,7 @@ import (
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/scheduler"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/workbench"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -26,6 +27,7 @@ import (
 
 type Server struct {
 	streams    sync.Map // *websocket.Conn -> user ID
+	ptyStreams sync.Map // *websocket.Conn -> ptyStreamMeta
 	searchBusy sync.Map
 	cfg        config.Config
 	auth       *AuthService
@@ -41,6 +43,10 @@ type Server struct {
 	scheduler  *scheduler.Service
 	pricing    *pricing.Syncer
 	quota      *quota.Reader
+	shares     *share.Index
+	shareHub   *ShareHub
+	btwMu      sync.Mutex
+	btwActive  map[int64]int
 	sysmon     *sysmon.Collector
 	preview    *preview.Converter
 	mux        *http.ServeMux
@@ -81,6 +87,25 @@ func NewServer(
 	return s
 }
 
+func (s *Server) InitShareHub(idx *share.Index) *ShareHub {
+	s.shares = idx
+	if idx == nil {
+		return nil
+	}
+	hub := NewShareHub(s, idx, s.journal, s.proj)
+	s.shareHub = hub
+	if s.workbench != nil {
+		s.workbench.SetShareControl(idx, hub)
+	}
+	return hub
+}
+
+func (s *Server) CloseShareHub() {
+	if s.shareHub != nil {
+		s.shareHub.Close()
+	}
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.cfg.Version})
@@ -91,9 +116,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/auth/logout", s.auth.HandleLogout)
 	s.mux.HandleFunc("/api/auth/me", s.auth.HandleMe)
 
-	// Single Typed Command Bus & File Upload
+	// Single Typed Command Bus, File Upload, & Ephemeral /btw SSE
 	s.mux.HandleFunc("/api/cmd", s.auth.RequireAuth(s.HandleCommand))
 	s.mux.HandleFunc("/api/workspace/upload", s.auth.RequireAuth(s.HandleWorkspaceUpload))
+	s.mux.HandleFunc("/api/btw/ask", s.auth.RequireAuth(s.HandleBtwAsk))
+
+	// Family Sharing Directory & Projections
+	s.mux.HandleFunc("/api/family/members", s.auth.RequireAuth(s.HandleFamilyMembers))
+	s.mux.HandleFunc("/api/query/shared", s.auth.RequireAuth(s.HandleQueryShared))
 
 	// Read-only Projections & Workspace Queries
 	s.mux.HandleFunc("/api/query/bootstrap", s.auth.RequireAuth(s.HandleQueryBootstrap))

@@ -4,10 +4,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowUpRight, ChevronUp, FileCode2, GitCompare, Loader2, RotateCw, SearchCode, TerminalSquare, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import { isAskQuestionTool } from '@/kernel/askQuestion'
+import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 import { useThreadScroll } from '@/utils/useThreadScroll'
 import EventTurn from './EventTurn.vue'
 import ComposerBar from './ComposerBar.vue'
+import SharedReadonlyBar from './SharedReadonlyBar.vue'
+import ShareSummaryCard from './ShareSummaryCard.vue'
 import ThreadScrollControls from './ThreadScrollControls.vue'
 import ThreadGuide from './ThreadGuide.vue'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
@@ -20,6 +23,7 @@ interface CachedTurnAskMeta {
   askAnswered: boolean
 }
 
+const auth = useAuthStore()
 const studio = useStudioStore()
 const scrollEl = ref<HTMLElement | null>(null)
 const contentEl = ref<HTMLElement | null>(null)
@@ -103,12 +107,25 @@ const turnAskMeta = computed(() => {
   })
 })
 
-const starters = computed(() => [
-  { icon: SearchCode, title: tr("梳理项目架构与关键边界"), prompt: tr("请浏览当前工作区目录结构，梳理核心模块边界与数据流向，并指出最值得优化的 3 处设计。") },
-  { icon: GitCompare, title: tr("审查近期 Git 改动"), prompt: tr("请检查当前仓库最近的 git 状态与提交历史，审查潜在隐患或未闭环的边界条件。") },
-  { icon: FileCode2, title: tr("浏览工作区文件"), action: () => studio.openCanvas('files') },
-  { icon: TerminalSquare, title: tr("打开沙箱终端"), action: () => studio.openCanvas('terminal') },
-])
+const starters = computed(() => {
+  const isThreadOnlyShare = Boolean(studio.activeWorkspace?.threadOnlyShare)
+  if (studio.isActiveThreadReadOnly) {
+    return isThreadOnlyShare
+      ? []
+      : [{ icon: FileCode2, title: tr("浏览工作区文件"), action: () => studio.openCanvas('files') }]
+  }
+  const items: { icon: typeof SearchCode; title: string; prompt?: string; action?: () => void }[] = [
+    { icon: SearchCode, title: tr("梳理项目架构与关键边界"), prompt: tr("请浏览当前工作区目录结构，梳理核心模块边界与数据流向，并指出最值得优化的 3 处设计。") },
+    { icon: GitCompare, title: tr("审查近期 Git 改动"), prompt: tr("请检查当前仓库最近的 git 状态与提交历史，审查潜在隐患或未闭环的边界条件。") },
+  ]
+  if (!isThreadOnlyShare) {
+    items.push({ icon: FileCode2, title: tr("浏览工作区文件"), action: () => studio.openCanvas('files') })
+  }
+  if (studio.canOpenTerminal) {
+    items.push({ icon: TerminalSquare, title: tr("打开沙箱终端"), action: () => studio.openCanvas('terminal') })
+  }
+  return items
+})
 
 const {
   isStreaming,
@@ -137,9 +154,38 @@ const runningPlan = computed(() => {
   }
 })
 
+function pickCallableSharedAgentId(): string {
+  const isAdmin = auth.user?.role === 'admin'
+  const allowed = auth.user?.allowedAgents
+  const allowAll = !Array.isArray(allowed) || allowed.length === 0 || allowed.includes('*')
+  const callable = studio.agents.filter((a) => {
+    if (a.enabled === false) return false
+    if (a.backend === 'isolated' || a.id.startsWith('isolated-') || Boolean(a.sandboxId)) return false
+    if (a.adminOnly && !isAdmin) return false
+    if (!isAdmin && !allowAll && !allowed.includes(a.id)) return false
+    return true
+  })
+  const preferredId = studio.activeThread?.agentId || studio.draftAgentId
+  if (preferredId && callable.some((a) => a.id === preferredId)) return preferredId
+  return callable[0]?.id || ''
+}
+
 function runStarter(s: (typeof starters.value)[number]) {
-  if (s.action) s.action()
-  else if (s.prompt) void studio.sendMessage(s.prompt)
+  if (s.action) {
+    s.action()
+    return
+  }
+  if (!s.prompt) return
+  if (studio.isActiveThreadShared || Boolean(studio.activeWorkspaceOwnerUserId)) {
+    const agentId = pickCallableSharedAgentId()
+    if (!agentId) {
+      studio.setError(tr('暂无可用代理'))
+      return
+    }
+    void studio.sendMessage(`@${agentId} ${s.prompt}`)
+    return
+  }
+  void studio.sendMessage(s.prompt)
 }
 
 function retryLoadThread() {
@@ -191,6 +237,25 @@ async function loadEarlier() {
       @keydown="runLocalShortcut($event, 'dialogue')"
     >
       <div ref="contentEl" class="timeline-inner">
+        <ShareSummaryCard
+          v-if="studio.activeThread && studio.isActiveThreadShared"
+          target-type="thread"
+          :target-id="studio.activeThread.id"
+          :owner-user-id="studio.activeThread.ownerUserId"
+          :summary="studio.activeThreadSummary"
+          :is-owner="studio.isOwnThread(studio.activeThread)"
+          :owner-name="studio.activeThread.ownerName || studio.activeThread.ownerUsername"
+        />
+        <ShareSummaryCard
+          v-else-if="!studio.activeThread && studio.activeWorkspace?.ownerUserId"
+          target-type="workspace"
+          :target-id="studio.activeWorkspace.id"
+          :owner-user-id="studio.activeWorkspace.ownerUserId"
+          :summary="studio.activeWorkspaceSummary"
+          :is-owner="false"
+          :owner-name="studio.activeWorkspace.ownerName || studio.activeWorkspace.ownerUsername"
+        />
+
         <div v-if="studio.hasEarlierTurns" class="history-older-row">
           <button type="button" class="btn btn-sm btn-outline" :disabled="studio.loadingEarlierTurns" @click="loadEarlier">
             <Loader2 v-if="studio.loadingEarlierTurns" :size="13" class="spin" />
@@ -296,7 +361,8 @@ async function loadEarlier() {
       @hover-change="setControlHovered"
     />
 
-    <ComposerBar ref="composer" />
+    <SharedReadonlyBar v-if="studio.isActiveThreadReadOnly" ref="composer" />
+    <ComposerBar v-else ref="composer" />
   </section>
 </template>
 

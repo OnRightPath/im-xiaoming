@@ -9,14 +9,30 @@ import { useUiStore } from './uiStore'
 interface WhiteboardDeps {
   activeThread: ComputedRef<ThreadView | null>
   activeWorkspace: ComputedRef<WorkspaceView | null>
+  isCanvasReadOnly: ComputedRef<boolean>
+  fallbackOwnWorkspaceId: ComputedRef<string>
   agents: Ref<Agent[]>
   getAgentPref: (agentId: string) => AgentPref
   sendMessage: (content: string) => Promise<void>
 }
 
-export function createWhiteboardActions({ activeThread, activeWorkspace, agents, getAgentPref, sendMessage }: WhiteboardDeps) {
+export function createWhiteboardActions({
+  activeThread,
+  activeWorkspace,
+  isCanvasReadOnly,
+  fallbackOwnWorkspaceId,
+  agents,
+  getAgentPref,
+  sendMessage,
+}: WhiteboardDeps) {
   const ui = useUiStore()
   const stage = useStageStore()
+
+  function resolveOwnWorkspaceId() {
+    const ws = activeWorkspace.value
+    if (ws && !ws.ownerUserId && !isCanvasReadOnly.value) return ws.id
+    return fallbackOwnWorkspaceId.value || 'ws-default'
+  }
 
   function makeSeed(quote: string, surroundingContext?: string) {
     return {
@@ -28,9 +44,16 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
 
   function openWhiteboardExplain(quote: string, surroundingContext?: string, file?: TaskAnchor) {
     const turnId = ui.selectionDraft?.turnId
-    const workspaceId = activeWorkspace.value?.id
+    const readOnlyShared = isCanvasReadOnly.value || Boolean(activeWorkspace.value?.ownerUserId)
+    const workspaceId = resolveOwnWorkspaceId()
     const threadId = activeThread.value?.id
-    const origin = file ? { ...file, threadId } : turnId && threadId ? { turnId, threadId } : undefined
+    const origin = readOnlyShared
+      ? undefined
+      : file
+        ? { ...file, threadId }
+        : turnId && threadId
+          ? { turnId, threadId }
+          : undefined
     ui.selectionDraft = null
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote) return
@@ -48,7 +71,7 @@ export function createWhiteboardActions({ activeThread, activeWorkspace, agents,
     ui.selectionDraft = null
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote && !existingThreadId) return
-    const wsId = activeWorkspace.value?.id || 'ws-default'
+    const wsId = resolveOwnWorkspaceId()
     const agentId = activeThread.value?.agentId || ''
     const ag = agents.value.find((a) => a.id === agentId)
     const agPref = agentId ? getAgentPref(agentId) : {}

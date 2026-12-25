@@ -380,8 +380,12 @@ export class SeqEventStream {
         ws.close()
         return
       }
-      // A control frame may carry cursor zero after journal restoration.
-      if (!ev?.kind || (ev.kind !== '__resync__' && (!Number.isSafeInteger(ev.seq) || ev.seq < 1))) {
+      // Control frames (resync and cross-tenant share notifications) may carry cursor zero.
+      const isControlFrame =
+        ev?.kind === '__resync__' ||
+        ev?.kind === '__shared_resync__' ||
+        (typeof ev?.kind === 'string' && ev.kind.startsWith('share.'))
+      if (!ev?.kind || (!isControlFrame && (!Number.isSafeInteger(ev.seq) || ev.seq < 1))) {
         ws.close()
         return
       }

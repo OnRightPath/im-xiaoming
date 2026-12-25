@@ -355,7 +355,11 @@ func buildFormattedTurnInContext(t *projection.TurnView, wsIndex workspacePathIn
 		return formattedTurn{}, false
 	}
 	roleLabel := "User"
-	if t.Role != "user" {
+	if t.Role == "user" {
+		if strings.TrimSpace(t.SenderName) != "" {
+			roleLabel = "User (" + strings.TrimSpace(t.SenderName) + ")"
+		}
+	} else {
 		roleLabel = "Assistant"
 		if t.ActorName != "" {
 			roleLabel = "Assistant (" + t.ActorName + ")"

@@ -75,9 +75,10 @@ type connClient struct {
 	configHash            string
 	adapter               *Adapter
 	tc                    *tenant.Context
+	ownerUserID           int64
 	agent                 *store.AgentRecord
 	threadID              string
-	titleOnly             bool
+	noHostTools           bool
 	cwd                   string
 	cmd                   *exec.Cmd
 	stdin                 io.WriteCloser
@@ -364,8 +365,21 @@ func extractConfigOptions(opts []sdk.SessionConfigOption) []actor.ConfigOption {
 	return out
 }
 
+func (c *connClient) policyUserID() int64 {
+	if c == nil {
+		return 0
+	}
+	if c.ownerUserID > 0 {
+		return c.ownerUserID
+	}
+	if c.tc != nil {
+		return c.tc.UserID
+	}
+	return 0
+}
+
 func (c *connClient) hostToolsEnabled() bool {
-	return c != nil && !c.titleOnly && !c.agent.IsIsolated()
+	return c != nil && !c.noHostTools && !c.agent.IsIsolated()
 }
 
 func (c *connClient) sessionMCPServers() []sdk.McpServer {

@@ -9,6 +9,8 @@ export type UploadedFileChip = UploadedFile
 export function useComposerUpload(opts: {
   managed?: boolean
   getWorkspaceId: () => string | undefined
+  getOwnerUserId?: () => number | undefined
+  canUpload?: () => boolean
   onError: (msg: string) => void
   beforeOpenPicker?: () => void
 }) {
@@ -28,11 +30,13 @@ export function useComposerUpload(opts: {
     if (uploadInputEl.value) uploadInputEl.value.value = ''
   }
 
-  if (!opts.managed) watch(opts.getWorkspaceId, resetUpload, { flush: 'sync' })
+  if (!opts.managed) {
+    watch(() => [opts.getWorkspaceId(), opts.getOwnerUserId?.()] as const, resetUpload, { flush: 'sync' })
+  }
   onScopeDispose(resetUpload)
 
   function triggerUploadPicker() {
-    if (uploading.value) return
+    if (uploading.value || (opts.canUpload && !opts.canUpload())) return
     opts.beforeOpenPicker?.()
     uploadInputEl.value?.click()
   }
@@ -50,10 +54,12 @@ export function useComposerUpload(opts: {
   }
 
   async function handleUploadFiles(fileList: FileList | File[] | null) {
+    if (opts.canUpload && !opts.canUpload()) return
     const wsId = opts.getWorkspaceId()
     const files = fileList ? Array.from(fileList) : []
     if (!wsId || !files.length || uploading.value) return
 
+    const ownerUserId = opts.getOwnerUserId?.()
     uploading.value = true
     const totalBytesHint = files.reduce((sum, f) => sum + (f.size || 0), 0)
     uploadingMeta.value = { count: files.length, firstName: files[0]?.name || '' }
@@ -69,11 +75,13 @@ export function useComposerUpload(opts: {
     try {
       const form = new FormData()
       form.append('workspaceId', wsId)
+      if (ownerUserId) form.append('ownerUserId', String(ownerUserId))
       form.append('dir', 'uploads')
       for (const f of files) {
         form.append('files', f, f.name)
       }
       const q = new URLSearchParams({ workspaceId: wsId, dir: 'uploads' })
+      if (ownerUserId) q.set('ownerUserId', String(ownerUserId))
       const res = await apiPostForm<{ uploaded?: UploadedFileChip[] }>(
         `/api/workspace/upload?${q.toString()}`,
         form,
@@ -113,6 +121,7 @@ export function useComposerUpload(opts: {
   }
 
   function onPaste(e: ClipboardEvent) {
+    if (opts.canUpload && !opts.canUpload()) return
     const files = e.clipboardData?.files
     if (files && files.length > 0) {
       e.preventDefault()

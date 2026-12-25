@@ -48,3 +48,37 @@ it('keeps committed attachments after a name conflict and replaces outdated meta
   expect(onError).toHaveBeenCalledWith('已保存 1/2 个文件。重名')
   scope.stop()
 })
+
+it('forwards ownerUserId in query & FormData for shared workspaces and blocks uploads when canUpload is false', async () => {
+  const scope = effectScope()
+  const owner = ref<number | undefined>(7)
+  const allowed = ref(true)
+  const post = vi.mocked(apiPostForm).mockReset()
+  post.mockResolvedValueOnce({ uploaded: [{ name: 'doc.txt', path: 'uploads/doc.txt', size: 3 }] })
+
+  const upload = scope.run(() => useComposerUpload({
+    getWorkspaceId: () => 'ws-shared',
+    getOwnerUserId: () => owner.value,
+    canUpload: () => allowed.value,
+    onError: vi.fn(),
+  }))!
+
+  await upload.handleUploadFiles([new File(['abc'], 'doc.txt')])
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(post.mock.calls[0][0]).toContain('workspaceId=ws-shared')
+  expect(post.mock.calls[0][0]).toContain('ownerUserId=7')
+  const sentForm = post.mock.calls[0][1] as FormData
+  expect(sentForm.get('ownerUserId')).toBe('7')
+
+  // Switching to read-only / thread-only blocks upload & paste
+  allowed.value = false
+  await upload.handleUploadFiles([new File(['xyz'], 'blocked.txt')])
+  const pasteEv = {
+    clipboardData: { files: [new File(['xyz'], 'pasted.txt')] },
+    preventDefault: vi.fn(),
+  } as unknown as ClipboardEvent
+  upload.onPaste(pasteEv)
+  expect(pasteEv.preventDefault).not.toHaveBeenCalled()
+  expect(post).toHaveBeenCalledTimes(1)
+  scope.stop()
+})

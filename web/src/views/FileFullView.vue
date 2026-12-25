@@ -42,6 +42,9 @@ let unregisterSaveShortcut: (() => void) | null = null
 const params = new URLSearchParams(window.location.search)
 const workspaceId = ref(params.get('workspaceId') || '')
 const currentPath = ref(params.get('path') || '')
+const parsedOwner = Number(params.get('ownerUserId'))
+const ownerUserId = ref<number | undefined>(Number.isFinite(parsedOwner) && parsedOwner > 0 ? parsedOwner : undefined)
+const threadId = ref(params.get('threadId') || '')
 const parsedLine = Number(params.get('line'))
 const targetLine = ref<number | null>(Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : null)
 
@@ -50,8 +53,10 @@ const error = ref('')
 const { canReload, reloadPage } = usePreviewRecovery(error)
 const {
   kind, fileSize, content, hasInlineContent, rawUrl, previewUrl, fileFormat, docxDoc, archiveListing,
-  baseVersion, isTextSpreadsheet, isWebArtifact, isReadOnlyExternal, showFile,
+  baseVersion, serverReadOnly, isTextSpreadsheet, isWebArtifact, isReadOnlyExternal, showFile,
 } = useFilePreview(() => currentPath.value)
+const dirReadOnly = ref(false)
+const isReadOnly = computed(() => Boolean(isReadOnlyExternal.value || serverReadOnly.value || dirReadOnly.value))
 const dirEntries = ref<FileNode[]>([])
 const showSource = ref(Boolean(targetLine.value))
 const editMode = ref(false)
@@ -93,6 +98,8 @@ function updatePageMeta() {
   document.title = tr("{0} · im 小明", [displayName.value])
   const next = new URLSearchParams({ view: 'file', path: currentPath.value })
   if (workspaceId.value) next.set('workspaceId', workspaceId.value)
+  if (ownerUserId.value) next.set('ownerUserId', String(ownerUserId.value))
+  if (threadId.value) next.set('threadId', threadId.value)
   if (targetLine.value) next.set('line', String(targetLine.value))
   window.history.replaceState(null, '', `/?${next.toString()}`)
 }
@@ -113,19 +120,26 @@ async function loadPath(pathToLoad = currentPath.value, lineToJump = targetLine.
   loading.value = true
   error.value = ''
   try {
-    const res = await queryFile(workspaceId.value, pathToLoad, ctrl?.signal)
+    const res = await queryFile(workspaceId.value, pathToLoad, ctrl?.signal, {
+      ownerUserId: ownerUserId.value,
+      threadId: threadId.value || undefined,
+    })
     if (seq !== loadSeq) return
     const resolvedPath = res.path || pathToLoad
     if (res.kind === 'dir') {
       const dir = resolvedPath === '.' ? '' : resolvedPath
-      const list = await apiGet<{ entries: FileNode[] }>(
-        `/api/query/files?workspaceId=${encodeURIComponent(workspaceId.value)}&path=${encodeURIComponent(dir)}`,
+      const dirParams = new URLSearchParams({ workspaceId: workspaceId.value, path: dir })
+      if (ownerUserId.value) dirParams.set('ownerUserId', String(ownerUserId.value))
+      const list = await apiGet<{ entries: FileNode[]; readOnly?: boolean }>(
+        `/api/query/files?${dirParams.toString()}`,
         ctrl ? { signal: ctrl.signal } : undefined,
       )
       if (seq !== loadSeq) return
       dirEntries.value = list.entries || []
+      dirReadOnly.value = Boolean(list.readOnly)
     } else {
       dirEntries.value = []
+      dirReadOnly.value = false
     }
     currentPath.value = resolvedPath
     targetLine.value = lineToJump
@@ -156,7 +170,7 @@ async function loadPath(pathToLoad = currentPath.value, lineToJump = targetLine.
 }
 
 async function saveFile() {
-  if (!workspaceId.value || !currentPath.value || isReadOnlyExternal.value || saving.value) return
+  if (!workspaceId.value || !currentPath.value || isReadOnly.value || saving.value) return
   if (kind.value === 'spreadsheet' && !hasInlineContent.value) return
   if (loading.value || !hasInlineContent.value) return
   const submitted = content.value
@@ -169,6 +183,7 @@ async function saveFile() {
       path: currentPath.value,
       content: submitted,
       version: baseVersion.value,
+      ...(ownerUserId.value ? { ownerUserId: ownerUserId.value } : {}),
     })
     if (seq !== loadSeq) return
     baseVersion.value = saved.version
@@ -197,12 +212,14 @@ function openDirItem(item: FileNode) {
   } else {
     const q = new URLSearchParams({ view: 'file', path: item.path })
     if (workspaceId.value) q.set('workspaceId', workspaceId.value)
+    if (ownerUserId.value) q.set('ownerUserId', String(ownerUserId.value))
+    if (threadId.value) q.set('threadId', threadId.value)
     window.open(`${window.location.origin}/?${q.toString()}`, '_blank')
   }
 }
 
 function downloadHrefFor(path: string) {
-  return fileDownloadUrl(workspaceId.value, path)
+  return fileDownloadUrl(workspaceId.value, path, ownerUserId.value, threadId.value || undefined)
 }
 
 function onMarkdownClick(e: MouseEvent) {
@@ -214,6 +231,8 @@ function onMarkdownClick(e: MouseEvent) {
   if (!p) return
   const q = new URLSearchParams({ view: 'file', path: p })
   if (workspaceId.value) q.set('workspaceId', workspaceId.value)
+  if (ownerUserId.value) q.set('ownerUserId', String(ownerUserId.value))
+  if (threadId.value) q.set('threadId', threadId.value)
   if (l) q.set('line', l)
   window.open(`${window.location.origin}/?${q.toString()}`, '_blank')
 }
@@ -227,7 +246,7 @@ function onCodeWrapClick(e: MouseEvent) {
 
 onMounted(() => {
   unregisterSaveShortcut = registerCommand('file.save', () => {
-    if (editMode.value && dirty.value) void saveFile()
+    if (editMode.value && dirty.value && !isReadOnly.value) void saveFile()
   }, pageEl.value)
   void loadPath(currentPath.value, targetLine.value)
 })
@@ -252,7 +271,7 @@ onBeforeUnmount(() => {
         <FileText v-else :size="15" class="ff-ic" />
         <span class="ff-path mono" :title="currentPath">{{ currentPath }}</span>
         <span v-if="targetLine" class="pill mono">L{{ targetLine }}</span>
-        <span v-if="isReadOnlyExternal" class="pill">{{ tr("只读") }}</span>
+        <span v-if="isReadOnly" class="pill">{{ tr("只读") }}</span>
       </div>
 
       <div class="ff-ops" data-native-no-drag="true">
@@ -285,7 +304,7 @@ onBeforeUnmount(() => {
         </button>
 
         <button
-          v-if="(kind === 'text' || isTextSpreadsheet) && !isReadOnlyExternal"
+          v-if="(kind === 'text' || isTextSpreadsheet) && !isReadOnly"
           type="button"
           class="btn btn-ghost btn-sm"
           @click="editMode = !editMode"
@@ -296,7 +315,7 @@ onBeforeUnmount(() => {
         </button>
 
         <button
-          v-if="(kind === 'text' || isTextSpreadsheet) && editMode && !isReadOnlyExternal"
+          v-if="(kind === 'text' || isTextSpreadsheet) && editMode && !isReadOnly"
           type="button"
           class="btn btn-primary btn-sm"
           :disabled="!dirty || saving"
@@ -370,7 +389,8 @@ onBeforeUnmount(() => {
         :document-model="docxDoc"
         :raw-url="rawUrl"
         :preview-url="previewUrl"
-        :read-only="isReadOnlyExternal"
+        :read-only="isReadOnly"
+        :owner-user-id="ownerUserId"
         @dirty="dirty = $event"
         @updated="(doc) => { docxDoc = doc }"
       />
@@ -418,6 +438,7 @@ onBeforeUnmount(() => {
         :content="content"
         :anchors="[]"
         :before-content="null"
+        :read-only="isReadOnly"
       />
 
       <article

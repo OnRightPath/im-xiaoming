@@ -8,12 +8,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"im-xiaoming/internal/adapter/docx"
 	"im-xiaoming/internal/adapter/preview"
+	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
 )
 
 const (
@@ -25,12 +28,17 @@ const (
 func (s *Server) HandleQueryFiles(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	wsID := r.URL.Query().Get("workspaceId")
 	rel := r.URL.Query().Get("path")
-	dir, err := s.workbench.ResolveWorkspaceDir(tc, wsID)
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	dir, scopedTC, err := s.workbench.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, false)
 	if err != nil {
 		writeDomainErr(w, err)
 		return
 	}
-	nodes, err := s.workspace.ListDir(tc, dir, rel)
+	nodes, err := s.workspace.ListDir(scopedTC, dir, rel)
 	if err != nil {
 		if errors.Is(err, tenant.ErrPathEscape) || errors.Is(err, tenant.ErrForbidden) {
 			writeDomainErr(w, err)
@@ -39,7 +47,15 @@ func (s *Server) HandleQueryFiles(w http.ResponseWriter, r *http.Request, tc *te
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"root": dir, "path": rel, "entries": nodes})
+	readOnly := false
+	displayRoot := dir
+	if ownerUserID != tc.UserID {
+		readOnly = scopedTC.ScopedWorkspaceReadOnly
+		if !tc.IsAdmin() {
+			displayRoot = ""
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"root": displayRoot, "path": rel, "entries": nodes, "readOnly": readOnly})
 }
 
 func isImageExt(path string) bool {
@@ -157,10 +173,196 @@ func (s *Server) resolveReadableFileTarget(tc *tenant.Context, wsID, rawPath str
 	return canonRoot, relInside, filepath.ToSlash(relInside), nil
 }
 
+// threadReferencedPaths collects workspace-relative paths explicitly referenced by
+// a shared thread's non-isolated turns or snapshots (for thread-only shares).
+func threadReferencedPaths(st *projection.TenantState, threadID, wsRoot string) map[string]bool {
+	allowed := map[string]bool{}
+	if st == nil || threadID == "" {
+		return allowed
+	}
+	addPath := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		if filepath.IsAbs(p) && wsRoot != "" {
+			if rel, err := filepath.Rel(wsRoot, filepath.Clean(p)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				p = rel
+			} else {
+				return
+			}
+		}
+		norm := filepath.ToSlash(filepath.Clean(p))
+		if norm == "." || norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
+			return
+		}
+		allowed[norm] = true
+	}
+	page := st.ThreadSnapshot(threadID)
+	for round, targets := range projection.DialogueRounds(page.Turns) {
+		if !targets.Native() {
+			continue
+		}
+		for _, t := range round {
+			if t == nil {
+				continue
+			}
+			for _, tv := range t.Tools {
+				if tv.ActionContext != nil {
+					for _, ap := range tv.ActionContext.Paths {
+						addPath(ap.Path)
+					}
+				}
+			}
+			if t.Snapshot != nil && t.Snapshot.TreeID == "" {
+				for _, f := range t.Snapshot.ChangedFiles {
+					addPath(f)
+				}
+			}
+		}
+	}
+	return allowed
+}
+
+// resolveReadableFileTargetForOwner authorizes a file path for own or cross-tenant reads.
+// For thread-only shares (workspace NOT shared), ONLY paths explicitly referenced by the
+// shared thread's turns/snapshots are authorized, and readOnly is always true.
+func (s *Server) resolveReadableFileTargetForOwner(tc *tenant.Context, ownerUserID int64, wsID, threadID, rawPath string) (string, string, string, bool, error) {
+	if ownerUserID == 0 || ownerUserID == tc.UserID {
+		safeRoot, relInside, displayPath, err := s.resolveReadableFileTarget(tc, wsID, rawPath)
+		return safeRoot, relInside, displayPath, false, err
+	}
+	if s.shares == nil {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+
+	p := strings.TrimSpace(rawPath)
+	if strings.HasPrefix(p, "file://") {
+		if u, err := url.Parse(p); err == nil && u.Path != "" {
+			p = u.Path
+		} else {
+			p = strings.TrimPrefix(p, "file://")
+		}
+	}
+	if p == "" || strings.ContainsRune(p, 0) {
+		return "", "", "", true, tenant.ErrPathEscape
+	}
+
+	canonicalRel := func(safeRoot, target string) (string, string, error) {
+		if evalRoot, evalErr := filepath.EvalSymlinks(safeRoot); evalErr == nil {
+			safeRoot = evalRoot
+		}
+		relInside, relErr := filepath.Rel(safeRoot, target)
+		if relErr != nil || relInside == ".." || strings.HasPrefix(relInside, ".."+string(os.PathSeparator)) {
+			return "", "", tenant.ErrPathEscape
+		}
+		return safeRoot, relInside, nil
+	}
+
+	// Case 1: Workspace is directly shared with tc.
+	wsID = strings.TrimSpace(wsID)
+	if wsID != "" && s.shares.WorkspacePermission(ownerUserID, wsID, tc.UserID) != "" {
+		dir, scopedTC, err := s.workbench.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, false)
+		if err != nil {
+			return "", "", "", true, err
+		}
+		relReq := p
+		if filepath.IsAbs(relReq) {
+			rel, relErr := filepath.Rel(dir, filepath.Clean(relReq))
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				return "", "", "", true, tenant.ErrPathEscape
+			}
+			relReq = rel
+		}
+		safeRoot, target, authErr := s.policy.AuthorizeWorkspacePath(scopedTC, dir, relReq)
+		if authErr != nil {
+			return "", "", "", true, authErr
+		}
+		canonRoot, relInside, relErr := canonicalRel(safeRoot, target)
+		if relErr != nil {
+			return "", "", "", true, relErr
+		}
+		return canonRoot, relInside, filepath.ToSlash(relInside), scopedTC.ScopedWorkspaceReadOnly, nil
+	}
+
+	// Case 2: Thread-only share — authorize strictly referenced paths in that thread.
+	tid := strings.TrimSpace(threadID)
+	if tid == "" {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	ownerSt, err := s.proj.StateFor(ownerUserID)
+	if err != nil {
+		return "", "", "", true, err
+	}
+	th, ok := ownerSt.GetThread(tid)
+	if !ok || th.ScheduledJobID != "" {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	if wsID != "" && wsID != th.WorkspaceID {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	if _, _, allowed := s.authorizeCrossTenantThread(ownerUserID, tc, ownerSt, th); !allowed {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	ownerRec, err := s.control.GetUserByID(ownerUserID)
+	if err != nil || ownerRec == nil || ownerRec.Disabled {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	ownerTC := s.auth.TenantContext(ownerRec)
+	ownerWS, ok := ownerSt.GetWorkspace(th.WorkspaceID)
+	if !ok {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	ownerDir, err := ownerTC.ResolveWorkspacePath(ownerWS.Path)
+	if err != nil {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	relReq := p
+	if filepath.IsAbs(relReq) {
+		rel, relErr := filepath.Rel(ownerDir, filepath.Clean(relReq))
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", "", "", true, tenant.ErrPathEscape
+		}
+		relReq = rel
+	}
+	scopedTC := tc.WithSharedWorkspace(ownerDir, true)
+	safeRoot, target, authErr := s.policy.AuthorizeWorkspacePath(scopedTC, ownerDir, relReq)
+	if authErr != nil {
+		return "", "", "", true, authErr
+	}
+	canonRoot, relInside, relErr := canonicalRel(safeRoot, target)
+	if relErr != nil {
+		return "", "", "", true, relErr
+	}
+	slashRel := filepath.ToSlash(filepath.Clean(relInside))
+	allowed := threadReferencedPaths(ownerSt, th.ID, canonRoot)
+	if !allowed[slashRel] {
+		return "", "", "", true, tenant.ErrForbidden
+	}
+	return canonRoot, relInside, slashRel, true, nil
+}
+
+func buildFileQueryURL(base, wsID, displayPath string, ownerUserID, selfUserID int64, threadID string) string {
+	u := base + "?workspaceId=" + url.QueryEscape(wsID) + "&path=" + url.QueryEscape(displayPath)
+	if ownerUserID > 0 && ownerUserID != selfUserID {
+		u += "&ownerUserId=" + strconv.FormatInt(ownerUserID, 10)
+	}
+	if strings.TrimSpace(threadID) != "" {
+		u += "&threadId=" + url.QueryEscape(strings.TrimSpace(threadID))
+	}
+	return u
+}
+
 func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	wsID := r.URL.Query().Get("workspaceId")
 	rawPath := r.URL.Query().Get("path")
-	safeRoot, relInside, displayPath, err := s.resolveReadableFileTarget(tc, wsID, rawPath)
+	threadID := r.URL.Query().Get("threadId")
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	safeRoot, relInside, displayPath, readOnly, err := s.resolveReadableFileTargetForOwner(tc, ownerUserID, wsID, threadID, rawPath)
 	if err != nil {
 		writeDomainErr(w, err)
 		return
@@ -179,7 +381,7 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 		return
 	}
 	if info.IsDir() {
-		writeJSON(w, http.StatusOK, map[string]any{"path": displayPath, "kind": "dir"})
+		writeJSON(w, http.StatusOK, map[string]any{"path": displayPath, "kind": "dir", "readOnly": readOnly})
 		return
 	}
 	if !info.Mode().IsRegular() {
@@ -187,21 +389,22 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 		return
 	}
 
-	rawURL := "/api/query/file/raw?workspaceId=" + url.QueryEscape(wsID) + "&path=" + url.QueryEscape(displayPath)
+	rawURL := buildFileQueryURL("/api/query/file/raw", wsID, displayPath, ownerUserID, tc.UserID, threadID)
 	previewURL := ""
 	if s.preview != nil && s.preview.Available() && preview.CanConvertToPDF(displayPath) {
-		previewURL = "/api/query/file/preview?workspaceId=" + url.QueryEscape(wsID) + "&path=" + url.QueryEscape(displayPath)
+		previewURL = buildFileQueryURL("/api/query/file/preview", wsID, displayPath, ownerUserID, tc.UserID, threadID)
 	}
 	ext := strings.ToLower(filepath.Ext(displayPath))
 
 	if ext == ".docx" {
 		doc, parseErr := docx.ParseRoot(safeRoot, relInside)
 		resp := map[string]any{
-			"path":   displayPath,
-			"kind":   "docx",
-			"format": "docx",
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "docx",
+			"format":   "docx",
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		}
 		if previewURL != "" {
 			resp["previewUrl"] = previewURL
@@ -217,31 +420,34 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 
 	if isImageExt(displayPath) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":   displayPath,
-			"kind":   "image",
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "image",
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		})
 		return
 	}
 
 	if isPDFExt(displayPath) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":   displayPath,
-			"kind":   "pdf",
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "pdf",
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		})
 		return
 	}
 
 	if preview.IsOfficeDocExt(displayPath) {
 		resp := map[string]any{
-			"path":   displayPath,
-			"kind":   "office",
-			"format": strings.TrimPrefix(ext, "."),
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "office",
+			"format":   strings.TrimPrefix(ext, "."),
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		}
 		if previewURL != "" {
 			resp["previewUrl"] = previewURL
@@ -252,11 +458,12 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 
 	if preview.IsSpreadsheetExt(displayPath) {
 		resp := map[string]any{
-			"path":   displayPath,
-			"kind":   "spreadsheet",
-			"format": strings.TrimPrefix(ext, "."),
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "spreadsheet",
+			"format":   strings.TrimPrefix(ext, "."),
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		}
 		if previewURL != "" {
 			resp["previewUrl"] = previewURL
@@ -273,20 +480,22 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 
 	if isAudioExt(displayPath) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":   displayPath,
-			"kind":   "audio",
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "audio",
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		})
 		return
 	}
 
 	if isVideoExt(displayPath) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":   displayPath,
-			"kind":   "video",
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "video",
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		})
 		return
 	}
@@ -294,12 +503,13 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 	if preview.IsArchiveExt(displayPath) {
 		if listing, listErr := preview.InspectArchiveRoot(safeRoot, relInside); listErr == nil {
 			writeJSON(w, http.StatusOK, map[string]any{
-				"path":    displayPath,
-				"kind":    "archive",
-				"format":  listing.Format,
-				"size":    info.Size(),
-				"rawUrl":  rawURL,
-				"archive": listing,
+				"path":     displayPath,
+				"kind":     "archive",
+				"format":   listing.Format,
+				"size":     info.Size(),
+				"rawUrl":   rawURL,
+				"archive":  listing,
+				"readOnly": readOnly,
 			})
 			return
 		}
@@ -307,10 +517,11 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 
 	if isKnownBinaryExt(displayPath) || info.Size() > maxTextFilePreviewBytes {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":   displayPath,
-			"kind":   "binary",
-			"size":   info.Size(),
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "binary",
+			"size":     info.Size(),
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		})
 		return
 	}
@@ -322,20 +533,27 @@ func (s *Server) HandleQueryFile(w http.ResponseWriter, r *http.Request, tc *ten
 	}
 	if preview.IsBinaryContent(raw) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":   displayPath,
-			"kind":   "binary",
-			"size":   size,
-			"rawUrl": rawURL,
+			"path":     displayPath,
+			"kind":     "binary",
+			"size":     size,
+			"rawUrl":   rawURL,
+			"readOnly": readOnly,
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": displayPath, "kind": "text", "size": size, "rawUrl": rawURL, "content": string(raw), "version": tenant.FileVersion(raw)})
+	writeJSON(w, http.StatusOK, map[string]any{"path": displayPath, "kind": "text", "size": size, "rawUrl": rawURL, "content": string(raw), "version": tenant.FileVersion(raw), "readOnly": readOnly})
 }
 
 func (s *Server) HandleQueryFileRaw(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	wsID := r.URL.Query().Get("workspaceId")
 	rawPath := r.URL.Query().Get("path")
-	safeRoot, relInside, displayPath, err := s.resolveReadableFileTarget(tc, wsID, rawPath)
+	threadID := r.URL.Query().Get("threadId")
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	safeRoot, relInside, displayPath, _, err := s.resolveReadableFileTargetForOwner(tc, ownerUserID, wsID, threadID, rawPath)
 	if err != nil {
 		writeDomainErr(w, err)
 		return
@@ -397,7 +615,13 @@ func (s *Server) HandleQueryFilePreview(w http.ResponseWriter, r *http.Request, 
 	}
 	wsID := r.URL.Query().Get("workspaceId")
 	rawPath := r.URL.Query().Get("path")
-	safeRoot, relInside, displayPath, err := s.resolveReadableFileTarget(tc, wsID, rawPath)
+	threadID := r.URL.Query().Get("threadId")
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	safeRoot, relInside, displayPath, _, err := s.resolveReadableFileTargetForOwner(tc, ownerUserID, wsID, threadID, rawPath)
 	if err != nil {
 		writeDomainErr(w, err)
 		return
@@ -451,12 +675,17 @@ func (s *Server) HandleQueryFilePreview(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) HandleQueryGitStatus(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
 	wsID := r.URL.Query().Get("workspaceId")
-	dir, err := s.workbench.ResolveWorkspaceDir(tc, wsID)
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	dir, scopedTC, err := s.workbench.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, false)
 	if err != nil {
 		writeDomainErr(w, err)
 		return
 	}
-	st, err := s.workspace.GitStatus(r.Context(), tc, dir)
+	st, err := s.workspace.GitStatus(r.Context(), scopedTC, dir)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -465,15 +694,88 @@ func (s *Server) HandleQueryGitStatus(w http.ResponseWriter, r *http.Request, tc
 }
 
 func (s *Server) HandleQueryGitDiff(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
-	wsID := r.URL.Query().Get("workspaceId")
-	fromOID := r.URL.Query().Get("from")
-	toOID := r.URL.Query().Get("to")
-	dir, err := s.workbench.ResolveWorkspaceDir(tc, wsID)
-	if err != nil {
-		writeDomainErr(w, err)
+	wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	fromOID := strings.TrimSpace(r.URL.Query().Get("from"))
+	toOID := strings.TrimSpace(r.URL.Query().Get("to"))
+	threadID := strings.TrimSpace(r.URL.Query().Get("threadId"))
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
 		return
 	}
-	diffPreview, err := s.workspace.PreviewChanges(r.Context(), tc, dir, fromOID, toOID)
+	var dir string
+	var scopedTC *tenant.Context
+	var err error
+	if ownerUserID == tc.UserID || (s.shares != nil && wsID != "" && s.shares.WorkspacePermission(ownerUserID, wsID, tc.UserID) != "") {
+		dir, scopedTC, err = s.workbench.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, false)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+	} else {
+		// Thread-only share: authorize ONLY OIDs belonging to a non-isolated snapshot of that thread.
+		if s.shares == nil || threadID == "" || fromOID == "" || toOID == "" {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		ownerSt, stErr := s.proj.StateFor(ownerUserID)
+		if stErr != nil {
+			writeDomainErr(w, stErr)
+			return
+		}
+		th, exists := ownerSt.GetThread(threadID)
+		if !exists || th.ScheduledJobID != "" {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if wsID != "" && wsID != th.WorkspaceID {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if _, _, allowed := s.authorizeCrossTenantThread(ownerUserID, tc, ownerSt, th); !allowed {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		matchedSnap := false
+		page := ownerSt.ThreadSnapshot(th.ID)
+		for round, targets := range projection.DialogueRounds(page.Turns) {
+			if !targets.Native() {
+				continue
+			}
+			for _, t := range round {
+				if t != nil && t.Snapshot != nil && t.Snapshot.TreeID == "" && t.Snapshot.BeforeOID == fromOID && t.Snapshot.AfterOID == toOID {
+					matchedSnap = true
+					break
+				}
+			}
+			if matchedSnap {
+				break
+			}
+		}
+		if !matchedSnap {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		ownerRec, uErr := s.control.GetUserByID(ownerUserID)
+		if uErr != nil || ownerRec == nil || ownerRec.Disabled {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		ownerWS, wsOK := ownerSt.GetWorkspace(th.WorkspaceID)
+		if !wsOK {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		ownerTC := s.auth.TenantContext(ownerRec)
+		dir, err = ownerTC.ResolveWorkspacePath(ownerWS.Path)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		scopedTC = tc.WithSharedWorkspace(dir, true)
+	}
+	_ = store.SharePermissionView
+	diffPreview, err := s.workspace.PreviewChanges(r.Context(), scopedTC, dir, fromOID, toOID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

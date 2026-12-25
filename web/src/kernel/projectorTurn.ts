@@ -64,6 +64,8 @@ function addAssistantTurn(
       actorId: ev.actorId || 'agent',
       actorName: p.actorName || ev.actorId,
       ...(p.isolatedUserTurn ? { isolatedUserTurn: p.isolatedUserTurn } : {}),
+      ...('triggeredByUserId' in p && p.triggeredByUserId ? { triggeredByUserId: p.triggeredByUserId } : {}),
+      ...('triggeredByName' in p && p.triggeredByName ? { triggeredByName: p.triggeredByName } : {}),
       model: p.model || '',
       content: '',
       thinking: '',
@@ -205,6 +207,12 @@ export function reduceTurnEvent(state: ProjectedState, ev: JournalEvent, covered
       const existing = list.find((t) => t.id === turnId)
       if (!covered && existing && p.isolatedTargets) existing.isolatedTargets = p.isolatedTargets
       if (!covered && existing && p.accessId) existing.accessId = p.accessId
+      if (!covered && existing) {
+        if (p.senderUserId) existing.senderUserId = p.senderUserId
+        if (p.senderUsername) existing.senderUsername = p.senderUsername
+        if (p.senderName) existing.senderName = p.senderName
+        if (typeof p.humanOnly === 'boolean') existing.humanOnly = p.humanOnly
+      }
       if (!covered && !existing) {
         const content = p.content || ''
         list.push({
@@ -213,6 +221,10 @@ export function reduceTurnEvent(state: ProjectedState, ev: JournalEvent, covered
           role: 'user',
           ...(p.isolatedTargets ? { isolatedTargets: p.isolatedTargets } : {}),
           ...(p.accessId ? { accessId: p.accessId } : {}),
+          ...(p.senderUserId ? { senderUserId: p.senderUserId } : {}),
+          ...(p.senderUsername ? { senderUsername: p.senderUsername } : {}),
+          ...(p.senderName ? { senderName: p.senderName } : {}),
+          ...(typeof p.humanOnly === 'boolean' ? { humanOnly: p.humanOnly } : {}),
           actorId: ev.actorId || 'user',
           content,
           hasContent: Boolean(content && NON_WHITESPACE_RE.test(content)),
@@ -363,6 +375,8 @@ export function reduceTurnEvent(state: ProjectedState, ev: JournalEvent, covered
         if (perm) {
           perm.decision = p.optionId
           if (p.project) perm.project = markRawSafe(p.project)
+          if (p.resolvedByUserId) perm.resolvedByUserId = p.resolvedByUserId
+          if (p.resolvedByName) perm.resolvedByName = p.resolvedByName
           perm.status = !p.optionId || String(p.optionId).startsWith('reject') ? 'denied' : 'approved'
         } else if (p.auto && p.requestId) {
           turn.permissions.push({
@@ -370,6 +384,10 @@ export function reduceTurnEvent(state: ProjectedState, ev: JournalEvent, covered
             toolCallId: p.toolCallId,
             title: p.title || '',
             options: markRaw([]),
+            ...(p.triggeredByUserId ? { triggeredByUserId: p.triggeredByUserId } : {}),
+            ...(p.triggeredByName ? { triggeredByName: p.triggeredByName } : {}),
+            ...(p.resolvedByUserId ? { resolvedByUserId: p.resolvedByUserId } : {}),
+            ...(p.resolvedByName ? { resolvedByName: p.resolvedByName } : {}),
             status: !p.optionId || String(p.optionId).startsWith('reject') ? 'denied' : 'approved',
             decision: p.optionId,
           })

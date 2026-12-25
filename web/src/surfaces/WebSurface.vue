@@ -13,6 +13,7 @@ const props = defineProps<{
   inspect?: boolean
   before?: boolean
   embedded?: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -21,7 +22,7 @@ const emit = defineEmits<{
 }>()
 
 const iframeEl = ref<HTMLIFrameElement | null>(null)
-const inspectMode = computed(() => !!props.inspect && !props.before)
+const inspectMode = computed(() => !props.readOnly && !!props.inspect && !props.before)
 defineExpose({ reloadPreview })
 const renderKey = ref(0)
 const ready = ref(false)
@@ -96,6 +97,7 @@ function onWindowMessage(ev: MessageEvent) {
   if (d.nonce !== nonce) return
 
   if (d.type === 'pv:pick' && d.target) {
+    if (props.readOnly) return
     const frameRect = iframeEl.value?.getBoundingClientRect()
     const rx = (frameRect?.left || 0) + Number(d.rect?.x || 120)
     const ry = (frameRect?.top || 0) + Number(d.rect?.y || 120)

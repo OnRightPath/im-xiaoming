@@ -71,9 +71,9 @@ func TestPlatformRegistrationForChat(t *testing.T) {
 		}
 	}
 	require.True(t, found)
-	client.titleOnly = true
+	client.noHostTools = true
 	require.Empty(t, client.sessionMCPServers())
-	client.titleOnly = false
+	client.noHostTools = false
 	client.agent.Backend = "isolated"
 	require.Empty(t, client.sessionMCPServers())
 }

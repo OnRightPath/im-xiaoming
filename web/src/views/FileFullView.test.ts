@@ -205,4 +205,69 @@ describe('FileFullView guards', () => {
     expect(wrapper.find('.ff-path').text()).toBe('dir-b')
     wrapper.unmount()
   })
+
+  it('forwards ownerUserId and threadId from URL params, honors server readOnly, and preserves scope in new-tab links', async () => {
+    window.history.replaceState(null, '', '/?view=file&workspaceId=ws-shared&path=guide.md&ownerUserId=7&threadId=th-99')
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    apiGetMock.mockResolvedValueOnce({
+      path: 'guide.md',
+      kind: 'text',
+      readOnly: true,
+      rawUrl: '/api/query/file/raw?workspaceId=ws-shared&path=guide.md&ownerUserId=7&threadId=th-99',
+      content: 'See `notes/sub.md:12` for details',
+    })
+
+    const wrapper = mount(FileFullView)
+    try {
+      await flushPromises()
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/file?workspaceId=ws-shared&path=guide.md&ownerUserId=7&threadId=th-99',
+        expect.anything(),
+      )
+      expect(wrapper.find('.ff-left .pill').text()).toBe('只读')
+      expect(wrapper.findAll('button').some(b => b.text() === '编辑')).toBe(false)
+      expect(wrapper.findAll('button').some(b => b.text() === '保存')).toBe(false)
+      expect(window.location.search).toContain('ownerUserId=7')
+      expect(window.location.search).toContain('threadId=th-99')
+
+      const fileRef = wrapper.find('[data-file-path]')
+      if (fileRef.exists()) {
+        await fileRef.trigger('click')
+        expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('ownerUserId=7'), '_blank')
+        expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('threadId=th-99'), '_blank')
+      }
+    } finally {
+      openSpy.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('propagates ownerUserId on directory listings and downloads in standalone shared directory view', async () => {
+    window.history.replaceState(null, '', '/?view=file&workspaceId=ws-shared&path=.&ownerUserId=7')
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    apiGetMock.mockImplementation((url: string) => url.startsWith('/api/query/file?')
+      ? Promise.resolve({ path: '.', kind: 'dir', readOnly: true })
+      : Promise.resolve({
+          readOnly: true,
+          entries: [{ name: 'doc.txt', path: 'doc.txt', isDir: false, size: 10 }],
+        }))
+
+    const wrapper = mount(FileFullView)
+    try {
+      await flushPromises()
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/files?workspaceId=ws-shared&path=&ownerUserId=7',
+        expect.anything(),
+      )
+      expect(wrapper.find('.ff-left .pill').text()).toBe('只读')
+      expect(wrapper.get('.ff-dir-download').attributes('href')).toBe(
+        '/api/query/file/raw?workspaceId=ws-shared&path=doc.txt&download=1&ownerUserId=7',
+      )
+      await wrapper.get('.ff-dir-row').trigger('click')
+      expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('ownerUserId=7'), '_blank')
+    } finally {
+      openSpy.mockRestore()
+      wrapper.unmount()
+    }
+  })
 })

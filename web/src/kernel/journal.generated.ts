@@ -52,11 +52,17 @@ export type JournalKind =
   | "agenda.item.returned"
   | "schedule.updated"
   | "__resync__"
+  | "share.granted"
+  | "share.updated"
+  | "share.revoked"
+  | "share.summary.updated"
+  | "__shared_resync__"
 
 export interface Event {
   seq: number
   id: string
   kind: JournalKind
+  ownerUserId?: number
   workspaceId?: string
   threadId?: string
   turnId?: string
@@ -85,6 +91,9 @@ export interface QueueItem {
   id: string
   content: string
   isolatedTargets?: string[]
+  senderUserId?: number
+  senderUsername?: string
+  senderName?: string
 }
 
 export interface UserMessage {
@@ -95,6 +104,10 @@ export interface UserMessage {
   content: string
   awaitingStart?: boolean
   isolatedTargets?: string[]
+  senderUserId?: number
+  senderUsername?: string
+  senderName?: string
+  humanOnly?: boolean
 }
 
 export interface SnapshotView {

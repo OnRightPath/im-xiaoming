@@ -39,16 +39,30 @@ const DocStub = defineComponent({
   props: {
     filePath: String,
     content: String,
+    readOnly: Boolean,
   },
   emits: ['pick', 'directEdit', 'dirty', 'focusAnchor', 'openFileRef', 'toggleDiff'],
-  template: '<div class="doc-stub" :data-content="content" />',
+  template: '<div class="doc-stub" :data-content="content" :data-readonly="String(Boolean(readOnly))" />',
 })
 
 const SymbolBarStub = defineComponent({
   name: 'SymbolActionBar',
-  props: { pick: Object },
-  emits: ['directDelete', 'commit', 'whiteboard', 'scratch', 'close'],
-  template: '<button class="direct-del-trigger" @click="$emit(\'directDelete\')">del</button>',
+  props: { pick: Object, readOnly: Boolean },
+  emits: ['directDelete', 'commit', 'sendWhiteboard', 'saveScratch', 'close'],
+  template: '<button class="direct-del-trigger" :data-readonly="String(Boolean(readOnly))" @click="$emit(\'directDelete\')">del</button>',
+})
+
+const ShareSummaryStub = defineComponent({
+  name: 'ShareSummaryCard',
+  props: {
+    targetType: String,
+    targetId: String,
+    ownerUserId: Number,
+    summary: Object,
+    isOwner: Boolean,
+    ownerName: String,
+  },
+  template: '<div class="share-summary-stub" :data-target-type="targetType" :data-target-id="targetId" :data-owner-id="ownerUserId ?? \'\'" :data-owner-name="ownerName || \'\'" />',
 })
 
 describe('deleteDirectTextTarget', () => {
@@ -107,6 +121,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
           SpreadsheetSurface: SpreadsheetStub,
           DocSurface: realEditor ? DocSurface : DocStub,
           SymbolActionBar: SymbolBarStub,
+          ShareSummaryCard: ShareSummaryStub,
           ExecutionDock: true,
           WebSurface: true,
           DocxSurface: true,
@@ -723,5 +738,249 @@ describe('SurfaceHost safety & concurrency guards', () => {
     await wrapper.get('.canvas-more-trigger').trigger('click')
     expect(wrapper.get('.canvas-menu a[download]').attributes('href')).toBe(rawUrl + '&download=1')
     wrapper.unmount()
+  })
+
+  it('enforces read-only guards, forwards ownerUserId, and renders workspace ShareSummaryCard on view-only shared workspaces', async () => {
+    vi.mocked(apiPostForm).mockReset()
+    apiGetMock.mockImplementation((path: string) => {
+      if (path.startsWith('/api/query/files?')) {
+        return Promise.resolve({
+          readOnly: true,
+          entries: [{ name: 'index.html', path: 'index.html', isDir: false, size: 30, modified: 0 }],
+        })
+      }
+      if (path.startsWith('/api/query/file?')) {
+        return Promise.resolve({
+          path: 'index.html',
+          kind: 'text',
+          readOnly: true,
+          version: 'v1',
+          rawUrl: '/api/query/file/raw?workspaceId=ws-fam&path=index.html&ownerUserId=9',
+          content: '<h1>Shared</h1>',
+        })
+      }
+      return Promise.resolve({ status: { clean: true } })
+    })
+
+    const { studio, wrapper } = mountHost()
+    try {
+      studio.sharedState.workspaces = [
+        {
+          id: 'ws-fam',
+          key: 'shared:9:ws-fam',
+          name: '家庭食谱',
+          path: '',
+          createdAt: '',
+          ownerUserId: 9,
+          ownerUsername: 'mom',
+          ownerName: '妈妈',
+          sharePermission: 'view',
+          isShared: true,
+          canShare: false,
+          summary: { status: 'ready', summary: '周末菜谱合集', highlights: ['川菜'], sourceSeq: 1, editedByUser: false },
+        },
+      ]
+      studio.activeWorkspaceId = 'shared:9:ws-fam'
+      await flushPromises()
+
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/files?workspaceId=ws-fam&path=&ownerUserId=9',
+        expect.anything(),
+      )
+      // Workspace ShareSummaryCard mounted with shared workspace metadata
+      const summaryCard = wrapper.get('.share-summary-stub')
+      expect(summaryCard.attributes('data-target-type')).toBe('workspace')
+      expect(summaryCard.attributes('data-target-id')).toBe('ws-fam')
+      expect(summaryCard.attributes('data-owner-id')).toBe('9')
+      expect(summaryCard.attributes('data-owner-name')).toBe('妈妈')
+
+      // Drawer hides create/upload menu & delete button, keeps refresh & download with ownerUserId
+      expect(wrapper.find('.drawer-menu-anchor').exists()).toBe(false)
+      expect(wrapper.find('.drawer-refresh-btn').exists()).toBe(true)
+      expect(wrapper.find('.entry-del').exists()).toBe(false)
+      expect(wrapper.get('.entry-download').attributes('href')).toBe(
+        '/api/query/file/raw?workspaceId=ws-fam&path=index.html&download=1&ownerUserId=9',
+      )
+
+      // Drag-drop upload must be ignored in read-only mode
+      await wrapper.get('.files-stage-wrap').trigger('drop', { dataTransfer: { files: [new File(['x'], 'blocked.txt')] } })
+      await flushPromises()
+      expect(apiPostForm).not.toHaveBeenCalled()
+
+      // Open index.html -> WebSurface inspect toggle hidden, Terminal hidden in CanvasMore
+      await wrapper.get('.entry-row').trigger('click')
+      await flushPromises()
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/file?workspaceId=ws-fam&path=index.html&ownerUserId=9',
+        expect.anything(),
+      )
+      expect(wrapper.find('.inspect-toggle').exists()).toBe(false)
+
+      await wrapper.get('.canvas-more-trigger').trigger('click')
+      const menuText = wrapper.get('.canvas-menu').text()
+      expect(menuText).not.toContain('终端')
+      expect(menuText).not.toContain('学习练习')
+      await wrapper.get('.view-source').trigger('click')
+      await flushPromises()
+
+      const doc = wrapper.getComponent(DocStub)
+      expect(doc.attributes('data-readonly')).toBe('true')
+      doc.vm.$emit('directEdit', 'should not save')
+      doc.vm.$emit('pick', {
+        target: { kind: 'text', file: 'index.html', line: 1, quote: 'Shared' },
+        rect: { x: 10, y: 10 },
+        canDirectDelete: true,
+      })
+      await nextTick()
+      const symBar = wrapper.getComponent(SymbolBarStub)
+      expect(symBar.attributes('data-readonly')).toBe('true')
+      symBar.vm.$emit('directDelete')
+      symBar.vm.$emit('commit', { intent: 'edit', note: 'blocked' })
+      await flushPromises()
+      expect(dispatchCommandMock).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('forwards ownerUserId on collaborative shared workspace writes, uploads, and keeps terminal available', async () => {
+    vi.mocked(apiPostForm).mockReset().mockResolvedValue({})
+    apiGetMock.mockImplementation((path: string) => {
+      if (path.startsWith('/api/query/files?')) {
+        return Promise.resolve({
+          readOnly: false,
+          entries: [{ name: 'plan.md', path: 'plan.md', isDir: false, size: 12, modified: 0 }],
+        })
+      }
+      if (path.startsWith('/api/query/file?')) {
+        return Promise.resolve({
+          path: 'plan.md',
+          kind: 'text',
+          readOnly: false,
+          version: 'v1',
+          content: 'hello',
+        })
+      }
+      return Promise.resolve({ status: { clean: true } })
+    })
+
+    const { studio, stage, wrapper } = mountHost()
+    try {
+      studio.sharedState.workspaces = [
+        {
+          id: 'ws-collab',
+          key: 'shared:5:ws-collab',
+          name: '旅行计划',
+          path: '',
+          createdAt: '',
+          ownerUserId: 5,
+          ownerUsername: 'dad',
+          ownerName: '爸爸',
+          sharePermission: 'collaborate',
+          isShared: true,
+          canShare: false,
+        },
+      ]
+      studio.activeWorkspaceId = 'shared:5:ws-collab'
+      await flushPromises()
+
+      expect(wrapper.find('.drawer-menu-anchor').exists()).toBe(true)
+      expect(wrapper.find('.entry-del').exists()).toBe(true)
+
+      // Upload forwards ownerUserId on both query and FormData
+      await wrapper.get('.files-stage-wrap').trigger('drop', { dataTransfer: { files: [new File(['hi'], 'trip.txt')] } })
+      await flushPromises()
+      expect(vi.mocked(apiPostForm)).toHaveBeenCalledWith(
+        '/api/workspace/upload?workspaceId=ws-collab&ownerUserId=5',
+        expect.any(FormData),
+        expect.anything(),
+      )
+      expect(vi.mocked(apiPostForm).mock.calls[0][1].get('ownerUserId')).toBe('5')
+
+      // Direct edit forwards ownerUserId
+      await wrapper.get('.entry-row').trigger('click')
+      await flushPromises()
+      dispatchCommandMock.mockResolvedValueOnce({ version: 'v2' })
+      wrapper.getComponent(DocStub).vm.$emit('directEdit', 'hello family')
+      await flushPromises()
+      expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
+        workspaceId: 'ws-collab',
+        path: 'plan.md',
+        content: 'hello family',
+        version: 'v1',
+        ownerUserId: 5,
+      })
+
+      await wrapper.get('.canvas-more-trigger').trigger('click')
+      const menu = wrapper.get('.canvas-menu')
+      expect(menu.text()).toContain('终端')
+      expect(menu.text()).not.toContain('学习练习')
+
+      const scheduleBtn = menu.findAll('button').find(b => b.text().includes('加入日程'))!
+      await scheduleBtn.trigger('click')
+      expect(stage.scheduleSeed?.source?.workspaceId).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('forwards ownerUserId and threadId for thread-only shared files and enforces read-only without workspace dir listing', async () => {
+    apiGetMock.mockImplementation((path: string) => {
+      if (path.startsWith('/api/query/file?')) {
+        return Promise.resolve({
+          path: 'report.md',
+          kind: 'text',
+          readOnly: true,
+          version: 'v1',
+          content: '# Summary',
+        })
+      }
+      return Promise.resolve({ entries: [] })
+    })
+
+    const { studio, wrapper } = mountHost()
+    try {
+      studio.sharedState.threads = [
+        {
+          id: 'th-shared-only',
+          workspaceId: 'ws-private',
+          workspaceName: '私有目录',
+          title: '单会话分享',
+          kind: 'direct',
+          agentId: 'codex',
+          model: '',
+          thinkingEffort: '',
+          autoApprove: false,
+          pinned: false,
+          archived: false,
+          running: false,
+          queue: [],
+          updatedAt: '',
+          createdAt: '',
+          ownerUserId: 8,
+          ownerUsername: 'alice',
+          ownerName: 'Alice',
+          sharePermission: 'collaborate',
+          shareSource: 'thread',
+          isShared: true,
+        },
+      ]
+      studio.activeThreadId = 'th-shared-only'
+      await flushPromises()
+      apiGetMock.mockClear()
+
+      studio.openFile('report.md')
+      await flushPromises()
+
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/file?workspaceId=ws-private&path=report.md&ownerUserId=8&threadId=th-shared-only',
+        expect.anything(),
+      )
+      expect(apiGetMock.mock.calls.some(([url]) => String(url).startsWith('/api/query/files?'))).toBe(false)
+      expect(wrapper.find('.share-summary-stub').exists()).toBe(false)
+      expect(wrapper.getComponent(DocStub).attributes('data-readonly')).toBe('true')
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

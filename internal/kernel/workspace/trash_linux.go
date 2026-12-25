@@ -23,6 +23,17 @@ var deleted sync.Map
 // Move only the selected entry. Pinned directory descriptors keep both ends
 // confined, and RENAME_NOREPLACE protects a newly created file on undo.
 func (m *Manager) Trash(tc *tenant.Context, dir, path, token string) (string, error) {
+	if tc == nil {
+		return "", errors.New("invalid trash location")
+	}
+	return m.TrashForOwner(tc.RuntimeRoot, tc, dir, path, token)
+}
+
+// TrashForOwner stores trashed entries under trashRuntimeRoot (the workspace owner's
+// RuntimeRoot for cross-tenant collaborations) so a collaborator's own RW RuntimeRoot
+// never receives owner files that would survive share revocation, while still binding
+// undo authorization to tc.UserID.
+func (m *Manager) TrashForOwner(trashRuntimeRoot string, tc *tenant.Context, dir, path, token string) (string, error) {
 	safe, _, err := m.policy.AuthorizeWorkspacePath(tc, dir, ".")
 	if err != nil {
 		return "", err
@@ -33,8 +44,11 @@ func (m *Manager) Trash(tc *tenant.Context, dir, path, token string) (string, er
 		target = filepath.Join(safe, target)
 	}
 	rel, err := relInsideRoot(safe, filepath.Clean(target))
-	if err != nil || rel == "." || tc.RuntimeRoot == "" {
+	if err != nil || rel == "." || trashRuntimeRoot == "" {
 		return "", errors.New("invalid trash location")
+	}
+	if err := os.MkdirAll(trashRuntimeRoot, 0o700); err != nil {
+		return "", err
 	}
 	root, err := os.OpenRoot(safe)
 	if err != nil {
@@ -46,7 +60,7 @@ func (m *Manager) Trash(tc *tenant.Context, dir, path, token string) (string, er
 		return "", err
 	}
 	defer parent.Close()
-	runtime, err := os.OpenRoot(tc.RuntimeRoot)
+	runtime, err := os.OpenRoot(trashRuntimeRoot)
 	if err != nil {
 		return "", err
 	}
@@ -84,7 +98,7 @@ func (m *Manager) Trash(tc *tenant.Context, dir, path, token string) (string, er
 		return "", err
 	}
 	deleted.Store(token, item)
-	base := tc.RuntimeRoot
+	base := trashRuntimeRoot
 	time.AfterFunc(time.Minute, func() {
 		item.mu.Lock()
 		defer item.mu.Unlock()

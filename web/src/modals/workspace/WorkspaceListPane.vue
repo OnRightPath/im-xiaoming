@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t as tr } from '@/i18n'
-import { computed, nextTick, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref } from 'vue'
 import {
   Archive,
   ArchiveRestore,
@@ -13,6 +13,7 @@ import {
   Loader2,
   Pencil,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   X,
@@ -23,6 +24,8 @@ import { compareIsoDesc } from '@/utils/formatters'
 import { handleEnterKey } from '@/utils/imeGuard'
 import { useConfirmAction } from '@/utils/useConfirmAction'
 import { formatCompactPath, type WorkspaceToast } from './workspacePath'
+
+const SharePopover = defineAsyncComponent(() => import('@/components/SharePopover.vue'))
 
 const props = defineProps<{
   defaultProjectRoot: string
@@ -57,8 +60,39 @@ const editingId = ref('')
 const editingName = ref('')
 const renameSaving = ref(false)
 const renameInputEl = ref<HTMLInputElement | null>(null)
+const shareTargetWs = ref<WorkspaceView | null>(null)
+const shareAnchorEl = ref<HTMLElement | null>(null)
 function setRenameInputEl(el: unknown) {
   renameInputEl.value = el instanceof HTMLInputElement ? el : null
+}
+
+function canShareWorkspace(w: WorkspaceView): boolean {
+  if (w.id === 'ws-default' || w.archived) return false
+  const meta = studio.ownShares.workspaces[w.id]
+  return meta ? meta.canShare : true
+}
+
+function shareTooltip(w: WorkspaceView): string {
+  if (w.id === 'ws-default') return tr('默认工作区不支持共享')
+  if (!canShareWorkspace(w)) return tr('仅管理员可共享宿主机目录')
+  const cnt = studio.ownShares.workspaces[w.id]?.sharedWith?.length || 0
+  return cnt > 0 ? tr('共享项目（已共享给 {0} 人）', [cnt]) : tr('共享项目')
+}
+
+function openShare(w: WorkspaceView, e: MouseEvent) {
+  if (!canShareWorkspace(w)) return
+  if (shareTargetWs.value?.id === w.id) {
+    shareTargetWs.value = null
+    shareAnchorEl.value = null
+    return
+  }
+  shareTargetWs.value = w
+  shareAnchorEl.value = e.currentTarget as HTMLElement | null
+}
+
+function closeShare() {
+  shareTargetWs.value = null
+  shareAnchorEl.value = null
 }
 
 // Inline two-step confirm state
@@ -397,8 +431,14 @@ async function runBatchArchive(archived: boolean) {
 }
 
 defineExpose({
-  hasActiveEdit: () => Boolean(editingId.value),
-  cancelActiveEdit: cancelRename,
+  hasActiveEdit: () => Boolean(editingId.value || shareTargetWs.value),
+  cancelActiveEdit: () => {
+    if (shareTargetWs.value) {
+      closeShare()
+      return
+    }
+    cancelRename()
+  },
   switchView,
 })
 </script>
@@ -615,10 +655,31 @@ defineExpose({
               pinned:
                 confirmDeleteId === w.id ||
                 confirmArchiveId === w.id ||
-                busyIds.has(w.id),
+                busyIds.has(w.id) ||
+                shareTargetWs?.id === w.id ||
+                studio.ownShares.workspaces[w.id]?.isShared,
             }"
             @click.stop
           >
+            <button
+              v-if="!w.archived"
+              type="button"
+              class="ws-share-btn"
+              :class="{ shared: studio.ownShares.workspaces[w.id]?.isShared, open: shareTargetWs?.id === w.id }"
+              :disabled="!canShareWorkspace(w)"
+              :title="shareTooltip(w)"
+              :aria-label="tr('共享项目 {0}', [w.name])"
+              @click="openShare(w, $event)"
+            >
+              <Share2 :size="13" />
+              <span
+                v-if="(studio.ownShares.workspaces[w.id]?.sharedWith?.length || 0) > 0"
+                class="ws-share-cnt mono"
+              >
+                {{ studio.ownShares.workspaces[w.id]?.sharedWith?.length }}
+              </span>
+            </button>
+
             <button
               type="button"
               class="ws-act-btn"
@@ -756,6 +817,15 @@ defineExpose({
         </button>
       </div>
     </Transition>
+
+    <SharePopover
+      v-if="shareTargetWs"
+      target-type="workspace"
+      :target-id="shareTargetWs.id"
+      :title="shareTargetWs.name"
+      :anchor-el="shareAnchorEl"
+      @close="closeShare"
+    />
   </div>
 </template>
 
@@ -766,6 +836,32 @@ defineExpose({
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.ws-share-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  gap: 3px;
+  border-radius: 8px;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  background: transparent;
+  transition: background 120ms ease, color 120ms ease;
+}
+.ws-share-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-color) 11%, transparent);
+  color: var(--accent-color);
+}
+.ws-share-btn.shared,
+.ws-share-btn.open {
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+.ws-share-cnt {
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .ws-toolbar {

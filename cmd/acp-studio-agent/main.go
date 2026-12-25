@@ -109,6 +109,20 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 		a.emitUsage(ctx, req.SessionId, 240, 0.0006)
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}
+	// Structured ProfileSummary ACP handling (Share Summary generation).
+	if strings.Contains(prompt, "=== BEGIN SHARED CONTENT DATA ===") {
+		respJSON := buildShareSummaryJSON(prompt)
+		a.stream(ctx, req.SessionId, respJSON)
+		a.emitUsage(ctx, req.SessionId, 180, 0.0004)
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+	// Structured ProfileBtw ACP handling (ephemeral private /btw side-question).
+	if strings.Contains(prompt, "[Private /btw Question]") {
+		reply := buildBtwReply(prompt)
+		a.stream(ctx, req.SessionId, reply)
+		a.emitUsage(ctx, req.SessionId, 160, 0.0003)
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
 
 	command := ""
 	for word := range strings.FieldsSeq(prompt) {
@@ -238,6 +252,9 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 	if a.persona == "critic" {
 		reply := fmt.Sprintf("### 架构审阅视角\n\n关于「%s」：\n\n1. **真相唯一性**：所有变更以单调 `seq` 落入租户 Journal，断线重连零漂移。\n2. **安全边界**：路径读写与终端均受 `PolicyGate` 与 OS 沙箱拦截，杜绝越权访问。\n3. **交互建议**：划选任意段落即可拉出同源 Anchor 侧边线程。\n", strings.TrimSpace(prompt))
 		a.stream(ctx, req.SessionId, reply)
+	} else if strings.Contains(prompt, "[Shared Family Brainstorming Thread]") {
+		reply := buildBrainstormingReply(prompt)
+		a.stream(ctx, req.SessionId, reply)
 	} else {
 		reply := fmt.Sprintf("### im 小明 已完成响应\n\n你刚刚发送了：%s\n\n当前引擎基于 **Event Journal + Snapshot Workspace + Actor Runtime + Artifact/Lens** 四大原语运行：\n\n- 输入 `/edit` 写入示例文件并触发**自动回合快照、在线 Diff 与一键时光回滚**\n- 输入 `/perm` 触发 **PolicyGate 交互式权限审批卡**\n- 输入 `/ask` 触发**结构化交互提问卡**\n- 在本段文字上**直接鼠标划选任意片段**，原地弹出浮条体验 **QuickAsk、Review 批注与 Learn SVG 白板**\n", strings.TrimSpace(prompt))
 		a.stream(ctx, req.SessionId, reply)
@@ -245,6 +262,87 @@ func (a *studioAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Pr
 
 	a.emitUsage(ctx, req.SessionId, 380, 0.0009)
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func buildShareSummaryJSON(prompt string) string {
+	data := prompt
+	if _, after, ok := strings.Cut(data, "=== BEGIN SHARED CONTENT DATA ==="); ok {
+		data = after
+	}
+	if before, _, ok := strings.Cut(data, "=== END SHARED CONTENT DATA ==="); ok {
+		data = before
+	}
+	var title string
+	var highlights []string
+	for _, rawLine := range strings.Split(data, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "Title:") {
+			title = strings.TrimSpace(strings.TrimPrefix(line, "Title:"))
+		} else if strings.HasPrefix(line, "Project:") {
+			title = strings.TrimSpace(strings.TrimPrefix(line, "Project:"))
+		} else if strings.HasPrefix(line, "Files:") {
+			if files := strings.TrimSpace(strings.TrimPrefix(line, "Files:")); files != "" {
+				highlights = append(highlights, "主要文件："+files)
+			}
+		} else if strings.HasPrefix(line, "User") || strings.HasPrefix(line, "Assistant") {
+			if idx := strings.Index(line, ":"); idx > 0 {
+				snippet := strings.TrimSpace(line[idx+1:])
+				if snippet != "" && len(highlights) < 3 {
+					r := []rune(snippet)
+					if len(r) > 48 {
+						snippet = string(r[:48]) + "…"
+					}
+					highlights = append(highlights, snippet)
+				}
+			}
+		}
+	}
+	summary := "共享讨论与协作速览。"
+	if title != "" {
+		if strings.Contains(data, "Project:") {
+			summary = fmt.Sprintf("「%s」共享项目速览，包含核心文件与协作进展。", title)
+		} else {
+			summary = fmt.Sprintf("围绕「%s」的家庭协作讨论速览与当前进展。", title)
+		}
+	}
+	if len(highlights) == 0 {
+		highlights = []string{"支持实时协作与头脑风暴", "随时 @ 代理整理要点"}
+	}
+	out, _ := json.Marshal(map[string]any{
+		"summary":    summary,
+		"highlights": highlights,
+	})
+	return string(out)
+}
+
+func buildBtwReply(prompt string) string {
+	question := prompt
+	if _, after, ok := strings.Cut(prompt, "[Private /btw Question]"); ok {
+		question = strings.TrimSpace(after)
+	}
+	if question == "" {
+		return "这是私密 `/btw` 侧边回答，仅对你本人可见，不会写入主对话记录。"
+	}
+	return fmt.Sprintf("针对你的私密提问「%s」：\n\n结合当前上下文，建议先聚焦核心要点并分步核对细节；此回答仅你本人可见，不会打扰原共享对话。", question)
+}
+
+func buildBrainstormingReply(prompt string) string {
+	lines := strings.Split(strings.TrimSpace(prompt), "\n")
+	latest := ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" && !strings.HasPrefix(line, "[") {
+			latest = line
+			break
+		}
+	}
+	if latest == "" {
+		latest = "大家的讨论"
+	}
+	return fmt.Sprintf("已结合刚才大家的头脑风暴内容整理回复（回应：%s）：\n\n1. **已对齐要点**：综合每位家庭成员的发言与补充想法。\n2. **下一步建议**：可继续自由讨论，需要整理或执行时再随时 `@` 我。", latest)
 }
 
 func buildLearnGenerateJSON(prompt string) string {

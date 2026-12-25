@@ -25,6 +25,8 @@ export interface UserPrefs {
   activeLens?: CanvasLens
   reviewBaselineSeq?: number
   threadReviewedSeq?: Record<string, number>
+  sharedReviewedSeq?: Record<string, number>
+  dismissedShareSummaries?: Record<string, string>
   agendaReviewedAt?: string
   completionSound?: boolean
   completionNotifications?: boolean
@@ -121,6 +123,32 @@ export function saveUserPrefs(username: string, patch: Partial<UserPrefs>): User
     }
   }
 
+  let prunedSharedReviewed = patch.sharedReviewedSeq
+    ? {
+        ...(current.sharedReviewedSeq || {}),
+        ...patch.sharedReviewedSeq,
+      }
+    : current.sharedReviewedSeq || {}
+  if (patch.sharedReviewedSeq) {
+    const entries = Object.entries(prunedSharedReviewed)
+    if (entries.length > 400) {
+      prunedSharedReviewed = Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, 400))
+    }
+  }
+
+  let prunedDismissedSummaries = patch.dismissedShareSummaries
+    ? {
+        ...(current.dismissedShareSummaries || {}),
+        ...patch.dismissedShareSummaries,
+      }
+    : current.dismissedShareSummaries || {}
+  if (patch.dismissedShareSummaries) {
+    const entries = Object.entries(prunedDismissedSummaries)
+    if (entries.length > 200) {
+      prunedDismissedSummaries = Object.fromEntries(entries.slice(-200))
+    }
+  }
+
   const merged: UserPrefs = {
     ...current,
     ...patch,
@@ -137,6 +165,8 @@ export function saveUserPrefs(username: string, patch: Partial<UserPrefs>): User
         }
       : current.agentPrefs || {},
     threadReviewedSeq: prunedReviewed,
+    sharedReviewedSeq: prunedSharedReviewed,
+    dismissedShareSummaries: prunedDismissedSummaries,
   }
   prefsCache.set(key, merged)
   schedulePrefsFlush(key)

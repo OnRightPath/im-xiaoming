@@ -88,16 +88,28 @@ func (s *turnStream) onEvent(ev StreamEvent) {
 		s.batcher.Flush()
 		s.write(journal.EventTurnPlanUpdated, ev.Data)
 	case "permission_request":
-		if s.policy != nil {
-			if m, ok := ev.Data.(map[string]any); ok {
+		payload := ev.Data
+		if m, ok := ev.Data.(map[string]any); ok {
+			if s.policy != nil {
 				if reqID, _ := m["requestId"].(string); reqID != "" {
 					s.policy.AttachApprovalTurn(reqID, s.log.userID, s.log.workspaceID, s.log.threadID, s.log.turnID)
 				}
 			}
+			if s.log.triggeredByUserID != 0 {
+				cp := make(map[string]any, len(m)+2)
+				for k, v := range m {
+					cp[k] = v
+				}
+				cp["triggeredByUserId"] = s.log.triggeredByUserID
+				if s.log.triggeredByName != "" {
+					cp["triggeredByName"] = s.log.triggeredByName
+				}
+				payload = cp
+			}
 		}
 		s.toolBatcher.Flush()
 		s.batcher.Flush()
-		s.write(journal.EventTurnPermissionAsked, ev.Data)
+		s.write(journal.EventTurnPermissionAsked, payload)
 	}
 }
 

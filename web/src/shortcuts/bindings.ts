@@ -17,6 +17,7 @@ export const bindings = {
   'thread.pending': ['global', '定位下一项审批或提问', 'F8'],
   'thread.stop': ['global', '停止当前执行', 'Mod+Shift+Period'],
   'thread.rename': ['global', '重命名会话', 'F2'],
+  'thread.btw': ['global', '私密旁路提问 (/btw)', ''],
   'rail.toggle': ['global', '切换侧边栏', 'Mod+Backslash'],
   'canvas.files': ['global', '打开文件工作面', 'Mod+Shift+E'],
   'canvas.terminal': ['global', '打开沙箱终端', 'Ctrl+Backquote'],

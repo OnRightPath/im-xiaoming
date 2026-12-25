@@ -699,7 +699,9 @@ it('selects native slash commands, preserves arguments and sends an exact comman
     await vi.dynamicImportSettled()
     await flushPromises()
     expect(get).toHaveBeenCalledWith(expect.stringContaining('threadId=chat'))
-    expect(wrapper.findAll('.slash-row')).toHaveLength(14)
+    expect(wrapper.findAll('.slash-row')).toHaveLength(15)
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    expect(wrapper.get('.slash-row.active').text()).toContain('/btw')
     await input.trigger('keydown', { key: 'ArrowUp' })
     expect(wrapper.get('.slash-row.active').text()).toContain('/project:review')
     await input.trigger('keydown', { key: 'Tab' })
@@ -724,7 +726,10 @@ it('selects native slash commands, preserves arguments and sends an exact comman
     get.mockResolvedValue({ meta: { agentId: 'a', commands: [] } })
     await input.setValue('/')
     await flushPromises()
-    expect(wrapper.find('.slash-crystal').exists()).toBe(false)
+    // Even with 0 remote commands, builtin /btw remains reachable in the slash palette
+    expect(wrapper.find('.slash-crystal').exists()).toBe(true)
+    expect(wrapper.findAll('.slash-row')).toHaveLength(1)
+    expect(wrapper.get('.slash-row').text()).toContain('/btw')
     expect(wrapper.get('.slash-input-hint').text()).toContain('直接输入')
     await input.setValue('/manual args')
     await wrapper.get('.send-btn').trigger('click')
@@ -1131,4 +1136,109 @@ it('keeps scratch and stash controls mutually exclusive in the same trailing foo
     await chat.setValue('手机灵感')
     expect(leftButtons()).toEqual(['plus', 'mobile-model', 'stash'])
   } finally { close() }
+})
+
+it('shows brainstorming hint, filters shared @mentions to callable non-isolated agents, and intercepts /btw without calling sendMessage', async () => {
+  const { useAuthStore } = await import('@/stores/auth')
+  const { useBtwStore } = await import('@/stores/btwStore')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  auth.user = {
+    id: 2,
+    username: 'bob',
+    displayName: 'Bob',
+    role: 'user',
+    disabled: false,
+    workspaceRoot: '/home/bob',
+    skillsRoot: '/home/bob/.skills',
+    allowedAgents: ['codex', 'admin-ag'],
+    quotaLimit2h: 0,
+    quotaLimitDay: 0,
+  }
+  const studio = useStudioStore()
+  studio.isMobile = false
+  studio.agents = [
+    { id: 'codex', name: 'Codex', backend: 'codex', enabled: true },
+    { id: 'admin-ag', name: 'AdminOnly', backend: 'claude', enabled: true, adminOnly: true },
+    { id: 'iso-ag', name: 'Isolated', backend: 'codex', enabled: true, sandboxId: 'kvm-1' },
+    { id: 'iso-be', name: 'IsolatedBackend', backend: 'isolated', enabled: true },
+    { id: 'isolated-box', name: 'IsolatedPrefix', backend: 'acp', enabled: true },
+    { id: 'denied-ag', name: 'Denied', backend: 'gemini', enabled: true },
+  ]
+  studio.sharedState.threads = [
+    {
+      id: 'th-shared-collab',
+      workspaceId: 'ws-1',
+      title: '头脑风暴',
+      kind: 'direct',
+      agentId: 'codex',
+      model: '',
+      thinkingEffort: '',
+      autoApprove: false,
+      pinned: false,
+      archived: false,
+      running: false,
+      queue: [],
+      createdAt: '',
+      updatedAt: '',
+      ownerUserId: 1,
+      ownerUsername: 'alice',
+      ownerName: 'Alice',
+      sharePermission: 'collaborate',
+      shareSource: 'thread',
+      isShared: true,
+    },
+  ] as any
+  studio.activeThreadId = 'th-shared-collab'
+  const sendSpy = vi.spyOn(studio, 'sendMessage').mockResolvedValue()
+  const btw = useBtwStore()
+  const btwOpenSpy = vi.spyOn(btw, 'open').mockImplementation(() => {})
+
+  const wrapper = mount(ComposerBar, {
+    global: { plugins: [pinia], stubs: { AccountQuotaStatus: true } },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find('.shared-brainstorm-hint').text()).toContain('共享对话 · 直接发消息给家人，@代理 才会触发 AI')
+
+    // @ mention in shared thread only lists callable, non-isolated, non-adminOnly agents
+    const input = wrapper.get('textarea')
+    await input.setValue('@')
+    await input.trigger('input')
+    await flushPromises()
+    const rows = wrapper.findAll('.mention-row')
+    expect(rows.map((r) => r.text())).toHaveLength(1)
+    expect(rows[0].text()).toContain('@codex')
+
+    // /btw <question> opens ephemeral btw window and NEVER calls studio.sendMessage
+    await input.setValue('/btw 这个词是什么意思？')
+    await wrapper.get('.send-btn').trigger('click')
+    await flushPromises()
+    expect(btwOpenSpy).toHaveBeenCalledWith('这个词是什么意思？')
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect((input.element as HTMLTextAreaElement).value).toBe('')
+
+    // Thread-only collaborate share hides upload in desktop UsageMenu and rejects file drag-drop
+    await wrapper.get('.usage-trigger').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.usage-menu').text()).not.toContain('上传文件')
+    await wrapper.get('.usage-trigger').trigger('click')
+    await flushPromises()
+
+    const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent
+    Object.defineProperty(dropEvent, 'dataTransfer', {
+      value: {
+        types: ['Files'],
+        files: [new File(['hi'], 'note.txt')],
+        dropEffect: '',
+      },
+    })
+    wrapper.get('.composer-card').element.dispatchEvent(dropEvent)
+    await flushPromises()
+    expect(wrapper.find('.attach-chip').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    studio.shutdown()
+  }
 })

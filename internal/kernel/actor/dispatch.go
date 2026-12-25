@@ -3,6 +3,7 @@ package actor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -11,26 +12,27 @@ import (
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/pkg/runner"
 	"im-xiaoming/internal/store"
 )
 
-func (r *Runtime) runThreadLoop(ctx context.Context, tc *tenant.Context, threadID string, item projection.QueueItem, done chan struct{}) {
+func (r *Runtime) runThreadLoop(ctx context.Context, ownerUserID int64, tc *tenant.Context, threadID string, item projection.QueueItem, done chan struct{}) {
 	defer r.wg.Done()
 	if item.ID != "" {
-		r.runThreadPrompt(ctx, tc, threadID, item)
+		r.runThreadPromptForOwner(ctx, ownerUserID, tc, threadID, item)
 		if done != nil {
 			close(done)
 		}
 	}
 	for {
-		ctx, next := r.nextQueuedPrompt(tc, threadID)
-		if ctx == nil {
+		nextCtx, next, nextTC := r.nextQueuedPromptForOwner(ownerUserID, tc, threadID)
+		if nextCtx == nil {
 			return
 		}
-		r.runThreadPrompt(ctx, tc, threadID, next.QueueItem)
+		r.runThreadPromptForOwner(nextCtx, ownerUserID, nextTC, threadID, next.QueueItem)
 	}
 }
 
@@ -54,7 +56,35 @@ func isAgentPendingInQueue(queue []actorDispatchStep, agentID string) bool {
 	return false
 }
 
-func (r *Runtime) recordTurnFailure(tc *tenant.Context, th *projection.ThreadView, actorID string, cause error) {
+func (r *Runtime) resolveActorModelEffort(ownerUserID int64, actorTC *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord) (modelName, effort, fastMode string) {
+	if ag == nil {
+		return "", "", ""
+	}
+	var userDef *store.UserAgentDefault
+	if r.control != nil && actorTC != nil {
+		if pref, err := r.control.GetUserAgentDefault(actorTC.UserID, ag.ID); err == nil {
+			userDef = pref
+		}
+	}
+	defModel, defEffort := store.ResolveAgentDefaults(ag, userDef)
+	// Only inherit thread-level model/effort overrides when the thread owner runs the
+	// thread's primary agent; collaborators and on-the-fly @mentioned agents use their own defaults.
+	useThreadOverrides := actorTC != nil && ownerUserID == actorTC.UserID && th != nil && th.Kind != "group" && ag.ID == th.AgentID
+	modelName = defModel
+	if useThreadOverrides && th.Model != "" {
+		modelName = th.Model
+	}
+	effort = defEffort
+	if useThreadOverrides {
+		fastMode = th.FastMode
+	}
+	if useThreadOverrides && th.ThinkingEffort != "" {
+		effort = th.ThinkingEffort
+	}
+	return modelName, effort, fastMode
+}
+
+func (r *Runtime) recordTurnFailure(ownerUserID int64, actorTC *tenant.Context, th *projection.ThreadView, actorID string, cause error) {
 	if th == nil || cause == nil {
 		return
 	}
@@ -71,10 +101,18 @@ func (r *Runtime) recordTurnFailure(tc *tenant.Context, th *projection.ThreadVie
 		}
 	}
 	log := turnJournal{
-		engine: r.journal, userID: tc.UserID, workspaceID: th.WorkspaceID,
+		engine: r.journal, userID: ownerUserID, billingUserID: ownerUserID, workspaceID: th.WorkspaceID,
 		threadID: th.ID, turnID: uuid.NewString(), actorID: actorID,
 	}
-	if err := log.append(journal.EventTurnStarted, map[string]string{"actorName": actorName}); err != nil {
+	started := map[string]any{"actorName": actorName}
+	if actorTC != nil {
+		log.billingUserID = actorTC.UserID
+		if ownerUserID != actorTC.UserID || r.isThreadSharedMode(ownerUserID, actorTC.UserID, th) {
+			started["triggeredByUserId"] = actorTC.UserID
+			started["triggeredByName"] = share.ContextDisplayName(actorTC)
+		}
+	}
+	if err := log.append(journal.EventTurnStarted, started); err != nil {
 		log.recordInterruption(err, true)
 		return
 	}
@@ -82,14 +120,18 @@ func (r *Runtime) recordTurnFailure(tc *tenant.Context, th *projection.ThreadVie
 }
 
 func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threadID string, item projection.QueueItem) {
-	defer r.popPendingAutoTitle(tc.UserID, threadID)
+	r.runThreadPromptForOwner(ctx, tc.UserID, tc, threadID, item)
+}
+
+func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64, tc *tenant.Context, threadID string, item projection.QueueItem) {
+	defer r.popPendingAutoTitle(ownerUserID, threadID)
 
 	userTurnID, prompt := item.ID, item.Content
 	if hook := r.beforeRunPrompt; hook != nil {
 		hook(threadID, userTurnID)
 	}
-	key := runKey(tc.UserID, threadID)
-	st, err := r.proj.StateFor(tc.UserID)
+	key := runKey(ownerUserID, threadID)
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return
 	}
@@ -99,34 +141,59 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 	}
 	if ctx.Err() != nil {
 		if r.closeCtx.Err() == nil && r.transport != nil {
-			r.recordTurnFailure(tc, th, th.AgentID, ctx.Err())
+			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, ctx.Err())
 		}
 		return
 	}
 	refreshedTC, authErr := r.refreshTenantContext(tc)
 	if authErr != nil {
-		r.recordTurnFailure(tc, th, th.AgentID, authErr)
+		r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, authErr)
 		return
 	}
 	tc = refreshedTC
 
-	if item.IsolatedTargets == nil {
-		r.recordTurnFailure(tc, th, "system", errIsolationChanged)
-		return
+	if ownerUserID != tc.UserID {
+		perm := r.effectiveSharedThreadPermission(ownerUserID, st, th, tc.UserID)
+		if perm != store.SharePermissionCollaborate {
+			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, tenant.ErrForbidden)
+			return
+		}
 	}
-	targets, targetErr := r.resolveTargetAgents(tc, th, prompt)
-	if targetErr != nil {
-		r.recordTurnFailure(tc, th, th.AgentID, targetErr)
-		return
+
+	sharedMode := r.isThreadSharedMode(ownerUserID, tc.UserID, th)
+
+	var targets []*store.AgentRecord
+	var targetErr error
+	if sharedMode {
+		targets, targetErr = r.resolveSharedMentions(tc, th, prompt)
+		if targetErr != nil {
+			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, targetErr)
+			return
+		}
+		if len(targets) == 0 {
+			// Plain message in shared mode should never invoke an agent.
+			return
+		}
+	} else {
+		if item.IsolatedTargets == nil {
+			r.recordTurnFailure(ownerUserID, tc, th, "system", errIsolationChanged)
+			return
+		}
+		targets, targetErr = r.resolveTargetAgents(tc, th, prompt)
+		if targetErr != nil {
+			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, targetErr)
+			return
+		}
+		if item.PracticeAgent != "" && (len(targets) != 1 || targets[0].ID != item.PracticeAgent || th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent) {
+			r.recordTurnFailure(ownerUserID, tc, th, "system", policy.ErrAgentDenied)
+			return
+		}
+		if !item.MatchesTargets(isolatedTargetIDs(targets)) || item.AccessID != directoryID(th, item.IsolatedTargets) {
+			r.recordTurnFailure(ownerUserID, tc, th, "system", errIsolationChanged)
+			return
+		}
 	}
-	if item.PracticeAgent != "" && (len(targets) != 1 || targets[0].ID != item.PracticeAgent || th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent) {
-		r.recordTurnFailure(tc, th, "system", policy.ErrAgentDenied)
-		return
-	}
-	if !item.MatchesTargets(isolatedTargetIDs(targets)) || item.AccessID != directoryID(th, item.IsolatedTargets) {
-		r.recordTurnFailure(tc, th, "system", errIsolationChanged)
-		return
-	}
+
 	var queue []actorDispatchStep
 	for _, ag := range targets {
 		queue = append(queue, actorDispatchStep{agentID: ag.ID})
@@ -136,7 +203,8 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		maxHops = defaultMaxAgentRelayHops
 	}
 	hopsUsed := 0
-	skipRelay := item.PracticeAgent != "" || isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
+	// In shared brainstorming mode, ONLY explicitly @mentioned agents run (no automatic relay).
+	skipRelay := sharedMode || item.PracticeAgent != "" || isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
 	startedAny := false
 
 	for len(queue) > 0 && ctx.Err() == nil {
@@ -150,7 +218,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		unlock := r.lockThreadQueue(key)
 		// A completed hop can make this tenant eligible for LRU eviction.
 		// Rejoin the live projection before checking for newly queued messages.
-		st, err = r.proj.StateFor(tc.UserID)
+		st, err = r.proj.StateFor(ownerUserID)
 		if err != nil {
 			unlock()
 			return
@@ -163,6 +231,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		r.mu.Lock()
 		if cur := r.active[key]; cur != nil {
 			cur.agentID = step.agentID
+			cur.triggeredByUserID = tc.UserID
 		}
 		sessionGen := r.sessionGen[key]
 		r.mu.Unlock()
@@ -171,23 +240,35 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		// Refresh tenant permissions/quotas/status before each step (including relay hops).
 		stepTC, refreshErr := r.refreshTenantContext(tc)
 		if refreshErr != nil {
-			r.recordTurnFailure(tc, th, step.agentID, refreshErr)
+			r.recordTurnFailure(ownerUserID, tc, th, step.agentID, refreshErr)
 			return
 		}
 		tc = stepTC
 
+		if ownerUserID != tc.UserID {
+			perm := r.effectiveSharedThreadPermission(ownerUserID, st, th, tc.UserID)
+			if perm != store.SharePermissionCollaborate {
+				r.recordTurnFailure(ownerUserID, tc, th, step.agentID, tenant.ErrForbidden)
+				return
+			}
+		}
+
 		// Recheck availability and use the current configuration at dispatch.
 		callable, listErr := r.callableAgentsForThread(tc, th)
 		if listErr != nil {
-			r.recordTurnFailure(tc, th, step.agentID, listErr)
+			r.recordTurnFailure(ownerUserID, tc, th, step.agentID, listErr)
 			return
 		}
 		ag := findCallableAgent(callable, step.agentID)
 		if ag == nil || ctx.Err() != nil {
 			continue
 		}
-		if (item.PracticeAgent != "" && (th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent)) || ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID || item.AccessID != directoryID(th, item.IsolatedTargets) {
-			r.recordTurnFailure(tc, th, step.agentID, errIsolationChanged)
+		if sharedMode && ag.IsIsolated() {
+			r.recordTurnFailure(ownerUserID, tc, th, step.agentID, policy.ErrAgentDenied)
+			return
+		}
+		if !sharedMode && ((item.PracticeAgent != "" && (th.Kind == "group" || th.WorkspaceID != item.PracticeWorkspace || th.AgentID != item.PracticeAgent)) || ag.IsIsolated() != (len(item.IsolatedTargets) > 0) || ag.ID != step.agentID || item.AccessID != directoryID(th, item.IsolatedTargets)) {
+			r.recordTurnFailure(ownerUserID, tc, th, step.agentID, errIsolationChanged)
 			return
 		}
 		// A skipped agent must not consume a hop or displace a later peer.
@@ -195,13 +276,13 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 			hopsUsed++
 			step.relay.hop = hopsUsed
 		}
-		cwd, cwdErr := r.resolveWorkspaceCWD(tc, th.WorkspaceID)
+		execTC, cwd, writable, wsShared, cwdErr := r.resolveSharedExecutionContext(ownerUserID, tc, th)
 		if cwdErr != nil {
-			r.recordTurnFailure(tc, th, ag.ID, cwdErr)
+			r.recordTurnFailure(ownerUserID, tc, th, ag.ID, cwdErr)
 			return
 		}
 		startedAny = true
-		outcome := r.runSingleActor(ctx, tc, th, ag, cwd, userTurnID, prompt, callable, step.relay, sessionGen)
+		outcome := r.runSingleActor(ctx, ownerUserID, tc, execTC, th, ag, cwd, writable, wsShared, sharedMode, userTurnID, prompt, callable, step.relay, sessionGen)
 		if !outcome.canContinue || ctx.Err() != nil || hopsUsed >= maxHops {
 			return
 		}
@@ -210,7 +291,7 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 		}
 		// Parse against the roster shown to the sender. Revalidate each queued
 		// ID at dispatch so a disabled leading mention cannot hide its siblings.
-		st, err = r.proj.StateFor(tc.UserID)
+		st, err = r.proj.StateFor(ownerUserID)
 		if err != nil {
 			return
 		}
@@ -232,10 +313,10 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 	if !startedAny && r.transport != nil && th != nil {
 		if ctx.Err() != nil {
 			if r.closeCtx.Err() == nil {
-				r.recordTurnFailure(tc, th, th.AgentID, ctx.Err())
+				r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, ctx.Err())
 			}
 		} else {
-			r.recordTurnFailure(tc, th, th.AgentID, errors.New("no enabled agent available"))
+			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, errors.New("no enabled agent available"))
 		}
 	}
 }
@@ -261,46 +342,61 @@ func effectiveModelFromMeta(meta *AgentMeta) string {
 	return ""
 }
 
-func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord, cwd, userTurnID, prompt string, callablePeers []*store.AgentRecord, relay *relayTurnContext, sessionGen uint64) actorTurnOutcome {
+func (r *Runtime) runSingleActor(
+	ctx context.Context,
+	ownerUserID int64,
+	actorTC *tenant.Context,
+	execTC *tenant.Context,
+	th *projection.ThreadView,
+	ag *store.AgentRecord,
+	cwd string,
+	writable bool,
+	wsShared bool,
+	sharedMode bool,
+	userTurnID, prompt string,
+	callablePeers []*store.AgentRecord,
+	relay *relayTurnContext,
+	sessionGen uint64,
+) actorTurnOutcome {
 	if ag == nil || r.transport == nil {
 		return actorTurnOutcome{}
 	}
 	turnID := uuid.NewString()
+	modelName, effort, fastMode := r.resolveActorModelEffort(ownerUserID, actorTC, th, ag)
 
-	var userDef *store.UserAgentDefault
-	if r.control != nil {
-		if pref, err := r.control.GetUserAgentDefault(tc.UserID, ag.ID); err == nil {
-			userDef = pref
-		}
-	}
-	defModel, defEffort := store.ResolveAgentDefaults(ag, userDef)
-	// Only inherit thread-level model/effort overrides when executing the thread's primary
-	// agent; agents summoned on the fly via @mention use their own default model & effort.
-	useThreadOverrides := th.Kind != "group" && ag.ID == th.AgentID
-	modelName := defModel
-	if useThreadOverrides && th.Model != "" {
-		modelName = th.Model
-	}
-	effort := defEffort
-	var fastMode string
-	if useThreadOverrides {
-		fastMode = th.FastMode
-	}
-	if useThreadOverrides && th.ThinkingEffort != "" {
-		effort = th.ThinkingEffort
+	sessionKey := ag.ID
+	if actorTC.UserID != ownerUserID {
+		sessionKey = fmt.Sprintf("u%d:%s", actorTC.UserID, ag.ID)
 	}
 
+	triggeredName := share.ContextDisplayName(actorTC)
 	log := turnJournal{
-		engine: r.journal, userID: tc.UserID, workspaceID: th.WorkspaceID,
-		threadID: th.ID, turnID: turnID, actorID: ag.ID,
+		engine:            r.journal,
+		userID:            ownerUserID,
+		billingUserID:     actorTC.UserID,
+		triggeredByUserID: 0,
+		triggeredByName:   "",
+		workspaceID:       th.WorkspaceID,
+		threadID:          th.ID,
+		turnID:            turnID,
+		actorID:           ag.ID,
 	}
+	if sharedMode {
+		log.triggeredByUserID = actorTC.UserID
+		log.triggeredByName = triggeredName
+	}
+
 	var authErr error
 	if r.policy != nil {
-		authErr = r.policy.AuthorizeTurn(tc, ag.ID, modelName)
+		authErr = r.policy.AuthorizeTurn(actorTC, ag.ID, modelName)
 	}
-	started := map[string]string{"actorName": ag.Name, "model": modelName}
+	started := map[string]any{"actorName": ag.Name, "model": modelName}
 	if ag.IsIsolated() {
 		started["isolatedUserTurn"] = userTurnID
+	}
+	if sharedMode {
+		started["triggeredByUserId"] = actorTC.UserID
+		started["triggeredByName"] = triggeredName
 	}
 	if err := log.append(journal.EventTurnStarted, started); err != nil {
 		log.recordInterruption(err, true)
@@ -318,8 +414,12 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	var isolationRevision string
 	var guest *GuestRequest
 	if ag.IsIsolated() {
+		if sharedMode {
+			log.fail(policy.ErrAgentDenied)
+			return actorTurnOutcome{}
+		}
 		var err error
-		grant, err = r.grant(ctx, tc, log, cwd, ag, modelName, userTurnID, prompt)
+		grant, err = r.grant(ctx, actorTC, log, cwd, ag, modelName, userTurnID, prompt)
 		if err != nil {
 			log.fail(err)
 			return actorTurnOutcome{}
@@ -329,7 +429,7 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 			files = grant.snapshot.Files
 		}
 		cwd = runner.Workdir
-	} else if r.workspace != nil {
+	} else if r.workspace != nil && writable {
 		if roots, ok := r.transport.(interface{ OverlapsShare(string) bool }); ok && roots.OverlapsShare(cwd) {
 			unlock, err := r.workspace.ReserveWrites(ctx, cwd)
 			if err != nil {
@@ -339,14 +439,14 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 			defer unlock()
 		}
 		snapCtx, snapCancel := context.WithTimeout(ctx, autoSnapshotTimeout)
-		beforeTree, _ = r.workspace.CaptureTree(snapCtx, tc, cwd)
+		beforeTree, _ = r.workspace.CaptureTree(snapCtx, execTC, cwd)
 		snapCancel()
 	}
 
-	priorAskToolIDs := r.priorAskToolIDs(tc.UserID, th.ID, ag.ID)
+	priorAskToolIDs := r.priorAskToolIDs(ownerUserID, th.ID, ag.ID)
 	if grant == nil {
 		var err error
-		prompts, err = r.preparePrompts(ctx, tc, th, ag, cwd, userTurnID, turnID, prompt, callablePeers, relay)
+		prompts, err = r.preparePromptsForOwner(ctx, ownerUserID, actorTC, execTC, th, ag, cwd, wsShared, sharedMode, sessionKey, userTurnID, turnID, prompt, callablePeers, relay)
 		if err != nil {
 			log.fail(err)
 			return actorTurnOutcome{}
@@ -366,21 +466,26 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 		}
 	}
 	res, err := r.transport.RunTurn(streamCtx, RunRequest{
-		WorkspaceID: th.WorkspaceID, PeerGuide: formatAgentCollaborationGuide(ag.ID, callablePeers), Background: ctx.Value(backgroundRunKey{}) == true || scope.RunID != "",
-		Scope:              scope,
-		IsolationRevision:  isolationRevision,
-		Guest:              guest,
-		Files:              files,
-		Tenant:             tc,
-		ThreadID:           th.ID,
-		ACPSessionID:       prompts.sessionID,
-		Agent:              ag,
-		CWD:                cwd,
-		Profile:            ProfileChat,
-		Prompt:             prompts.current,
-		FreshSessionPrompt: prompts.fresh,
-		buildFresh:         prompts.buildFresh,
-		PermissionProfile:  sandbox.Automatic, AutoApprove: true,
+		OwnerUserID:             ownerUserID,
+		SharedThread:            sharedMode,
+		SharedWorkspaceWritable: writable,
+		WorkspaceID:             th.WorkspaceID,
+		PeerGuide:               formatAgentCollaborationGuide(ag.ID, callablePeers),
+		Background:              ctx.Value(backgroundRunKey{}) == true || scope.RunID != "",
+		Scope:                   scope,
+		IsolationRevision:       isolationRevision,
+		Guest:                   guest,
+		Files:                   files,
+		Tenant:                  execTC,
+		ThreadID:                th.ID,
+		ACPSessionID:            prompts.sessionID,
+		Agent:                   ag,
+		CWD:                     cwd,
+		Profile:                 ProfileChat,
+		Prompt:                  prompts.current,
+		FreshSessionPrompt:      prompts.fresh,
+		buildFresh:              prompts.buildFresh,
+		PermissionProfile:       sandbox.Automatic, AutoApprove: true,
 		Mode:           th.Mode,
 		Model:          modelName,
 		ThinkingEffort: effort,
@@ -392,8 +497,8 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 				id, _ := data["requestId"].(string)
 				options, _ := data["options"].([]map[string]any)
 				if option := automaticToolOption(options); option != "" {
-					r.policy.MarkToolReady(tc.UserID, th.ID, id, option)
-					r.ApprovePendingTools(tc, th.ID)
+					r.policy.MarkToolReady(ownerUserID, th.ID, id, option)
+					r.ApprovePendingToolsForOwner(ownerUserID, actorTC, th.ID)
 				}
 			}
 		},
@@ -405,11 +510,11 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	if grant != nil && grant.finish != nil {
 		err = errors.Join(err, grant.finish())
 	}
-	if r.workspace != nil && beforeTree != nil && beforeTree.TreeOID != "" {
+	if r.workspace != nil && writable && beforeTree != nil && beforeTree.TreeOID != "" {
 		afterCtx, afterCancel := context.WithTimeout(context.Background(), autoSnapshotTimeout)
-		if afterTree, treeErr := r.workspace.CaptureTree(afterCtx, tc, cwd); treeErr == nil && afterTree != nil && afterTree.TreeOID != "" && afterTree.TreeOID != beforeTree.TreeOID {
-			if snap, snapErr := r.workspace.FinalizeTurnSnapshot(afterCtx, tc, cwd, beforeTree.TreeOID, afterTree.TreeOID, "before-"+turnID[:8], "after-"+turnID[:8]); snapErr == nil && snap != nil && len(snap.ChangedFiles) > 0 {
-				_, _ = r.journal.Append(tc, journal.EventSnapshotCreated, th.WorkspaceID, th.ID, turnID, ag.ID, projection.SnapshotView{
+		if afterTree, treeErr := r.workspace.CaptureTree(afterCtx, execTC, cwd); treeErr == nil && afterTree != nil && afterTree.TreeOID != "" && afterTree.TreeOID != beforeTree.TreeOID {
+			if snap, snapErr := r.workspace.FinalizeTurnSnapshot(afterCtx, execTC, cwd, beforeTree.TreeOID, afterTree.TreeOID, "before-"+turnID[:8], "after-"+turnID[:8]); snapErr == nil && snap != nil && len(snap.ChangedFiles) > 0 {
+				_, _ = r.journal.AppendForUser(ownerUserID, journal.EventSnapshotCreated, th.WorkspaceID, th.ID, turnID, ag.ID, projection.SnapshotView{
 					ID:           uuid.NewString(),
 					WorkspaceID:  th.WorkspaceID,
 					ThreadID:     th.ID,
@@ -462,7 +567,7 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	// fails, but do not dispatch another relay against stale session state.
 	sessionCurrent := true
 	if newSession || collabSigToMark != "" {
-		sessionCurrent = r.persistSessionIfCurrent(tc, th.WorkspaceID, th.ID, ag.ID, res.ACPSessionID, sessionGen, newSession, collabSigToMark)
+		sessionCurrent = r.persistSessionIfCurrentForOwner(ownerUserID, th.WorkspaceID, th.ID, sessionKey, ag.ID, res.ACPSessionID, sessionGen, newSession, collabSigToMark)
 	}
 
 	usage := r.turnUsage(th.ID, ag.ID, modelName, res)
@@ -484,16 +589,16 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 	}
 
 	// Automatically summarize a concise semantic title in the background after the first completed turn,
-	// and always release any pending auto-title entry once the turn concludes.
-	if status == "done" {
+	// only for the thread owner, and always release any pending auto-title entry once the turn concludes.
+	if status == "done" && ownerUserID == actorTC.UserID {
 		source := titleSource{agentID: ag.ID, turnID: turnID, revision: isolationRevision}
-		if expectedTitle, shouldTitle := r.popPendingAutoTitle(tc.UserID, th.ID); shouldTitle {
-			r.triggerAutoTitleAsync(tc, th.ID, expectedTitle, source)
+		if expectedTitle, shouldTitle := r.popPendingAutoTitle(ownerUserID, th.ID); shouldTitle {
+			r.triggerAutoTitleAsync(actorTC, th.ID, expectedTitle, source)
 		} else if isPlaceholderTitle(th.Title) {
-			r.triggerAutoTitleAsync(tc, th.ID, th.Title, source)
+			r.triggerAutoTitleAsync(actorTC, th.ID, th.Title, source)
 		}
 	} else {
-		r.popPendingAutoTitle(tc.UserID, th.ID)
+		r.popPendingAutoTitle(ownerUserID, th.ID)
 	}
 
 	return actorTurnOutcome{
@@ -503,15 +608,28 @@ func (r *Runtime) runSingleActor(ctx context.Context, tc *tenant.Context, th *pr
 }
 
 func (r *Runtime) ApprovePendingTools(tc *tenant.Context, threadID string) {
-	if r.policy == nil {
+	if tc == nil {
 		return
 	}
-	for id, option := range r.policy.ReadyTools(tc.UserID, threadID) {
-		res, ok := r.policy.ReserveApproval(tc.UserID, id)
+	r.ApprovePendingToolsForOwner(tc.UserID, tc, threadID)
+}
+
+func (r *Runtime) ApprovePendingToolsForOwner(ownerUserID int64, actorTC *tenant.Context, threadID string) {
+	if r.policy == nil || actorTC == nil {
+		return
+	}
+	for id, option := range r.policy.ReadyTools(ownerUserID, threadID) {
+		res, ok := r.policy.ReserveApproval(ownerUserID, id)
 		if !ok {
 			continue
 		}
-		_, err := r.journal.Append(tc, journal.EventTurnPermissionDecided, res.WorkspaceID, threadID, res.TurnID, tc.Username, map[string]string{"requestId": id, "optionId": option})
+		payload := map[string]any{
+			"requestId":        id,
+			"optionId":         option,
+			"resolvedByUserId": actorTC.UserID,
+			"resolvedByName":   share.ContextDisplayName(actorTC),
+		}
+		_, err := r.journal.AppendForUser(ownerUserID, journal.EventTurnPermissionDecided, res.WorkspaceID, threadID, res.TurnID, actorTC.Username, payload)
 		if err != nil {
 			r.policy.RestoreApproval(res)
 			continue

@@ -117,6 +117,9 @@ func (m *Manager) PreviewChanges(ctx context.Context, tc *tenant.Context, rootPa
 		if _, err := os.Stat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
 			return preview, nil
 		}
+		if tc != nil && tc.ScopedWorkspaceReadOnly {
+			return m.previewReadOnlyWorkingTree(ctx, tc, root)
+		}
 		defer m.LockWrites(root)()
 		env, cleanup, err := m.temporaryIndex(tc)
 		if err != nil {
@@ -140,6 +143,69 @@ func (m *Manager) PreviewChanges(ctx context.Context, tc *tenant.Context, rootPa
 		preview.Diff, err = m.runGit(ctx, tc, root, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--end-of-options", from, to)
 	}
 	return preview, err
+}
+
+// previewReadOnlyWorkingTree computes a strictly read-only working-tree diff without
+// writing into .git/objects (safe under bwrap --ro-bind and view-only shared workspaces).
+func (m *Manager) previewReadOnlyWorkingTree(ctx context.Context, tc *tenant.Context, root string) (ChangePreview, error) {
+	var preview ChangePreview
+	seen := map[string]bool{}
+	var diffParts []string
+
+	if _, err := m.runGit(ctx, tc, root, nil, "rev-parse", "--verify", "HEAD"); err == nil {
+		namesRaw, err := m.runGit(ctx, tc, root, nil, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD")
+		if err != nil {
+			return preview, err
+		}
+		for _, f := range gitPaths(namesRaw) {
+			if f != "" && !seen[f] {
+				seen[f] = true
+				preview.Files = append(preview.Files, f)
+			}
+		}
+		if len(preview.Files) > 0 {
+			trackedDiff, err := m.runGit(ctx, tc, root, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "HEAD")
+			if err != nil {
+				return preview, err
+			}
+			if trackedDiff != "" {
+				diffParts = append(diffParts, trackedDiff)
+			}
+		}
+	}
+
+	if untrackedRaw, err := m.runGit(ctx, tc, root, nil, "ls-files", "--others", "--exclude-standard", "-z"); err == nil {
+		const maxUntrackedPreviewBytes = 64 * 1024
+		const maxUntrackedFilesInDiff = 20
+		untrackedRendered := 0
+		for _, f := range gitPaths(untrackedRaw) {
+			if f == "" || seen[f] {
+				continue
+			}
+			seen[f] = true
+			preview.Files = append(preview.Files, f)
+			if untrackedRendered >= maxUntrackedFilesInDiff {
+				continue
+			}
+			raw, size, rErr := tenant.ReadRegularFileInRoot(root, f, maxUntrackedPreviewBytes)
+			if rErr != nil || size > maxUntrackedPreviewBytes || strings.ContainsRune(string(raw), 0) {
+				continue
+			}
+			untrackedRendered++
+			lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+			var b strings.Builder
+			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", f, f, f, len(lines))
+			for _, line := range lines {
+				b.WriteByte('+')
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+			diffParts = append(diffParts, b.String())
+		}
+	}
+
+	preview.Diff = strings.Join(diffParts, "")
+	return preview, nil
 }
 
 func (m *Manager) selectCommitFiles(ctx context.Context, tc *tenant.Context, root string, env map[string]string, plan commitPlan, files []string) error {

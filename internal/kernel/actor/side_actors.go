@@ -34,10 +34,17 @@ func (r *Runtime) resolveWorkspaceCWD(tc *tenant.Context, workspaceID string) (s
 
 // ReplyAnchor runs a bounded, tool-disabled Review Actor reply attached to an Artifact Anchor.
 func (r *Runtime) ReplyAnchor(ctx context.Context, tc *tenant.Context, anchorID, question, agentID string) (string, error) {
+	return r.ReplyAnchorForOwner(ctx, tc.UserID, tc, "", anchorID, question, agentID)
+}
+
+func (r *Runtime) ReplyAnchorForOwner(ctx context.Context, ownerUserID int64, actorTC *tenant.Context, safeWorkspaceDir, anchorID, question, agentID string) (string, error) {
 	if strings.TrimSpace(question) == "" {
 		return "", fmt.Errorf("%w: question is empty", policy.ErrInvalidInput)
 	}
-	st, err := r.proj.StateFor(tc.UserID)
+	if ownerUserID <= 0 {
+		ownerUserID = actorTC.UserID
+	}
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return "", err
 	}
@@ -46,11 +53,11 @@ func (r *Runtime) ReplyAnchor(ctx context.Context, tc *tenant.Context, anchorID,
 		return "", fmt.Errorf("%w: anchor not found", policy.ErrNotFound)
 	}
 
-	ag := r.pickAgent(tc, agentID)
-	if ag == nil {
+	ag := r.pickAgent(actorTC, agentID)
+	if ag == nil || ag.IsIsolated() {
 		return "", errors.New("no enabled agent available")
 	}
-	if err := r.policy.AuthorizeTurn(tc, ag.ID, ag.DefaultModel); err != nil {
+	if err := r.policy.AuthorizeTurn(actorTC, ag.ID, ag.DefaultModel); err != nil {
 		return "", err
 	}
 
@@ -59,15 +66,31 @@ func (r *Runtime) ReplyAnchor(ctx context.Context, tc *tenant.Context, anchorID,
 		wsID = a.WorkspaceID
 	}
 
-	cwd, err := r.resolveWorkspaceCWD(tc, wsID)
-	if err != nil {
-		return "", err
+	execTC := actorTC
+	var cwd string
+	if ownerUserID == actorTC.UserID {
+		cwd, err = r.resolveWorkspaceCWD(actorTC, wsID)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		if strings.TrimSpace(safeWorkspaceDir) != "" {
+			execTC = actorTC.WithSharedWorkspace(safeWorkspaceDir, true)
+			cwd = safeWorkspaceDir
+		} else {
+			roDir, roErr := r.ensureEphemeralRODir()
+			if roErr != nil {
+				return "", roErr
+			}
+			execTC = actorTC.WithSharedWorkspace(roDir, true)
+			cwd = roDir
+		}
 	}
 
-	_, _ = r.journal.Append(tc, journal.EventAnchorReplied, wsID, "", "", tc.Username, map[string]string{
+	_, _ = r.journal.AppendForUser(ownerUserID, journal.EventAnchorReplied, wsID, "", "", actorTC.Username, map[string]string{
 		"anchorId": anchorID,
 		"role":     "user",
-		"actorId":  tc.Username,
+		"actorId":  actorTC.Username,
 		"content":  question,
 	})
 
@@ -75,12 +98,13 @@ func (r *Runtime) ReplyAnchor(ctx context.Context, tc *tenant.Context, anchorID,
 	defer cancel()
 
 	ephemeralThreadID := "anchor-" + anchorID + "-" + uuid.NewString()[:8]
-	defer r.transport.ResetThread(tc.UserID, ephemeralThreadID)
+	defer r.transport.ResetThread(actorTC.UserID, ephemeralThreadID)
 
 	var reply lockedBuilder
 	prompt := fmt.Sprintf("[Profile: review]\n上下文摘录：\n> %s\n\n用户追问：%s\n\n请给出精炼、直接、可执行的答复。", anc.Quote, question)
 	res, err := r.transport.RunTurn(runCtx, RunRequest{
-		Tenant:      tc,
+		OwnerUserID: ownerUserID,
+		Tenant:      execTC,
 		ThreadID:    ephemeralThreadID,
 		Agent:       ag,
 		CWD:         cwd,
@@ -100,13 +124,13 @@ func (r *Runtime) ReplyAnchor(ctx context.Context, tc *tenant.Context, anchorID,
 		return "", err
 	}
 	ans := strings.TrimSpace(reply.String())
-	_, _ = r.journal.Append(tc, journal.EventAnchorReplied, wsID, "", "", ag.ID, map[string]string{
+	_, _ = r.journal.AppendForUser(ownerUserID, journal.EventAnchorReplied, wsID, "", "", ag.ID, map[string]string{
 		"anchorId": anchorID,
 		"role":     "assistant",
 		"actorId":  ag.ID,
 		"content":  ans,
 	})
-	r.recordSideUsage(tc, wsID, "anchor-"+anchorID, ag, res)
+	r.recordSideUsage(actorTC, "", "anchor-"+anchorID, ag, res)
 	return ans, nil
 }
 

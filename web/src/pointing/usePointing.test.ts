@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { useAuthStore } from '@/stores/auth'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { describeAnchorTarget, parsePointTarget } from './types'
@@ -229,5 +230,246 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     expect(parsePointTarget({ id: '2', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '', selector: { kind: 'text', file: 'a.ts' } })).toBeNull()
     expect(parsePointTarget({ id: '3', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '', selector: { kind: 'bbox', file: 'a.png', x: 0.1, y: 0.2, w: Number.NaN, h: 0.3 } })).toBeNull()
     expect(describeAnchorTarget({ id: '4', artifactId: 'a', kind: 'annotation', quote: 'q', status: 'open', messages: [], updatedAt: '' })).toBe('片段')
+  })
+
+  it('blocks all mutating pointing actions on view-only shared workspaces', async () => {
+    const studio = seedStore()
+    studio.sharedState.workspaces = [
+      {
+        id: 'ws-ro',
+        key: 'shared:11:ws-ro',
+        name: 'ReadOnly',
+        path: '',
+        createdAt: '',
+        ownerUserId: 11,
+        ownerUsername: 'alice',
+        ownerName: 'Alice',
+        sharePermission: 'view',
+        isShared: true,
+        canShare: false,
+      },
+    ]
+    studio.activeWorkspaceId = 'shared:11:ws-ro'
+    const pointing = usePointing(() => 'doc.md', () => 'hello')
+    studio.sharedState.anchors = [
+      { id: 'a1', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'hello', status: 'open', messages: [], updatedAt: '' },
+      { id: 'a2', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'hello', status: 'resolved', snapshotId: 's1', messages: [], updatedAt: '' },
+    ]
+    studio.sharedState.snapshots = [
+      { id: 's1', workspaceId: 'ws-ro', beforeOid: 'aaa', afterOid: 'bbb', changedFiles: [], label: '', createdAt: '' },
+    ]
+
+    expect(await pointing.createAnchorFromPick(
+      { target: { kind: 'text', file: 'doc.md', quote: 'hello' }, rect: { x: 0, y: 0 } },
+      'edit',
+      'try edit',
+    )).toBeNull()
+    await pointing.applyOpenBatch()
+    await pointing.acceptAnchor('a2')
+    await pointing.acceptAllResolved()
+    await pointing.reopenAnchor('a2', 'again')
+    await pointing.deleteAnchor('a1')
+    expect(await pointing.rollbackSnapshot('s1')).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards ownerUserId and uses sharedState artifacts/anchors/snapshots on collaborative shared workspaces', async () => {
+    const studio = seedStore()
+    studio.sharedState.workspaces = [
+      {
+        id: 'ws-rw',
+        key: 'shared:15:ws-rw',
+        name: 'Collab',
+        path: '',
+        createdAt: '',
+        ownerUserId: 15,
+        ownerUsername: 'bob',
+        ownerName: 'Bob',
+        sharePermission: 'collaborate',
+        isShared: true,
+        canShare: false,
+      },
+    ]
+    studio.activeWorkspaceId = 'shared:15:ws-rw'
+    const pointing = usePointing(() => 'doc.md', () => 'hello')
+    dispatchCommandMock.mockResolvedValueOnce({}).mockResolvedValueOnce({ anchor: { id: 'a-new' } })
+
+    await pointing.createAnchorFromPick(
+      { target: { kind: 'text', file: 'doc.md', quote: 'hello', line: 1 }, rect: { x: 0, y: 0 } },
+      'edit',
+      'polish',
+    )
+    expect(dispatchCommandMock).toHaveBeenNthCalledWith(1, 'artifact.upsert', expect.objectContaining({
+      workspaceId: 'ws-rw',
+      ownerUserId: 15,
+    }))
+    expect(dispatchCommandMock).toHaveBeenNthCalledWith(2, 'anchor.create', expect.objectContaining({
+      ownerUserId: 15,
+      note: 'polish',
+    }))
+
+    studio.sharedState.anchors = [
+      { id: 'a-res', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'hello', status: 'resolved', snapshotId: 's-shared', messages: [], updatedAt: '' },
+    ]
+    studio.sharedState.snapshots = [
+      { id: 's-shared', workspaceId: 'ws-rw', beforeOid: '111aaa', afterOid: '222bbb', changedFiles: [], label: '', createdAt: '' },
+    ]
+    dispatchCommandMock.mockReset().mockResolvedValue({})
+    expect(await pointing.rollbackSnapshot('s-shared')).toBe(true)
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
+      workspaceId: 'ws-rw',
+      snapshotId: 's-shared',
+      targetOid: '111aaa',
+      ownerUserId: 15,
+    })
+    expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.update', {
+      id: 'a-res',
+      status: 'open',
+      ownerUserId: 15,
+    })
+  })
+
+  it('creates collaborative pointing threads in the shared workspace and prepends a callable non-isolated @agent mention in brainstorming mode', async () => {
+    const studio = seedStore()
+    const stage = useStageStore()
+    stage.openCanvas('files')
+    const auth = useAuthStore()
+    auth.user = {
+      id: 2,
+      username: 'kid',
+      displayName: 'Kid',
+      role: 'user',
+      disabled: false,
+      workspaceRoot: '/home/kid',
+      skillsRoot: '/home/kid/skills',
+      allowedAgents: ['codex', 'isolated-kvm'],
+      quotaLimit2h: 1,
+      quotaLimitDay: 5,
+    }
+    studio.agents = [
+      { id: 'isolated-kvm', name: 'KVM', backend: 'isolated', enabled: true },
+      { id: 'claude-admin', name: 'Admin Claude', backend: 'claude', enabled: true, adminOnly: true },
+      { id: 'codex', name: 'Codex', backend: 'codex', enabled: true },
+    ]
+    studio.sharedState.workspaces = [
+      {
+        id: 'ws-rw',
+        key: 'shared:15:ws-rw',
+        name: 'Collab',
+        path: '',
+        createdAt: '',
+        ownerUserId: 15,
+        ownerUsername: 'bob',
+        ownerName: 'Bob',
+        sharePermission: 'collaborate',
+        isShared: true,
+        canShare: false,
+      },
+    ]
+    studio.activeWorkspaceId = 'shared:15:ws-rw'
+    const pointing = usePointing(() => 'doc.md', () => 'hello')
+    studio.sharedState.anchors = [
+      { id: 'a-open', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'hello', status: 'open', note: 'polish', messages: [], updatedAt: '' },
+    ]
+    dispatchCommandMock
+      .mockResolvedValueOnce({
+        thread: {
+          id: 'th-shared-point',
+          workspaceId: 'ws-rw',
+          kind: 'direct',
+          title: '精修 · doc.md',
+          agentId: 'codex',
+          ownerUserId: 15,
+          sharePermission: 'collaborate',
+          isShared: true,
+        },
+        seq: 2,
+      })
+      .mockResolvedValueOnce({ queued: false, turnId: 'u-1' })
+
+    await pointing.applyOpenBatch()
+
+    expect(dispatchCommandMock).toHaveBeenNthCalledWith(1, 'thread.create', expect.objectContaining({
+      ownerUserId: 15,
+      workspaceId: 'ws-rw',
+      agentId: 'codex',
+    }))
+    expect(dispatchCommandMock).toHaveBeenNthCalledWith(2, 'thread.send', expect.objectContaining({
+      ownerUserId: 15,
+      threadId: 'th-shared-point',
+      content: expect.stringMatching(/^@codex /),
+    }))
+  })
+
+  it('refuses to send an unmentioned pointing batch on a shared thread when no callable non-isolated agent exists', async () => {
+    const studio = seedStore()
+    const auth = useAuthStore()
+    auth.user = {
+      id: 2,
+      username: 'kid',
+      displayName: 'Kid',
+      role: 'user',
+      disabled: false,
+      workspaceRoot: '/home/kid',
+      skillsRoot: '/home/kid/skills',
+      allowedAgents: ['isolated-kvm'],
+      quotaLimit2h: 1,
+      quotaLimitDay: 5,
+    }
+    studio.agents = [
+      { id: 'isolated-kvm', name: 'KVM', backend: 'isolated', enabled: true },
+      { id: 'claude-admin', name: 'Admin Claude', backend: 'claude', enabled: true, adminOnly: true },
+    ]
+    studio.sharedState.workspaces = [
+      {
+        id: 'ws-rw',
+        key: 'shared:15:ws-rw',
+        name: 'Collab',
+        path: '',
+        createdAt: '',
+        ownerUserId: 15,
+        ownerUsername: 'bob',
+        ownerName: 'Bob',
+        sharePermission: 'collaborate',
+        isShared: true,
+        canShare: false,
+      },
+    ]
+    studio.sharedState.threads = [
+      {
+        id: 'th-shared-existing',
+        workspaceId: 'ws-rw',
+        title: 'Shared',
+        kind: 'direct',
+        agentId: 'isolated-kvm',
+        model: '',
+        thinkingEffort: '',
+        autoApprove: false,
+        pinned: false,
+        archived: false,
+        running: false,
+        queue: [],
+        updatedAt: '',
+        createdAt: '',
+        ownerUserId: 15,
+        ownerUsername: 'bob',
+        ownerName: 'Bob',
+        workspaceName: 'Collab',
+        sharePermission: 'collaborate',
+        shareSource: 'workspace',
+        isShared: true,
+      },
+    ]
+    studio.activeWorkspaceId = 'shared:15:ws-rw'
+    studio.activeThreadId = 'th-shared-existing'
+    const pointing = usePointing(() => 'doc.md', () => 'hello')
+    studio.sharedState.anchors = [
+      { id: 'a-open', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'hello', status: 'open', note: 'polish', messages: [], updatedAt: '' },
+    ]
+
+    await pointing.applyOpenBatch()
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
+    expect(pointing.applyingBatch.value).toBe(false)
+    expect(pointing.batchError.value).toBe('提交批注失败')
   })
 })

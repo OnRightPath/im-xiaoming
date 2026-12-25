@@ -15,11 +15,12 @@ import (
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
 
-func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadCreate(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID       string   `json:"workspaceId"`
 		Title             string   `json:"title"`
@@ -44,9 +45,14 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if p.Kind != "direct" && p.Kind != "group" {
 		return nil, fmt.Errorf("%w: invalid thread kind", policy.ErrInvalidInput)
 	}
+	crossTenant := ownerUserID != tc.UserID
 	p.WorkspaceID = strings.TrimSpace(p.WorkspaceID)
-	if p.WorkspaceID != "" {
-		st, err := s.proj.StateFor(tc.UserID)
+	if crossTenant {
+		if _, _, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true); err != nil {
+			return nil, err
+		}
+	} else if p.WorkspaceID != "" {
+		st, err := s.proj.StateFor(ownerUserID)
 		if err != nil {
 			return nil, err
 		}
@@ -65,6 +71,9 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if p.AgentID == "" {
 		if list, err := s.control.ListAgents(); err == nil {
 			for _, ag := range list {
+				if crossTenant && ag.IsIsolated() {
+					continue
+				}
 				if ag.Enabled && tc.AllowsAgent(ag.ID) && (!ag.AdminOnly || tc.IsAdmin()) {
 					p.AgentID = ag.ID
 					selectedAgent = ag
@@ -82,16 +91,28 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 				selectedAgent = ag
 			}
 		}
-		if selectedAgent != nil && selectedAgent.AdminOnly && !tc.IsAdmin() {
+		if selectedAgent != nil && ((selectedAgent.AdminOnly && !tc.IsAdmin()) || (crossTenant && selectedAgent.IsIsolated())) {
 			return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, p.AgentID)
 		}
 	}
-	if p.GroupHostID != "" && !tc.AllowsAgent(p.GroupHostID) {
-		return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, p.GroupHostID)
+	if p.GroupHostID != "" {
+		if !tc.AllowsAgent(p.GroupHostID) {
+			return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, p.GroupHostID)
+		}
+		if crossTenant {
+			if ag, err := s.control.GetAgent(p.GroupHostID); err == nil && ag != nil && (ag.IsIsolated() || (ag.AdminOnly && !tc.IsAdmin())) {
+				return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, p.GroupHostID)
+			}
+		}
 	}
 	for _, mid := range p.GroupMembers {
 		if !tc.AllowsAgent(mid) {
 			return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, mid)
+		}
+		if crossTenant {
+			if ag, err := s.control.GetAgent(mid); err == nil && ag != nil && (ag.IsIsolated() || (ag.AdminOnly && !tc.IsAdmin())) {
+				return nil, fmt.Errorf("%w: %s", policy.ErrAgentDenied, mid)
+			}
 		}
 	}
 
@@ -125,21 +146,23 @@ func (s *Service) threadCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	tv := projection.ThreadView{
 		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
 		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: sandbox.Automatic, AutoApprove: true, ThinkingEffort: effort,
-		FastMode:  p.FastMode,
-		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
-		ACPSessions: map[string]string{},
-		Queue:       []projection.QueueItem{},
+		FastMode:        p.FastMode,
+		GroupMode:       p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
+		CreatedByUserID: tc.UserID,
+		ACPSessions:     map[string]string{},
+		Queue:           []projection.QueueItem{},
 	}
-	ev, err := s.journal.Append(tc, journal.EventThreadCreated, p.WorkspaceID, id, "", tc.Username, tv)
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventThreadCreated, p.WorkspaceID, id, "", tc.Username, tv)
 	if err != nil {
 		return nil, err
 	}
+	tv.CreatedSeq = ev.Seq
 	tv.CreatedAt = ev.Timestamp
 	tv.UpdatedAt = ev.Timestamp
 	return map[string]any{"thread": tv, "seq": ev.Seq}, nil
 }
 
-func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadUpdate(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID          string    `json:"threadId"`
 		WorkspaceID       *string   `json:"workspaceId"`
@@ -163,6 +186,28 @@ func (s *Service) threadUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	tid := strings.TrimSpace(p.ThreadID)
 	if tid == "" {
 		return nil, fmt.Errorf("%w: threadId required", policy.ErrInvalidInput)
+	}
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, tid, true); err != nil {
+			return nil, err
+		}
+		// Cross-tenant collaborate may ONLY rename the thread title.
+		if p.WorkspaceID != nil || p.AgentID != nil || p.Mode != nil || p.Model != nil ||
+			p.FastMode != nil || p.ThinkingEffort != nil || p.PermissionProfile != nil ||
+			p.AutoApprove != nil || p.Pinned != nil || p.Archived != nil ||
+			p.GroupMode != nil || p.GroupHostID != nil || p.GroupMembers != nil {
+			return nil, tenant.ErrForbidden
+		}
+		if p.Title == nil {
+			return map[string]any{"ok": true}, nil
+		}
+		ev, err := s.journal.AppendForUser(ownerUserID, journal.EventThreadUpdated, "", tid, "", tc.Username, map[string]any{
+			"title": *p.Title,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "seq": ev.Seq}, nil
 	}
 	st, err := s.proj.StateFor(tc.UserID)
 	if err != nil {
@@ -303,6 +348,18 @@ func (s *Service) threadDelete(tc *tenant.Context, raw json.RawMessage) (map[str
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ThreadID) == "" {
 		return nil, fmt.Errorf("%w: threadId required", policy.ErrInvalidInput)
 	}
+	var deletedTitle string
+	var affected []int64
+	if st, err := s.proj.StateFor(tc.UserID); err == nil {
+		if th, ok := st.GetThread(p.ThreadID); ok {
+			deletedTitle = th.Title
+			if s.shares != nil {
+				for _, r := range s.shares.RecipientsForThread(tc.UserID, th.ID, th.WorkspaceID, th.CreatedSeq) {
+					affected = append(affected, r.UserID)
+				}
+			}
+		}
+	}
 	var ev journal.Event
 	err := s.actor.ResetThreadAndRun(tc, p.ThreadID, func() error {
 		var appendErr error
@@ -311,6 +368,23 @@ func (s *Service) threadDelete(tc *tenant.Context, raw json.RawMessage) (map[str
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.control != nil {
+		_ = s.control.DeleteThreadSharesByThread(tc.UserID, p.ThreadID)
+	}
+	if s.shares != nil {
+		s.shares.DeleteThread(tc.UserID, p.ThreadID)
+	}
+	if s.shareNotifier != nil && len(affected) > 0 {
+		s.shareNotifier.NotifyShareControl(affected, share.ControlEvent{
+			Kind:          journal.EventShareRevoked,
+			TargetType:    store.ShareTargetThread,
+			TargetID:      p.ThreadID,
+			OwnerUserID:   tc.UserID,
+			OwnerUsername: tc.Username,
+			OwnerName:     share.ContextDisplayName(tc),
+			Title:         deletedTitle,
+		})
 	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
@@ -328,6 +402,9 @@ func (s *Service) threadSend(tc *tenant.Context, raw json.RawMessage) (map[strin
 		"ok":     true,
 		"queued": res.Queued,
 	}
+	if res.HumanOnly {
+		out["humanOnly"] = true
+	}
 	if res.TurnID != "" {
 		out["turnId"] = res.TurnID
 	}
@@ -340,12 +417,19 @@ func (s *Service) threadSend(tc *tenant.Context, raw json.RawMessage) (map[strin
 	return out, nil
 }
 
-func (s *Service) threadCancel(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadCancel(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID string `json:"threadId"`
 	}
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
+	}
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
+			return nil, err
+		}
+		s.actor.CancelForOwner(ownerUserID, p.ThreadID)
+		return map[string]any{"ok": true}, nil
 	}
 	s.actor.Cancel(tc, p.ThreadID)
 	return map[string]any{"ok": true}, nil

@@ -194,6 +194,53 @@ CREATE TABLE IF NOT EXISTS scheduled_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_scheduled_runs_job ON scheduled_runs(job_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_scheduled_runs_user ON scheduled_runs(user_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS thread_shares (
+	owner_user_id  INTEGER NOT NULL,
+	thread_id      TEXT    NOT NULL,
+	target_user_id INTEGER NOT NULL,
+	permission     TEXT    NOT NULL DEFAULT 'view' CHECK (permission IN ('view', 'collaborate')),
+	created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	updated_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (owner_user_id, thread_id, target_user_id),
+	CHECK (owner_user_id != target_user_id),
+	FOREIGN KEY (owner_user_id)  REFERENCES users(id) ON DELETE CASCADE,
+	FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_thread_shares_target ON thread_shares(target_user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_thread_shares_owner_thread ON thread_shares(owner_user_id, thread_id);
+
+CREATE TABLE IF NOT EXISTS workspace_shares (
+	owner_user_id            INTEGER NOT NULL,
+	workspace_id             TEXT    NOT NULL,
+	target_user_id           INTEGER NOT NULL,
+	permission               TEXT    NOT NULL DEFAULT 'view' CHECK (permission IN ('view', 'collaborate')),
+	include_existing_threads INTEGER NOT NULL DEFAULT 0,
+	shared_since_seq         INTEGER NOT NULL DEFAULT 0,
+	created_at               DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	updated_at               DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (owner_user_id, workspace_id, target_user_id),
+	CHECK (owner_user_id != target_user_id),
+	FOREIGN KEY (owner_user_id)  REFERENCES users(id) ON DELETE CASCADE,
+	FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_shares_target ON workspace_shares(target_user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workspace_shares_owner_ws ON workspace_shares(owner_user_id, workspace_id);
+
+CREATE TABLE IF NOT EXISTS share_summaries (
+	owner_user_id   INTEGER NOT NULL,
+	target_type     TEXT    NOT NULL CHECK (target_type IN ('thread', 'workspace')),
+	target_id       TEXT    NOT NULL,
+	status          TEXT    NOT NULL DEFAULT 'generating' CHECK (status IN ('idle', 'generating', 'ready', 'error')),
+	summary         TEXT    NOT NULL DEFAULT '',
+	highlights_json TEXT    NOT NULL DEFAULT '[]',
+	source_seq      INTEGER NOT NULL DEFAULT 0,
+	edited_by_user  INTEGER NOT NULL DEFAULT 0,
+	generated_at    DATETIME,
+	updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (owner_user_id, target_type, target_id),
+	FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
 `
 
 // ControlStore holds the global control plane (users, auth tokens, agents, pricing).

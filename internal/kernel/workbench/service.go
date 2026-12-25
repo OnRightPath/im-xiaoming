@@ -21,6 +21,7 @@ import (
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/scheduler"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -79,6 +80,14 @@ type Service struct {
 	quotaInvalidate func(string)
 	sandbox         *sandbox.Engine
 	scheduler       *scheduler.Service
+	shares          *share.Index
+	shareNotifier   share.Notifier
+
+	summaryMu       sync.Mutex
+	summaryInFlight map[string]bool
+	summaryStop     chan struct{}
+	summaryStopped  bool
+	summaryWG       sync.WaitGroup
 
 	episodes        [32]episodeBucket
 	practice        practiceCache
@@ -103,14 +112,15 @@ func NewService(
 	pr *pricing.Syncer,
 ) *Service {
 	s := &Service{
-		cfg:       cfg,
-		control:   ctrl,
-		journal:   j,
-		proj:      p,
-		workspace: ws,
-		policy:    gate,
-		actor:     rt,
-		pricing:   pr,
+		cfg:         cfg,
+		control:     ctrl,
+		journal:     j,
+		proj:        p,
+		workspace:   ws,
+		policy:      gate,
+		actor:       rt,
+		pricing:     pr,
+		summaryStop: make(chan struct{}),
 	}
 	if cfg.ThreadAutoArchiveDays > 0 {
 		s.autoArchiveDays.Store(int32(cfg.ThreadAutoArchiveDays))
@@ -162,6 +172,74 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	if tc == nil {
 		return nil, tenant.ErrUnauthenticated
 	}
+
+	var ownerWrap struct {
+		OwnerUserID int64 `json:"ownerUserId"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &ownerWrap)
+	}
+	ownerUserID := tc.UserID
+	if ownerWrap.OwnerUserID > 0 && ownerWrap.OwnerUserID != tc.UserID {
+		ownerUserID = ownerWrap.OwnerUserID
+	}
+	crossTenant := ownerUserID != tc.UserID
+
+	// Handle share commands directly before generic cross-tenant routing.
+	switch cmdType {
+	case "share.thread.upsert":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.shareThreadUpsert(tc, raw)
+	case "share.thread.revoke":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.shareThreadRevoke(tc, raw)
+	case "share.workspace.upsert":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.shareWorkspaceUpsert(tc, raw)
+	case "share.workspace.revoke":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.shareWorkspaceRevoke(tc, raw)
+	case "share.thread.fork":
+		return s.shareThreadFork(ctx, tc, raw)
+	case "share.summary.update":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.shareSummaryUpdate(tc, raw)
+	case "share.summary.regenerate":
+		if crossTenant {
+			return nil, tenant.ErrForbidden
+		}
+		return s.shareSummaryRegenerate(tc, raw)
+	case "thread.fork":
+		if crossTenant {
+			return s.shareThreadFork(ctx, tc, raw)
+		}
+	}
+
+	if crossTenant {
+		switch cmdType {
+		case "thread.send", "thread.cancel", "thread.permission.decide",
+			"thread.queue.revise", "thread.queue.prioritize", "thread.queue.remove", "thread.queue.clear", "thread.queue.undo",
+			"thread.update",
+			"thread.create",
+			"workspace.file.write", "workspace.file.trash", "workspace.file.restore", "workspace.file.delete",
+			"workspace.dir.create", "workspace.git.commit", "workspace.snapshot.capture", "workspace.snapshot.restore",
+			"docx.apply_edits", "docx.resolve_revisions",
+			"artifact.upsert", "anchor.create", "anchor.update", "anchor.reply", "anchor.delete":
+		default:
+			return nil, tenant.ErrForbidden
+		}
+	}
+
 	if strings.HasPrefix(cmdType, "thread.") && cmdType != "thread.permission.decide" && cmdType != "thread.create" {
 		var target struct {
 			ThreadID  string   `json:"threadId"`
@@ -170,7 +248,7 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		if err := json.Unmarshal(raw, &target); err != nil {
 			return nil, policy.ErrInvalidInput
 		}
-		state, err := s.proj.StateFor(tc.UserID)
+		state, err := s.proj.StateFor(ownerUserID)
 		if err != nil {
 			return nil, err
 		}
@@ -192,9 +270,9 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	case "workspace.delete":
 		return s.workspaceDelete(tc, raw)
 	case "workspace.file.write":
-		return s.fileWrite(tc, raw)
+		return s.fileWrite(ownerUserID, tc, raw)
 	case "workspace.dir.create":
-		return s.dirCreate(tc, raw)
+		return s.dirCreate(ownerUserID, tc, raw)
 	case "workspace.file.trash", "workspace.file.restore":
 		var req struct{ WorkspaceID, Path, Token string }
 		if err := decodePayload(raw, &req); err != nil {
@@ -203,11 +281,19 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		if (req.Token != "") != (cmdType == "workspace.file.restore") {
 			return nil, policy.ErrInvalidInput
 		}
-		dir, err := s.ResolveWorkspaceDir(tc, req.WorkspaceID)
+		dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, req.WorkspaceID, true)
 		if err != nil {
 			return nil, err
 		}
-		token, err := s.workspace.Trash(tc, dir, req.Path, req.Token)
+		trashRoot := scopedTC.RuntimeRoot
+		if ownerUserID != tc.UserID {
+			ownerTC, _, err := s.tenantContextForUserID(ownerUserID)
+			if err != nil {
+				return nil, tenant.ErrForbidden
+			}
+			trashRoot = ownerTC.RuntimeRoot
+		}
+		token, err := s.workspace.TrashForOwner(trashRoot, scopedTC, dir, req.Path, req.Token)
 		if err != nil {
 			return nil, err
 		}
@@ -215,25 +301,25 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		if req.Token != "" {
 			op = "restore"
 		}
-		_, err = s.journal.Append(tc, journal.EventWorkspaceFileMutated, req.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: op, Path: req.Path})
+		_, err = s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, req.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: op, Path: req.Path})
 		return map[string]any{"token": token, "journalFailed": err != nil}, nil
 	case "workspace.file.delete":
-		return s.fileDelete(tc, raw)
+		return s.fileDelete(ownerUserID, tc, raw)
 	case "workspace.git.commit":
-		return s.gitCommit(ctx, tc, raw)
+		return s.gitCommit(ctx, ownerUserID, tc, raw)
 	case "workspace.snapshot.capture":
-		return s.snapshotCapture(ctx, tc, raw)
+		return s.snapshotCapture(ctx, ownerUserID, tc, raw)
 	case "workspace.snapshot.restore":
-		return s.snapshotRestore(ctx, tc, raw)
+		return s.snapshotRestore(ctx, ownerUserID, tc, raw)
 	case "docx.apply_edits":
-		return s.docxApplyEdits(tc, raw)
+		return s.docxApplyEdits(ownerUserID, tc, raw)
 	case "docx.resolve_revisions":
-		return s.docxResolveRevisions(tc, raw)
+		return s.docxResolveRevisions(ownerUserID, tc, raw)
 
 	case "thread.create":
-		return s.threadCreate(tc, raw)
+		return s.threadCreate(ownerUserID, tc, raw)
 	case "thread.update":
-		return s.threadUpdate(tc, raw)
+		return s.threadUpdate(ownerUserID, tc, raw)
 	case "thread.directory.confirm":
 		var req struct{ ThreadID, AccessID, ItemID, Content string }
 		if err := decodePayload(raw, &req); err != nil {
@@ -272,40 +358,32 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	case "thread.send":
 		return s.threadSend(tc, raw)
 	case "thread.cancel":
-		return s.threadCancel(tc, raw)
+		return s.threadCancel(ownerUserID, tc, raw)
 	case "thread.review":
 		return s.threadReview(tc, raw)
 	case "thread.queue.revise":
-		return s.threadQueueRevise(tc, raw)
+		return s.threadQueueRevise(ownerUserID, tc, raw)
 	case "thread.queue.prioritize":
-		return s.threadQueuePrioritize(tc, raw)
+		return s.threadQueuePrioritize(ownerUserID, tc, raw)
 	case "thread.queue.remove":
-		return s.threadQueueRemove(tc, raw)
+		return s.threadQueueRemove(ownerUserID, tc, raw)
 	case "thread.queue.undo":
-		var req struct {
-			ThreadID string
-			Seq      uint64
-		}
-		if err := decodePayload(raw, &req); err != nil {
-			return nil, err
-		}
-		items, err := s.actor.UndoClear(tc, req.ThreadID, req.Seq)
-		return map[string]any{"review": items}, err
+		return s.threadQueueUndo(ownerUserID, tc, raw)
 	case "thread.queue.clear":
-		return s.threadQueueClear(tc, raw)
+		return s.threadQueueClear(ownerUserID, tc, raw)
 	case "thread.permission.decide":
-		return s.permissionDecide(tc, raw)
+		return s.permissionDecide(ownerUserID, tc, raw)
 
 	case "artifact.upsert":
-		return s.artifactUpsert(tc, raw)
+		return s.artifactUpsert(ownerUserID, tc, raw)
 	case "anchor.create":
-		return s.anchorCreate(tc, raw)
+		return s.anchorCreate(ownerUserID, tc, raw)
 	case "anchor.update":
-		return s.anchorUpdate(tc, raw)
+		return s.anchorUpdate(ownerUserID, tc, raw)
 	case "anchor.reply":
-		return s.anchorReply(ctx, tc, raw)
+		return s.anchorReply(ctx, ownerUserID, tc, raw)
 	case "anchor.delete":
-		return s.anchorDelete(tc, raw)
+		return s.anchorDelete(ownerUserID, tc, raw)
 	case "scratch.create":
 		return s.scratchCreate(tc, raw)
 	case "scratch.update":

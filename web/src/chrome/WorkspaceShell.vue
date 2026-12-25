@@ -3,6 +3,7 @@ import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { Loader2, MessageSquare, ShieldAlert } from 'lucide-vue-next'
 import { useScratchStore } from '@/stores/scratchStore'
+import { useBtwStore } from '@/stores/btwStore'
 import { useCanvasDrafts } from '@/stores/canvasDrafts'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -26,6 +27,8 @@ import ScheduleStage from '@/stages/ScheduleStage.vue'
 import ScratchStage from '@/stages/ScratchStage.vue'
 import { discard } from '@/learning/episode'
 import AgendaNotice from './AgendaNotice.vue'
+import ShareNoticeToast from './ShareNoticeToast.vue'
+import BtwFloatingCard from '@/thread/BtwFloatingCard.vue'
 import FocusThread from '@/thread/FocusThread.vue'
 import ChatSelectionBar from './ChatSelectionBar.vue'
 import LeftRail from './LeftRail.vue'
@@ -44,8 +47,9 @@ defineProps<{
 
 const studio = useStudioStore()
 const auth = useAuthStore()
-// The canvas can be unmounted while the user switches workspaces.
-watch(() => studio.activeWorkspace?.id, id => {
+const btw = useBtwStore()
+// The canvas can be unmounted while the user switches workspaces (including shared vs owned ws-default).
+watch([() => studio.activeWorkspaceKey, () => studio.activeWorkspace?.id], ([, id]) => {
   if (studio.fileOpenRequest?.workspaceId !== id) {
     studio.fileOpenRequest = null
     studio.activeFilePath = ''
@@ -134,8 +138,13 @@ const globalCommandHandlers: Partial<Record<CommandId, () => unknown>> = {
   'composer.focus': async () => {
     if (stage.spokeOpen && !stage.companionOpen) stage.toggleCompanion()
     await nextTick()
-    document.querySelector<HTMLTextAreaElement>('.composer-input')?.focus({ preventScroll: true })
+    if (studio.isActiveThreadReadOnly) {
+      document.querySelector<HTMLButtonElement>('.ro-fork-btn')?.focus({ preventScroll: true })
+    } else {
+      document.querySelector<HTMLTextAreaElement>('.composer-input')?.focus({ preventScroll: true })
+    }
   },
+  'thread.btw': () => { btw.open() },
   'thread.new': () => { void studio.createThread({ kind: 'direct' }) },
   'thread.previous': () => navigateThread(-1),
   'thread.next': () => navigateThread(1),
@@ -143,11 +152,22 @@ const globalCommandHandlers: Partial<Record<CommandId, () => unknown>> = {
   'thread.pending': () => focusNextPending(),
   'thread.stop': () => {
     const threadId = studio.activeThreadId
-    if (threadId && studio.activeThread?.running) void dispatchCommand('thread.cancel', { threadId })
+    if (threadId && studio.activeThread?.running && !studio.isActiveThreadReadOnly) {
+      void dispatchCommand('thread.cancel', {
+        ...(studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}),
+        threadId,
+      })
+    }
   },
   'rail.toggle': () => { studio.railOpen = !studio.railOpen },
   'canvas.files': () => studio.openCanvas('files'),
-  'canvas.terminal': () => studio.openCanvas('terminal'),
+  'canvas.terminal': () => {
+    if (!studio.canOpenTerminal) {
+      studio.setError(tr('仅查看权限不支持打开终端'))
+      return
+    }
+    studio.openCanvas('terminal')
+  },
   'canvas.diff': () => studio.openCanvas('diff'),
   'canvas.monitor': () => studio.openCanvas('monitor'),
   'scratch.toggle': () => stage.toggleScratch(),
@@ -262,6 +282,8 @@ onBeforeUnmount(() => {
     </div>
 
     <AgendaNotice />
+    <ShareNoticeToast />
+    <BtwFloatingCard />
     <ChatSelectionBar />
     <SearchPaletteModal v-if="studio.searchOpen" @close="studio.searchOpen = false" />
     <CreateGroupModal v-if="studio.createGroupOpen" @close="studio.createGroupOpen = false" />

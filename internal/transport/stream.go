@@ -16,7 +16,14 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
 )
+
+type ptyStreamMeta struct {
+	ownerUserID int64
+	workspaceID string
+	actorUserID int64
+}
 
 const (
 	maxStreamCatchupEvents = 2000
@@ -83,6 +90,32 @@ func (s *Server) closeUserStreams(userID int64) {
 	})
 }
 
+func (s *Server) closeSharedPTYs(ownerUserID int64, workspaceID string, actorUserID int64) {
+	s.ptyStreams.Range(func(key, value any) bool {
+		meta, ok := value.(ptyStreamMeta)
+		if !ok {
+			return true
+		}
+		if meta.ownerUserID == ownerUserID && meta.actorUserID == actorUserID && (workspaceID == "" || meta.workspaceID == workspaceID) {
+			_ = key.(*websocket.Conn).Close()
+		}
+		return true
+	})
+}
+
+func (s *Server) closeUserPTYs(userID int64) {
+	s.ptyStreams.Range(func(key, value any) bool {
+		meta, ok := value.(ptyStreamMeta)
+		if !ok {
+			return true
+		}
+		if meta.actorUserID == userID || meta.ownerUserID == userID {
+			_ = key.(*websocket.Conn).Close()
+		}
+		return true
+	})
+}
+
 func writeWSJSON(conn *websocket.Conn, v any) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	return conn.WriteJSON(v)
@@ -101,6 +134,16 @@ func (s *Server) HandleEventStream(w http.ResponseWriter, r *http.Request, tc *t
 		}
 		afterSeq = parsed
 	}
+	var shareSub *shareClientSub
+	var shareCh <-chan journal.Event
+	var shareResyncCh <-chan struct{}
+	if s.shareHub != nil {
+		shareSub = s.shareHub.Subscribe(tc.UserID, tc.IsAdmin())
+		defer s.shareHub.Unsubscribe(shareSub)
+		shareCh = shareSub.ch
+		shareResyncCh = shareSub.resyncNotify
+	}
+
 	upgrader := s.newUpgrader()
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -202,6 +245,25 @@ func (s *Server) HandleEventStream(w http.ResponseWriter, r *http.Request, tc *t
 				return
 			}
 			lastSentSeq = ev.Seq
+		case sev := <-shareCh:
+			if err := writeWSJSON(conn, sev); err != nil {
+				return
+			}
+		case <-shareResyncCh:
+			if shareSub != nil {
+				for _, oid := range shareSub.popResyncOwners() {
+					payload, _ := json.Marshal(map[string]any{"ownerUserId": oid})
+					if err := writeWSJSON(conn, journal.Event{
+						Seq:         0,
+						Kind:        journal.EventControlSharedResync,
+						OwnerUserID: oid,
+						Payload:     payload,
+						Timestamp:   time.Now().UTC(),
+					}); err != nil {
+						return
+					}
+				}
+			}
 		case <-ping.C:
 			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
 				return
@@ -383,8 +445,13 @@ func bridgePTYStream(conn *websocket.Conn, sess ptySession) {
 
 // HandlePTYStream upgrades to an interactive PolicyGate + OS-sandboxed PTY terminal stream.
 func (s *Server) HandlePTYStream(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
-	wsID := r.URL.Query().Get("workspaceId")
-	cwd, err := s.workbench.ResolveWorkspaceDir(tc, wsID)
+	wsID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	cwd, scopedTC, err := s.workbench.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, true)
 	if err != nil {
 		writeDomainErr(w, err)
 		return
@@ -400,9 +467,23 @@ func (s *Server) HandlePTYStream(w http.ResponseWriter, r *http.Request, tc *ten
 		return
 	}
 	defer s.streams.Delete(conn)
+
+	// Register PTY session by (ownerUserID, workspaceID, actorUserID) BEFORE re-checking
+	// share authorization so a concurrent revocation racing the upgrade can never survive.
+	s.ptyStreams.Store(conn, ptyStreamMeta{
+		ownerUserID: ownerUserID,
+		workspaceID: wsID,
+		actorUserID: tc.UserID,
+	})
+	defer s.ptyStreams.Delete(conn)
+	if ownerUserID != tc.UserID {
+		if s.shares == nil || s.shares.WorkspacePermission(ownerUserID, wsID, tc.UserID) != store.SharePermissionCollaborate {
+			return
+		}
+	}
 	conn.SetReadLimit(ptyMaxReadBytes)
 
-	sess, err := pty.Start(s.policy, s.sandbox, tc, cwd, 28, 100)
+	sess, err := pty.Start(s.policy, s.sandbox, scopedTC, cwd, 28, 100)
 	if err != nil {
 		_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 		_ = conn.WriteMessage(websocket.TextMessage, []byte("Terminal start failed: "+err.Error()+"\r\n"))

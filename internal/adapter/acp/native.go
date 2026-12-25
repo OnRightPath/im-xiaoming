@@ -94,9 +94,13 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 	var result any
 	switch tool.Name {
 	case "workspace_status":
+		displayCWD := c.cwd
+		if c.tc != nil && !c.tc.IsAdmin() && c.tc.ScopedWorkspaceRoot != "" {
+			displayCWD = ""
+		}
 		result = map[string]any{
 			"workspaceId":     req.WorkspaceID,
-			"cwd":             c.cwd,
+			"cwd":             displayCWD,
 			"bwrap":           c.sandboxed,
 			"nativeMCP":       true,
 			"agentNetwork":    "unknown",

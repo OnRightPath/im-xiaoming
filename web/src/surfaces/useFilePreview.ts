@@ -26,13 +26,22 @@ interface FileResponse {
   rawUrl?: string
   previewUrl?: string
   content?: string
+  readOnly?: boolean
   archive?: ArchiveListing
   document?: { version: string; blocks: DocxBlock[]; revisions?: { count: number } }
 }
 
-export function queryFile(workspaceId: string, path: string, signal?: AbortSignal) {
+export interface QueryFileScope {
+  ownerUserId?: number
+  threadId?: string
+}
+
+export function queryFile(workspaceId: string, path: string, signal?: AbortSignal, scope?: QueryFileScope) {
+  const params = new URLSearchParams({ workspaceId, path })
+  if (scope?.ownerUserId) params.set('ownerUserId', String(scope.ownerUserId))
+  if (scope?.threadId) params.set('threadId', scope.threadId)
   return apiGet<FileResponse>(
-    `/api/query/file?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(path)}`,
+    `/api/query/file?${params.toString()}`,
     signal ? { signal } : undefined,
   )
 }
@@ -49,6 +58,7 @@ function previewFields(file: FileResponse) {
     hasInlineContent: typeof content === 'string',
     content: typeof content === 'string' ? content : '',
     baseVersion: file.version,
+    serverReadOnly: Boolean(file.readOnly),
     docxDoc: file.document ?? null,
     archiveListing: file.archive ?? null,
   }

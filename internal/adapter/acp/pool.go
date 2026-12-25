@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,7 +36,11 @@ type launch struct {
 
 func (a *Adapter) prepareLaunch(ctx context.Context, req actor.RunRequest) (launch, error) {
 	tc, ag := req.Tenant, req.Agent
-	l := launch{key: poolKey{tc.UserID, req.ThreadID, ag.ID}, policy: a.NonAdminAuthPolicy()}
+	effOwner := effectiveOwnerUserID(req)
+	l := launch{
+		key:    poolKey{userID: tc.UserID, ownerUserID: poolOwnerUserID(tc.UserID, effOwner), threadID: req.ThreadID, agentID: ag.ID},
+		policy: a.NonAdminAuthPolicy(),
+	}
 	var err error
 	l.dir, err = tc.ResolveWorkspacePath(req.CWD)
 	if err != nil {
@@ -56,7 +61,11 @@ func (a *Adapter) prepareLaunch(ctx context.Context, req actor.RunRequest) (laun
 	if err != nil {
 		return l, err
 	}
-	l.config = strings.Join([]string{a.computeConnConfigHash(ag), l.policy, revision, tc.Role, tc.Username, tc.RuntimeRoot, tc.WorkspaceRoot, tc.SkillsRoot}, "\x00")
+	l.config = strings.Join([]string{
+		a.computeConnConfigHash(ag), l.policy, revision, tc.Role, tc.Username,
+		tc.RuntimeRoot, tc.WorkspaceRoot, tc.SkillsRoot,
+		tc.ScopedWorkspaceRoot, strconv.FormatBool(tc.ScopedWorkspaceReadOnly), strconv.FormatInt(effOwner, 10),
+	}, "\x00")
 	return l, nil
 }
 
@@ -90,7 +99,9 @@ func (c *connClient) matches(l launch, req actor.RunRequest, ttl time.Duration) 
 // transfer runs under Adapter.mu. A pending callback or an unreleased
 // terminal makes the process ineligible for another conversation.
 func (c *connClient) transfer(l launch, req actor.RunRequest) bool {
-	if c.pinned || c.tc == nil || !c.tc.IsAdmin() || !req.Tenant.IsAdmin() || c.sandboxed || len(c.owners) >= maxSessionsPerProcess || !c.callbackMu.TryLock() {
+	if c.pinned || c.tc == nil || !c.tc.IsAdmin() || !req.Tenant.IsAdmin() || c.sandboxed || c.noHostTools || isNoHostToolsProfile(req.Profile) ||
+		c.tc.ScopedWorkspaceRoot != "" || req.Tenant.ScopedWorkspaceRoot != "" || c.ownerUserID != effectiveOwnerUserID(req) ||
+		len(c.owners) >= maxSessionsPerProcess || !c.callbackMu.TryLock() {
 		return false
 	}
 	defer c.callbackMu.Unlock()
@@ -119,7 +130,7 @@ func (a *Adapter) reserve(ctx context.Context, req actor.RunRequest, l launch, c
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !req.Agent.IsIsolated() {
+	if !req.Agent.IsIsolated() && !(req.Tenant.ScopedWorkspaceReadOnly && dirExists(l.dir)) {
 		if err := os.MkdirAll(l.dir, 0755); err != nil {
 			return nil, fmt.Errorf("prepare ACP workspace: %w", err)
 		}
@@ -145,9 +156,9 @@ func (a *Adapter) reserve(ctx context.Context, req actor.RunRequest, l launch, c
 	if old != nil {
 		delete(a.conns, key)
 	}
-	if !cold && old == nil && req.Tenant.IsAdmin() && !req.Agent.IsIsolated() {
+	if !cold && old == nil && req.Tenant.IsAdmin() && !req.Agent.IsIsolated() && key.ownerUserID == 0 && req.Tenant.ScopedWorkspaceRoot == "" && !isNoHostToolsProfile(req.Profile) {
 		for k, c := range a.conns {
-			if k.userID != key.userID || k.agentID != key.agentID || c.inFlight.Load() != 0 || !c.matches(l, req, ttl) || !c.transfer(l, req) {
+			if k.userID != key.userID || k.ownerUserID != 0 || k.agentID != key.agentID || c.inFlight.Load() != 0 || !c.matches(l, req, ttl) || !c.transfer(l, req) {
 				continue
 			}
 			delete(a.conns, k)
@@ -201,12 +212,12 @@ func (a *Adapter) release(key poolKey, c *connClient, healthy bool) {
 		return
 	}
 	var retire []*connClient
-	if !healthy || c.retired || c.guest != nil || !c.isAlive() || c.expired() || (strings.HasPrefix(key.threadID, probePrefix) && !c.tc.IsAdmin()) {
+	if !healthy || c.retired || c.guest != nil || !c.isAlive() || c.expired() || c.noHostTools || (strings.HasPrefix(key.threadID, probePrefix) && !c.tc.IsAdmin()) {
 		delete(a.conns, key)
 		retire = append(retire, c)
-	} else if c.tc.IsAdmin() && !c.sandboxed {
+	} else if c.tc.IsAdmin() && !c.sandboxed && key.ownerUserID == 0 && c.tc.ScopedWorkspaceRoot == "" {
 		for k, other := range a.conns {
-			if k == key || k.userID != key.userID || k.agentID != key.agentID || other.inFlight.Load() != 0 || other.sandboxed {
+			if k == key || k.userID != key.userID || k.ownerUserID != 0 || k.agentID != key.agentID || other.inFlight.Load() != 0 || other.sandboxed || other.tc.ScopedWorkspaceRoot != "" {
 				continue
 			}
 			// Background work should not displace a ready chat session.

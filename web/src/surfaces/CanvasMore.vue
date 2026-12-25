@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { lastFileChange } from '@/kernel/workspaceEvents'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Brain, CalendarPlus, Activity, Code2, Download, ExternalLink, Eye, FileCode2, GitCompare, MoreHorizontal, RefreshCw, TerminalSquare } from 'lucide-vue-next'
 import { t as tr } from '@/i18n'
 import { apiGet } from '@/kernel/protocol'
@@ -59,17 +59,32 @@ onMounted(() => { unregister = registerNativeOverlayCloser(() => close(true)) })
 onBeforeUnmount(() => unregister?.())
 watch([() => studio.activeFilePath, () => stage.canvasLens], dismiss)
 
+const ownerUserId = computed(() => studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId)
+const isThreadOnlyShare = computed(() =>
+  Boolean(studio.activeWorkspace?.threadOnlyShare || (studio.activeThread?.shareSource === 'thread' && !studio.activeWorkspaceOwnerUserId)),
+)
+const canOpenTerminal = computed(() => studio.canOpenTerminal !== false)
+const canLaunchPractice = computed(() => !studio.isActiveCanvasReadOnly && !ownerUserId.value)
+const ownScheduleWorkspaceId = computed(() => {
+  if (ownerUserId.value) return ''
+  const candidate = studio.fileOpenRequest?.workspaceId || studio.activeWorkspaceId
+  if (!candidate) return ''
+  return studio.isOwnWorkspace ? (studio.isOwnWorkspace(candidate) ? candidate : '') : (candidate.startsWith('shared:') ? '' : candidate)
+})
+
 // Coalesce a burst of workspace events into one lightweight status request.
-const revision = () => lastFileChange(studio.projected.recentEvents, studio.activeWorkspace?.id)?.seq
-watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, revision,
-  () => stage.canvasLens, open], ([id], previous, cleanup) => {
-  if (previous?.[0] !== id) dirty.value = false
-  if (!id) return
+const revision = () => lastFileChange(studio.activeRecentEvents ?? studio.projected.recentEvents, studio.activeWorkspace?.id)?.seq
+watch([() => studio.activeWorkspace?.id, ownerUserId, isThreadOnlyShare, () => studio.lastTurnCompleted?.seq, revision,
+  () => stage.canvasLens, open], ([id, owner, threadOnly], previous, cleanup) => {
+  if (previous?.[0] !== id || previous?.[1] !== owner) dirty.value = false
+  if (!id || threadOnly) return
   const ctrl = new AbortController()
   const timer = setTimeout(async () => {
     try {
+      const qs = new URLSearchParams({ workspaceId: id })
+      if (owner) qs.set('ownerUserId', String(owner))
       const data = await apiGet<{ status: { clean: boolean } }>(
-        '/api/query/git/status?workspaceId=' + encodeURIComponent(id), { signal: ctrl.signal })
+        '/api/query/git/status?' + qs.toString(), { signal: ctrl.signal })
       if (!ctrl.signal.aborted) dirty.value = data.status?.clean === false
     } catch {
       if (!ctrl.signal.aborted) dirty.value = false
@@ -100,7 +115,7 @@ watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, re
           <RefreshCw />{{ tr('重新渲染预览') }}
         </button>
         <button type="button" class="popover-item" @click="stage.openSchedule({
-          text: tr('审核 {0}', [studio.activeFilePath]), source: { kind: 'canvas', ref: studio.activeFilePath, workspaceId: studio.fileOpenRequest?.workspaceId || studio.activeWorkspaceId }
+          text: tr('审核 {0}', [studio.activeFilePath]), source: { kind: 'canvas', ref: studio.activeFilePath, workspaceId: ownScheduleWorkspaceId }
         }, studio.isMobile)">
           <CalendarPlus />{{ tr('加入日程') }}
         </button>
@@ -112,8 +127,8 @@ watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, re
         </button>
         <div class="popover-sep" />
       </template>
-      <button type="button" class="popover-item" @click="stage.practiceSeed = { graphView: 'auto',
-        workspaceId: studio.fileOpenRequest?.workspaceId || studio.activeWorkspaceId, threadId: studio.activeThreadId
+      <button v-if="canLaunchPractice" type="button" class="popover-item" @click="stage.practiceSeed = { graphView: 'auto',
+        workspaceId: ownScheduleWorkspaceId, threadId: studio.activeThreadId
       }"><Brain />{{ tr('学习练习') }}</button>
       <button type="button" class="popover-item" @click="$emit('files')">
         <FileCode2 />{{ tr('文件') }}
@@ -121,7 +136,7 @@ watch([() => studio.activeWorkspace?.id, () => studio.lastTurnCompleted?.seq, re
       <button v-if="stage.canvasLens !== 'diff'" type="button" class="popover-item" @click="stage.canvasLens = 'diff'">
         <GitCompare />{{ tr('变更') }}<i v-if="dirty" class="change-dot" />
       </button>
-      <button v-if="stage.canvasLens !== 'terminal'" type="button" class="popover-item" @click="stage.canvasLens = 'terminal'">
+      <button v-if="stage.canvasLens !== 'terminal' && canOpenTerminal" type="button" class="popover-item" @click="stage.canvasLens = 'terminal'">
         <TerminalSquare />{{ tr('终端') }}
       </button>
       <button v-if="stage.canvasLens !== 'monitor'" type="button" class="popover-item" @click="stage.canvasLens = 'monitor'">

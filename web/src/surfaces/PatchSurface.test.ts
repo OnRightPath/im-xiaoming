@@ -54,3 +54,16 @@ it('projects the same review after turn completion, including recovery and rollb
   events.forEach((event, index) => reduceEvent(state, { ...base, id: String(index), seq: index + 1, ...event }))
   expect(state.turnsByThread.thread[0].patch?.status).toBe('reverted')
 })
+
+it('hides accept/reject/rollback controls in readOnly mode while keeping diff preview and ownerUserId passthrough', async () => {
+  dispatch.mockResolvedValueOnce({ review, edits })
+  const wrapper = mount(PatchSurface, { props: { ...props, readOnly: true, ownerUserId: 9 } })
+  await flushPromises()
+  expect(dispatch).toHaveBeenCalledWith('workspace.patch', {
+    workspaceId: 'ws', threadId: 'thread', turnId: 'turn', digest: 'hash', id: 'one', action: 'preview', ownerUserId: 9,
+  })
+  expect(wrapper.get('.del').text()).toContain('before')
+  expect(wrapper.get('.add').text()).toContain('after')
+  expect(wrapper.find('footer').exists()).toBe(false)
+  wrapper.unmount()
+})

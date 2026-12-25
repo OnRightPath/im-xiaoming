@@ -1,10 +1,11 @@
 import { t as tr } from '@/i18n'
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import type { ProjectedState } from '@/kernel/projector'
 import { dispatchCommand } from '@/kernel/protocol'
-import type { CanvasLens, ThreadView, WorkspaceView } from '@/kernel/types'
+import type { CanvasLens, SharedThreadView, SharedWorkspaceView, ThreadView, WorkspaceView } from '@/kernel/types'
 import { parseTsMs } from '@/utils/formatters'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
+import { isSharedWsKey, parseSharedWsKey, SHARED_THREADS_FILTER_KEY, sharedWsKey } from './shareModule'
 import type { ActiveSpoke } from './stageStore'
 import type { FileOpenRequest } from './uiStore'
 
@@ -15,8 +16,12 @@ export interface SelectWorkspaceOptions {
 export interface WorkspaceModuleDeps {
   sessionEpoch: Ref<number>
   projected: ProjectedState
+  sharedWorkspaces: ComputedRef<SharedWorkspaceView[]>
+  sharedWorkspaceByKey: ComputedRef<Record<string, SharedWorkspaceView>>
+  sharedThreads: ComputedRef<SharedThreadView[]>
+  sharedThreadById: ComputedRef<Map<string, SharedThreadView>>
   prefUsername: () => string
-  isThreadUnreviewed: (t: Pick<ThreadView, 'id' | 'archived' | 'running' | 'lastCompletedSeq' | 'reviewedSeq'>) => boolean
+  isThreadUnreviewed: (t: Pick<ThreadView, 'id' | 'archived' | 'running' | 'lastCompletedSeq' | 'reviewedSeq' | 'ownerUserId'>) => boolean
   selectThread: (threadId: string, opts?: { persist?: boolean }) => Promise<void>
   activeThreadId: Ref<string>
   activeFilePath: Ref<string>
@@ -43,16 +48,49 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     projected.workspaces.filter((w) => Boolean(w.archived)),
   )
 
-  const activeWorkspace = computed(() =>
-    projected.workspaces.find((w) => w.id === activeWorkspaceId.value) ||
-    activeWorkspaces.value[0] ||
-    projected.workspaces[0] ||
-    null,
+  const activeWorkspace = computed<WorkspaceView | null>(() => {
+    const activeSharedTh = deps.sharedThreadById.value.get(deps.activeThreadId.value)
+    if (activeSharedTh) {
+      const key = sharedWsKey(activeSharedTh.ownerUserId, activeSharedTh.workspaceId)
+      const sharedWs = deps.sharedWorkspaceByKey.value[key]
+      if (sharedWs) return sharedWs
+      return {
+        id: activeSharedTh.workspaceId || '',
+        key,
+        name: activeSharedTh.workspaceName || tr('共享会话'),
+        path: '',
+        createdAt: activeSharedTh.createdAt || '',
+        ownerUserId: activeSharedTh.ownerUserId,
+        ownerUsername: activeSharedTh.ownerUsername,
+        ownerName: activeSharedTh.ownerName,
+        sharePermission: activeSharedTh.sharePermission,
+        isShared: true,
+        canShare: false,
+        threadOnlyShare: true,
+      }
+    }
+    if (isSharedWsKey(activeWorkspaceId.value)) {
+      const sharedWs = deps.sharedWorkspaceByKey.value[activeWorkspaceId.value]
+      if (sharedWs) return sharedWs
+    }
+    return (
+      projected.workspaces.find((w) => w.id === activeWorkspaceId.value) ||
+      activeWorkspaces.value[0] ||
+      projected.workspaces[0] ||
+      null
+    )
+  })
+
+  const activeWorkspaceKey = computed(() =>
+    activeWorkspace.value?.key || activeWorkspace.value?.id || '',
   )
 
   const workspaceById = computed(() => {
     const map: Record<string, WorkspaceView> = {}
     for (const w of projected.workspaces) map[w.id] = w
+    for (const w of deps.sharedWorkspaces.value) {
+      map[w.key || sharedWsKey(w.ownerUserId, w.id)] = w
+    }
     return map
   })
 
@@ -64,6 +102,20 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     for (let i = 0; i < projected.threads.length; i++) {
       const t = projected.threads[i]
       const wid = t.workspaceId || 'ws-default'
+      if (t.archived) {
+        archived[wid] = (archived[wid] || 0) + 1
+        continue
+      }
+      total[wid] = (total[wid] || 0) + 1
+      if (t.running) {
+        running[wid] = (running[wid] || 0) + 1
+      } else if (deps.isThreadUnreviewed(t)) {
+        unreviewed[wid] = (unreviewed[wid] || 0) + 1
+      }
+    }
+    for (let i = 0; i < deps.sharedThreads.value.length; i++) {
+      const t = deps.sharedThreads.value[i]
+      const wid = sharedWsKey(t.ownerUserId, t.workspaceId)
       if (t.archived) {
         archived[wid] = (archived[wid] || 0) + 1
         continue
@@ -87,6 +139,40 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     if (!wsId) return
     if (!opts.preserveSpoke) {
       deps.closeSpoke()
+    }
+    if (wsId === SHARED_THREADS_FILTER_KEY) {
+      const candidates = deps.sharedThreads.value
+        .filter((t) => !t.archived && !deps.sharedWorkspaceByKey.value[sharedWsKey(t.ownerUserId, t.workspaceId)])
+        .sort((a, b) => parseTsMs(b.updatedAt) - parseTsMs(a.updatedAt))
+      const target = candidates[0] || deps.sharedThreads.value.find((t) => !t.archived) || null
+      if (target) {
+        await deps.selectThread(target.id).catch(() => {})
+      } else {
+        deps.activeThreadId.value = ''
+      }
+      return
+    }
+    const parsedShared = parseSharedWsKey(wsId)
+    if (parsedShared) {
+      activeWorkspaceId.value = wsId
+      saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
+      const prefs = loadUserPrefs(deps.prefUsername())
+      const remembered = prefs.activeThreadByWorkspace?.[wsId]
+      const candidates = deps.sharedThreads.value
+        .filter(
+          (t) =>
+            !t.archived &&
+            t.ownerUserId === parsedShared.ownerUserId &&
+            t.workspaceId === parsedShared.workspaceId,
+        )
+        .sort((a, b) => parseTsMs(b.updatedAt) - parseTsMs(a.updatedAt))
+      const target = (remembered && candidates.find((t) => t.id === remembered)) || candidates[0] || null
+      if (target) {
+        await deps.selectThread(target.id).catch(() => {})
+      } else {
+        deps.activeThreadId.value = ''
+      }
+      return
     }
     activeWorkspaceId.value = wsId
     saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
@@ -295,9 +381,19 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
   function openFileInNewTab(rawPath: string, line?: number) {
     const cleaned = (rawPath || '').trim()
     if (!cleaned) return
-    const { targetPath, targetWsId } = normalizeWorkspaceFileTarget(cleaned)
+    const activeWs = activeWorkspace.value
+    const isSharedActive = Boolean(activeWs?.ownerUserId)
+    const { targetPath, targetWsId } = isSharedActive
+      ? { targetPath: cleaned.replace(/^\.\//, ''), targetWsId: activeWs?.id || '' }
+      : normalizeWorkspaceFileTarget(cleaned)
     const params = new URLSearchParams({ view: 'file', path: targetPath })
     if (targetWsId) params.set('workspaceId', targetWsId)
+    if (isSharedActive && activeWs?.ownerUserId) {
+      params.set('ownerUserId', String(activeWs.ownerUserId))
+      if (activeWs.threadOnlyShare && deps.activeThreadId.value) {
+        params.set('threadId', deps.activeThreadId.value)
+      }
+    }
     if (line && line > 0) params.set('line', String(line))
     window.open(`${window.location.origin}/?${params.toString()}`, '_blank')
   }
@@ -309,6 +405,7 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
 
   return {
     activeWorkspaceId,
+    activeWorkspaceKey,
     railFilterWorkspaceId,
     activeWorkspaces,
     archivedWorkspaces,

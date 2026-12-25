@@ -237,4 +237,63 @@ describe('TopBar conversation controls', () => {
       mobile.unmount()
     }
   })
+
+  it('shows overlapping member avatars in desktop share pill, top share row on mobile, and hides terminal for view-only threads', async () => {
+    const studio = seedRunningThread()
+    studio.ownShares.threads['th-1'] = {
+      isShared: true,
+      sharedWith: [
+        { userId: 2, username: 'bob', displayName: 'Bob', permission: 'view' },
+        { userId: 3, username: 'carol', displayName: 'Carol', permission: 'collaborate' },
+      ],
+    }
+
+    studio.isMobile = false
+    const desktop = mount(TopBar)
+    try {
+      const sharePill = desktop.get('.top-share-pill')
+      expect(sharePill.classes()).toContain('shared')
+      expect(sharePill.findAll('.member-avatar')).toHaveLength(2)
+    } finally {
+      desktop.unmount()
+    }
+
+    // View-only shared thread on mobile: share row sits at top of action sheet, terminal tile hidden
+    studio.sharedState.threads = [
+      {
+        id: 'th-shared-ro',
+        workspaceId: 'ws-ext',
+        workspaceName: '家庭账本',
+        title: '只读会话',
+        kind: 'direct',
+        agentId: 'antigravity',
+        model: '',
+        thinkingEffort: '',
+        autoApprove: false,
+        pinned: false,
+        archived: false,
+        running: false,
+        queue: [],
+        updatedAt: '',
+        createdAt: '',
+        ownerUserId: 9,
+        ownerUsername: 'alice',
+        ownerName: 'Alice',
+        sharePermission: 'view',
+        shareSource: 'thread',
+        isShared: true,
+      },
+    ] as any
+    studio.activeThreadId = 'th-shared-ro'
+    studio.isMobile = true
+    const mobile = mount(TopBar)
+    try {
+      await mobile.get('.mobile-more-btn').trigger('click')
+      const menu = mobile.get('.mobile-more-menu')
+      expect(menu.find('.mobile-share-row').text()).toContain('由 Alice 共享')
+      expect(menu.text()).not.toContain('终端')
+    } finally {
+      mobile.unmount()
+    }
+  })
 })

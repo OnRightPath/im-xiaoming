@@ -87,7 +87,7 @@ func (a *Adapter) HasLiveMeta(tc *tenant.Context, agentID string) bool {
 }
 
 func (a *Adapter) publishLive(l launch, c *connClient, snap *actor.AgentMeta) {
-	if c.guest != nil || c.titleOnly {
+	if c.guest != nil || c.noHostTools {
 		return
 	}
 	a.mu.Lock()
@@ -178,7 +178,7 @@ func (a *Adapter) ProbeAgent(ctx context.Context, tc *tenant.Context, ag *store.
 		age := time.Since(e.observed)
 		current := e.find(model)
 		if threadID != "" {
-			live := a.conns[poolKey{tc.UserID, threadID, ag.ID}]
+			live := a.conns[poolKey{userID: tc.UserID, threadID: threadID, agentID: ag.ID}]
 			if live != nil && !live.retired && live.configHash == l.config && live.authBinding == l.binding && live.cwd == l.dir && live.isAlive() {
 				snap := live.snapshotMeta()
 				if op := modelConfigOption(snap); op == nil || model == "" || op.CurrentValue == model {

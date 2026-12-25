@@ -4,15 +4,24 @@ import { computed, markRaw, reactive, ref, shallowRef, watch } from 'vue'
 import { isAskQuestionTool, resolveTurnAskCards } from '@/kernel/askQuestion'
 import { createEmptyState, reduceEvent } from '@/kernel/projector'
 import { apiGet, dispatchCommand, SeqEventStream } from '@/kernel/protocol'
-import type { Agent, BootstrapPayload, KernelInfo } from '@/kernel/types'
+import type {
+  Agent,
+  BootstrapPayload,
+  FamilyMember,
+  KernelInfo,
+  OwnSharesPayload,
+  SharedBootstrapPayload,
+} from '@/kernel/types'
 import { buildThreadPulse, isSameThreadPulse, type ThreadPulseSummary } from '@/utils/threadPulse'
 import { consumePendingReloadTarget } from '@/utils/assetRecovery'
 import { loadUserPrefs, saveAgentPref, saveUserPrefs, type AgentPref } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
+import { useBtwStore } from './btwStore'
 import { useStageStore } from './stageStore'
 import { createWhiteboardActions } from './whiteboardActions'
 import { createStreamDeltas } from './streamDeltas'
 import { createAgentMetadata } from './agentMetadata'
+import { createShareModule, isSharedWsKey, SHARED_THREADS_FILTER_KEY } from './shareModule'
 import { createThreadModule } from './threadModule'
 import { useUiStore, type SelectionDraft } from './uiStore'
 import { createWorkspaceModule } from './workspaceModule'
@@ -42,6 +51,9 @@ interface BootstrapResponse {
   bootstrap: BootstrapPayload
   agents?: Agent[]
   kernel?: KernelInfo
+  familyMembers?: FamilyMember[]
+  ownShares?: OwnSharesPayload
+  shared?: SharedBootstrapPayload
 }
 
 export const useStudioStore = defineStore('studio', () => {
@@ -177,20 +189,48 @@ export const useStudioStore = defineStore('studio', () => {
     return res
   }
 
-  // Late-bound cross-module references keep workspace & thread domains cleanly decoupled.
+  // Late-bound cross-module references keep workspace, share & thread domains cleanly decoupled.
   const activeThreadIdRef = ref('')
+  const activeWorkspaceIdRef = ref('')
+  const railFilterWorkspaceIdRef = ref('')
   let selectThreadImpl: (threadId: string, opts?: { persist?: boolean; force?: boolean }) => Promise<void> = async () => {}
+  let onThreadEventImpl: (ev: import('@/kernel/types').JournalEvent) => void = () => {}
   let isThreadUnreviewedImpl: (t: {
     id: string
     archived?: boolean
     running?: boolean
     lastCompletedSeq?: number
     reviewedSeq?: number
+    ownerUserId?: number
   }) => boolean = () => false
+
+  const shareMod = createShareModule({
+    sessionEpoch,
+    projected,
+    activeThreadId: activeThreadIdRef,
+    activeWorkspaceId: activeWorkspaceIdRef,
+    railFilterWorkspaceId: railFilterWorkspaceIdRef,
+    getCurrentUserId: () => useAuthStore().user?.id,
+    prefUsername,
+    closeSpoke: () => stage.closeSpoke(),
+    getActiveSpoke: () => stage.activeSpoke,
+    getCanvasLens: () => stage.canvasLens,
+    selectThread: (id, opts) => selectThreadImpl(id, opts),
+    onRevokedActiveTarget: () => {
+      useBtwStore().close()
+    },
+    onSharedThreadEvent: (ev) => onThreadEventImpl(ev),
+    setError: ui.setError,
+    clearError: ui.clearError,
+  })
 
   const wsMod = createWorkspaceModule({
     sessionEpoch,
     projected,
+    sharedWorkspaces: shareMod.sharedWorkspaces,
+    sharedWorkspaceByKey: shareMod.sharedWorkspaceByKey,
+    sharedThreads: shareMod.sharedThreads,
+    sharedThreadById: shareMod.sharedThreadById,
     prefUsername,
     isThreadUnreviewed: (t) => isThreadUnreviewedImpl(t),
     selectThread: (id, opts) => selectThreadImpl(id, opts),
@@ -202,6 +242,12 @@ export const useStudioStore = defineStore('studio', () => {
     setError: ui.setError,
     clearError: ui.clearError,
   })
+
+  // Keep shareMod's workspace refs synced with wsMod's canonical refs.
+  watch(wsMod.activeWorkspaceId, (v) => { activeWorkspaceIdRef.value = v }, { immediate: true, flush: 'sync' })
+  watch(activeWorkspaceIdRef, (v) => { if (wsMod.activeWorkspaceId.value !== v) wsMod.activeWorkspaceId.value = v }, { flush: 'sync' })
+  watch(wsMod.railFilterWorkspaceId, (v) => { railFilterWorkspaceIdRef.value = v }, { immediate: true, flush: 'sync' })
+  watch(railFilterWorkspaceIdRef, (v) => { if (wsMod.railFilterWorkspaceId.value !== v) wsMod.railFilterWorkspaceId.value = v }, { flush: 'sync' })
 
   watch(() => wsMod.activeWorkspace.value?.id, () => {
     for (const id of Object.keys(agentAuthNeeded)) delete agentAuthNeeded[id]
@@ -220,16 +266,34 @@ export const useStudioStore = defineStore('studio', () => {
   }
 
   const { agentMetaById, agentAuthNeeded, agentMetaFor, loadAgentMeta, invalidateAgentMeta, probingAgent } =
-    createAgentMetadata((agentId) => ({
-      agentId,
-      workspaceId: wsMod.activeWorkspace.value?.id || '',
-      model: modelForAgent(agentId),
-      threadId: activeThreadIdRef.value,
-    }), () => activeAgentId.value)
+    createAgentMetadata((agentId) => {
+      const ownWs =
+        wsMod.activeWorkspace.value && !wsMod.activeWorkspace.value.ownerUserId
+          ? wsMod.activeWorkspace.value.id
+          : (wsMod.activeWorkspaces.value[0]?.id || projected.workspaces[0]?.id || '')
+      const isOwnActiveThread =
+        Boolean(activeThreadIdRef.value) &&
+        (!thMod.activeThread.value || shareMod.isOwnThread(thMod.activeThread.value))
+      return {
+        agentId,
+        workspaceId: ownWs,
+        model: modelForAgent(agentId),
+        threadId: isOwnActiveThread ? activeThreadIdRef.value : '',
+      }
+    }, () => activeAgentId.value)
 
   const thMod = createThreadModule({
     sessionEpoch,
     projected,
+    sharedState: shareMod.sharedState,
+    sharedThreads: shareMod.sharedThreads,
+    sharedWorkspaceByKey: shareMod.sharedWorkspaceByKey,
+    isOwnThread: shareMod.isOwnThread,
+    isThreadActivelyShared: shareMod.isThreadActivelyShared,
+    onOwnThreadCreated: shareMod.seedOwnThreadShareFromWorkspace,
+    isSharedThreadUnreviewed: shareMod.isSharedThreadUnreviewed,
+    markSharedThreadReviewed: shareMod.markSharedThreadReviewed,
+    getCurrentUser: () => useAuthStore().user,
     agents,
     activeThreadId: activeThreadIdRef,
     draftAgentId,
@@ -252,16 +316,37 @@ export const useStudioStore = defineStore('studio', () => {
     clearError: ui.clearError,
   })
 
+  const shareCaps = shareMod.createSharedCapabilities(thMod.activeThread, wsMod.activeWorkspace)
+  const fallbackOwnWorkspaceId = computed(
+    () => wsMod.activeWorkspaces.value[0]?.id || projected.workspaces[0]?.id || 'ws-default',
+  )
+
+  const activeArtifacts = computed(() =>
+    shareCaps.activeOwnerUserId.value ? shareMod.sharedState.artifacts : projected.artifacts,
+  )
+  const activeAnchors = computed(() =>
+    shareCaps.activeOwnerUserId.value ? shareMod.sharedState.anchors : projected.anchors,
+  )
+  const activeSnapshots = computed(() =>
+    shareCaps.activeOwnerUserId.value ? shareMod.sharedState.snapshots : projected.snapshots,
+  )
+  const activeRecentEvents = computed(() =>
+    shareCaps.activeOwnerUserId.value ? shareMod.sharedState.recentEvents : projected.recentEvents,
+  )
+
   const deltas = createStreamDeltas(projected, triggerResync, thMod.trackHistoryEvent)
   const whiteboard = createWhiteboardActions({
     activeThread: thMod.activeThread,
     activeWorkspace: wsMod.activeWorkspace,
+    isCanvasReadOnly: shareCaps.isActiveCanvasReadOnly,
+    fallbackOwnWorkspaceId,
     agents,
     getAgentPref,
     sendMessage: thMod.sendMessage,
   })
 
   selectThreadImpl = thMod.selectThread
+  onThreadEventImpl = thMod.onThreadEvent
   isThreadUnreviewedImpl = thMod.isThreadUnreviewed
 
   const agentById = computed(() => {
@@ -298,6 +383,7 @@ export const useStudioStore = defineStore('studio', () => {
     ui.clearError()
     ui.bindViewportListener(() => {
       deltas.flush()
+      shareMod.sharedDeltas.flush()
       if (thMod.activeThreadId.value) {
         const cur = thMod.threadById.value.get(thMod.activeThreadId.value)
         if (cur && !cur.running) {
@@ -323,6 +409,7 @@ export const useStudioStore = defineStore('studio', () => {
     // Retire the old stream before fetching history. The next stream replays
     // from the new bootstrap cursor, including events received during the GET.
     deltas.clear()
+    shareMod.sharedDeltas.clear()
     stream?.disconnect()
     stream = null
     wsConnected.value = false
@@ -356,16 +443,29 @@ export const useStudioStore = defineStore('studio', () => {
 
     const prefs = loadUserPrefs(prefUsername())
     thMod.restoreReview(prefs)
+    shareMod.restorePrefs(prefs)
+    shareMod.hydrateFromBootstrap({
+      familyMembers: res.familyMembers ?? b.familyMembers,
+      ownShares: res.ownShares ?? b.ownShares,
+      shared: res.shared ?? b.shared,
+    })
     agendaReviewedAt.value = typeof prefs.agendaReviewedAt === 'string' ? prefs.agendaReviewedAt : ''
 
     ui.hydrateLayoutPrefs(prefs)
     if (typeof prefs.railFilterWorkspaceId === 'string') {
       const savedFilter = prefs.railFilterWorkspaceId
-      wsMod.railFilterWorkspaceId.value =
-        savedFilter && projected.workspaces.some((w) => w.id === savedFilter) ? savedFilter : ''
+      const validOwnFilter = projected.workspaces.some((w) => w.id === savedFilter)
+      const validSharedFilter =
+        savedFilter === SHARED_THREADS_FILTER_KEY ||
+        (isSharedWsKey(savedFilter) && Boolean(shareMod.sharedWorkspaceByKey.value[savedFilter]))
+      wsMod.railFilterWorkspaceId.value = savedFilter && (validOwnFilter || validSharedFilter) ? savedFilter : ''
     }
 
-    if (!projected.workspaces.some(w => w.id === wsMod.activeWorkspaceId.value)) {
+    const validActiveWs =
+      projected.workspaces.some((w) => w.id === wsMod.activeWorkspaceId.value) ||
+      (isSharedWsKey(wsMod.activeWorkspaceId.value) &&
+        Boolean(shareMod.sharedWorkspaceByKey.value[wsMod.activeWorkspaceId.value]))
+    if (!validActiveWs) {
       wsMod.activeWorkspaceId.value = ''
     }
     if (!wsMod.activeWorkspaceId.value && projected.workspaces.length > 0) {
@@ -377,7 +477,10 @@ export const useStudioStore = defineStore('studio', () => {
     }
 
     const validThreadIds = new Set(projected.threads.map((t) => t.id))
-    if (!validThreadIds.has(thMod.activeThreadId.value)) thMod.activeThreadId.value = ''
+    const validSharedThreadIds = new Set(shareMod.sharedThreads.value.map((t) => t.id))
+    if (!validThreadIds.has(thMod.activeThreadId.value) && !validSharedThreadIds.has(thMod.activeThreadId.value)) {
+      thMod.activeThreadId.value = ''
+    }
     const selectedWorkspace = thMod.activeThread.value?.workspaceId
     if (selectedWorkspace && selectedWorkspace !== wsMod.activeWorkspaceId.value && wsMod.workspaceById.value[selectedWorkspace]) {
       wsMod.activeWorkspaceId.value = selectedWorkspace
@@ -450,13 +553,47 @@ export const useStudioStore = defineStore('studio', () => {
       },
       (ev) => {
         if (stream !== currentStream) return
+        if (ev.kind === '__shared_resync__') {
+          shareMod.scheduleSharedResync((ev.payload as { ownerUserId?: number })?.ownerUserId)
+          return
+        }
+        if (ev.kind.startsWith('share.')) {
+          shareMod.onShareControlEvent(ev)
+          return
+        }
+        const meId = useAuthStore().user?.id
+        if (ev.ownerUserId && meId !== undefined && ev.ownerUserId !== meId) {
+          if (ev.kind === 'turn.text_delta' || ev.kind === 'turn.thought_delta') {
+            shareMod.sharedDeltas.push(ev)
+            return
+          }
+          shareMod.sharedDeltas.flush()
+          const applied = shareMod.reduceSharedEvent(ev)
+          if (applied && ev.threadId && (ev.kind === 'turn.completed' || ev.kind === 'turn.interrupted')) {
+            const isViewingNow =
+              ev.threadId === thMod.activeThreadId.value &&
+              (typeof document === 'undefined' || document.visibilityState === 'visible')
+            if (isViewingNow) {
+              shareMod.markSharedThreadReviewed(ev.threadId, ev.seq)
+            }
+          }
+          return
+        }
         if (ev.kind === 'turn.text_delta' || ev.kind === 'turn.thought_delta') {
           deltas.push(ev)
           return
         }
         if (!deltas.flush()) return
         const result = reduceEvent(projected, ev)
-        if (result === 'applied') thMod.onThreadEvent(ev)
+        if (result === 'applied') {
+          if (ev.kind === 'thread.created' || ev.kind === 'thread.forked') {
+            const p = ev.payload as { id?: string; workspaceId?: string }
+            const tid = ev.threadId || p?.id || ''
+            const wid = ev.workspaceId || p?.workspaceId || ''
+            if (tid && wid) shareMod.seedOwnThreadShareFromWorkspace(tid, wid)
+          }
+          thMod.onThreadEvent(ev)
+        }
         if (result === 'gap') {
           void triggerResync()
         } else if (result === 'applied' && ev.kind === 'agenda.run.finished') {
@@ -556,6 +693,7 @@ export const useStudioStore = defineStore('studio', () => {
     resyncing = null
     thMod.cancelHistory()
     deltas.clear()
+    shareMod.sharedDeltas.clear()
     if (stream) {
       stream.disconnect()
       stream = null
@@ -584,6 +722,8 @@ export const useStudioStore = defineStore('studio', () => {
     lastStablePulse = null
     wsMod.resetWorkspaces()
     thMod.resetThreads()
+    shareMod.resetShares()
+    useBtwStore().reset()
     ui.resetUi()
     resetAccountQuotaStore()
   }
@@ -702,6 +842,7 @@ export const useStudioStore = defineStore('studio', () => {
 
     // Workspace domain module
     activeWorkspaceId: wsMod.activeWorkspaceId,
+    activeWorkspaceKey: wsMod.activeWorkspaceKey,
     railFilterWorkspaceId: wsMod.railFilterWorkspaceId,
     setRailFilterWorkspace: wsMod.setRailFilterWorkspace,
     activeWorkspace: wsMod.activeWorkspace,
@@ -720,6 +861,54 @@ export const useStudioStore = defineStore('studio', () => {
     deleteWorkspace: wsMod.deleteWorkspace,
     openFile: wsMod.openFile,
     openFileInNewTab: wsMod.openFileInNewTab,
+
+    // Family sharing domain module & canvas/thread capability contract
+    familyMembers: shareMod.familyMembers,
+    ownShares: shareMod.ownShares,
+    sharedState: shareMod.sharedState,
+    sharedWorkspaces: shareMod.sharedWorkspaces,
+    sharedThreads: shareMod.sharedThreads,
+    sharedWorkspaceByKey: shareMod.sharedWorkspaceByKey,
+    sharedThreadById: shareMod.sharedThreadById,
+    threadOnlySharedThreads: shareMod.threadOnlySharedThreads,
+    shareNotices: shareMod.shareNotices,
+    dismissShareNotice: shareMod.dismissNotice,
+    isOwnThread: shareMod.isOwnThread,
+    isOwnWorkspace: shareMod.isOwnWorkspace,
+    getOwnThreadShare: shareMod.getOwnThreadShare,
+    getOwnWorkspaceShare: shareMod.getOwnWorkspaceShare,
+    isThreadActivelyShared: shareMod.isThreadActivelyShared,
+    effectiveThreadPermission: shareMod.effectiveThreadPermission,
+    sharedRecipientsForThread: shareMod.sharedRecipientsForThread,
+    summaryForThread: shareMod.summaryForThread,
+    summaryForWorkspace: shareMod.summaryForWorkspace,
+    dismissShareSummary: shareMod.dismissShareSummary,
+    reopenShareSummary: shareMod.reopenShareSummary,
+    isShareSummaryDismissed: shareMod.isShareSummaryDismissed,
+    refreshFamilyMembers: shareMod.refreshFamilyMembers,
+    upsertThreadShare: shareMod.upsertThreadShare,
+    revokeThreadShare: shareMod.revokeThreadShare,
+    upsertWorkspaceShare: shareMod.upsertWorkspaceShare,
+    revokeWorkspaceShare: shareMod.revokeWorkspaceShare,
+    forkSharedThread: shareMod.forkSharedThread,
+    updateShareSummary: shareMod.updateShareSummary,
+    regenerateShareSummary: shareMod.regenerateShareSummary,
+    resyncShared: shareMod.resyncShared,
+    activeOwnerUserId: shareCaps.activeOwnerUserId,
+    activeWorkspaceOwnerUserId: shareCaps.activeWorkspaceOwnerUserId,
+    activeThreadPermission: shareCaps.activeThreadPermission,
+    isActiveThreadShared: shareCaps.isActiveThreadShared,
+    isActiveThreadReadOnly: shareCaps.isActiveThreadReadOnly,
+    isActiveCanvasReadOnly: shareCaps.isActiveCanvasReadOnly,
+    canOpenTerminal: shareCaps.canOpenTerminal,
+    canRenameActiveThread: shareCaps.canRenameActiveThread,
+    canMoveActiveThreadWorkspace: shareCaps.canMoveActiveThreadWorkspace,
+    activeThreadSummary: shareCaps.activeThreadSummary,
+    activeWorkspaceSummary: shareCaps.activeWorkspaceSummary,
+    activeArtifacts,
+    activeAnchors,
+    activeSnapshots,
+    activeRecentEvents,
 
     // Thread & review domain module
     activeThreadId: thMod.activeThreadId,

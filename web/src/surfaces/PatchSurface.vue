@@ -10,7 +10,7 @@ import { extractErrorMessage } from '@/utils/errorMessage'
 interface Image { text: string; mode: number }
 interface Edit { path: string; before: Image | null; after: Image | null }
 interface Result { review: PatchReview; edits?: Edit[]; conflict?: boolean }
-const props = defineProps<{ review: PatchReview; threadId: string; turnId: string; workspaceId: string }>()
+const props = defineProps<{ review: PatchReview; threadId: string; turnId: string; workspaceId: string; readOnly?: boolean; ownerUserId?: number }>()
 defineEmits<{ close: [] }>()
 const status = ref(props.review.status)
 const edits = shallowRef<Edit[]>([])
@@ -39,13 +39,21 @@ function mode(image: Image | null) {
 }
 let generation = 0
 async function request(action: 'preview' | 'accept' | 'reject' | 'rollback') {
-  if (busy.value) return
+  if (busy.value || (props.readOnly && action !== 'preview')) return
   const version = ++generation
-  const { workspaceId, threadId, turnId, review: { id, digest } } = props
+  const { workspaceId, threadId, turnId, ownerUserId, review: { id, digest } } = props
   busy.value = true
   error.value = ''
   try {
-    const result = await dispatchCommand<Result>('workspace.patch', { workspaceId, threadId, turnId, id, digest, action })
+    const result = await dispatchCommand<Result>('workspace.patch', {
+      workspaceId,
+      threadId,
+      turnId,
+      id,
+      digest,
+      action,
+      ...(ownerUserId ? { ownerUserId } : {}),
+    })
     if (version !== generation || result.review.id !== id || result.review.digest !== digest) return
     status.value = result.review.status
     if (action === 'preview') {
@@ -101,7 +109,7 @@ onBeforeUnmount(() => { generation++ })
         </div>
       </div>
     </template>
-    <footer v-if="!closed">
+    <footer v-if="!closed && !readOnly">
       <template v-if="status === 'pending'">
         <button class="btn" type="button" :disabled="busy" @click="request('reject')">{{ tr('拒绝') }}</button>
         <button class="btn accept" type="button" :disabled="!canWrite" @click="request('accept')"><Check :size="17" />{{ tr('接受全部变更') }}</button>

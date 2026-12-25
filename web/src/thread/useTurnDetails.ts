@@ -2,6 +2,18 @@ import { t as tr } from '@/i18n'
 import { markRaw, ref } from 'vue'
 import { apiGet } from '@/kernel/protocol'
 import type { ToolView, TurnView } from '@/kernel/types'
+import { useStudioStore } from '@/stores/studio'
+
+function sharedOwnerOf(threadId?: string): number | undefined {
+  if (!threadId) return undefined
+  try {
+    const studio = useStudioStore()
+    const th = studio.threadById.get(threadId)
+    return th && !studio.isOwnThread(th) ? th.ownerUserId : undefined
+  } catch {
+    return undefined
+  }
+}
 
 export function oneLine(raw?: string): string {
   return (raw || '').replace(/\s+/g, ' ').trim()
@@ -48,6 +60,8 @@ export function useToolDetailLoader(getIdentity: () => { threadId?: string; turn
       const params = new URLSearchParams({ toolCallId: id })
       if (threadId) params.set('threadId', threadId)
       if (turnId) params.set('turnId', turnId)
+      const ownerUserId = sharedOwnerOf(threadId)
+      if (ownerUserId) params.set('ownerUserId', String(ownerUserId))
       const res = await apiGet<{ tool?: ToolView }>(`/api/query/thread/tool?${params.toString()}`)
       const full = res.tool
       if (full) {
@@ -99,6 +113,8 @@ export function useThinkingLoader(getTurn: () => TurnView | undefined) {
     try {
       const params = new URLSearchParams({ turnId: turn.id })
       if (turn.threadId) params.set('threadId', turn.threadId)
+      const ownerUserId = sharedOwnerOf(turn.threadId)
+      if (ownerUserId) params.set('ownerUserId', String(ownerUserId))
       const res = await apiGet<{ thinking?: string; thoughtBlocks?: string[] }>(
         `/api/query/thread/thinking?${params.toString()}`,
       )

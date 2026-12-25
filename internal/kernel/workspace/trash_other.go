@@ -10,3 +10,7 @@ import (
 func (m *Manager) Trash(tc *tenant.Context, dir, path, token string) (string, error) {
 	return "", errors.New("reversible file deletion requires the Linux server")
 }
+
+func (m *Manager) TrashForOwner(_ string, tc *tenant.Context, dir, path, token string) (string, error) {
+	return m.Trash(tc, dir, path, token)
+}

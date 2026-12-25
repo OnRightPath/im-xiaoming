@@ -77,14 +77,28 @@ func BoardText(title, kind, body string) (string, error) {
 func (r *Runtime) NativeContext(ctx context.Context, req RunRequest, th *projection.ThreadView, st *projection.TenantState, workspace bool) (string, error) {
 	page := st.ThreadSnapshot(th.ID)
 	turns := nativeHistory(page.Turns)
+	ownerID := req.OwnerUserID
+	if ownerID == 0 {
+		ownerID = req.Tenant.UserID
+	}
+	crossTenant := ownerID != req.Tenant.UserID
 	root := ""
-	if !req.Tenant.IsAdmin() {
+	if strings.TrimSpace(req.Tenant.ScopedWorkspaceRoot) != "" {
+		root = req.Tenant.ScopedWorkspaceRoot
+	} else if !req.Tenant.IsAdmin() {
 		root = req.Tenant.WorkspaceRoot
 	}
-	ws := r.buildWorkspacePathIndex(req.Tenant.UserID, th, req.CWD)
+	var ws workspacePathIndex
+	if crossTenant {
+		if req.SharedWorkspaceWritable || strings.TrimSpace(req.CWD) != "" {
+			ws = workspacePathIndex{currentWSID: th.WorkspaceID, currentCWD: req.CWD}
+		}
+	} else {
+		ws = r.buildWorkspacePathIndex(ownerID, th, req.CWD)
+	}
 	if workspace {
-		info := r.buildWorkspaceContextInfo(ctx, req.Tenant, th, req.CWD)
-		return formatWorkspaceAnchor(info, extractThreadFactsInContext(turns, ws, root, true)), nil
+		info := r.buildWorkspaceContextInfoForOwner(ctx, ownerID, req.Tenant, th, req.CWD, crossTenant)
+		return formatWorkspaceAnchor(info, extractThreadFactsInContext(turns, ws, root, !crossTenant)), nil
 	}
 	h := promptHistory{page: page, ws: ws, root: root, recipient: turnRecipient{groupThread: th.Kind == "group", recipientID: req.Agent.ID, recipientName: req.Agent.Name}}
 	return h.format(ctx, turns[max(0, len(turns)-10):], 12000)

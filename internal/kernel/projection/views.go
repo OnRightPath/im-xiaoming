@@ -73,6 +73,8 @@ type ThreadView struct {
 	LastCompletedAt     *time.Time        `json:"lastCompletedAt,omitempty"`
 	LastCompletedStatus string            `json:"lastCompletedStatus,omitempty"`
 	ReviewedSeq         uint64            `json:"reviewedSeq,omitempty"`
+	CreatedSeq          uint64            `json:"createdSeq,omitempty"`
+	CreatedByUserID     int64             `json:"createdByUserId,omitempty"`
 	Queue               []QueueItem       `json:"queue"`
 	UpdatedAt           time.Time         `json:"updatedAt"`
 	CreatedAt           time.Time         `json:"createdAt"`
@@ -133,6 +135,9 @@ type QueueItem struct {
 	ID                string   `json:"id"`
 	Content           string   `json:"content"`
 	IsolatedTargets   []string `json:"isolatedTargets,omitzero"`
+	SenderUserID      int64    `json:"senderUserId,omitempty"`
+	SenderUsername    string   `json:"senderUsername,omitempty"`
+	SenderName        string   `json:"senderName,omitempty"`
 }
 
 type UserMessage struct {
@@ -144,6 +149,10 @@ type UserMessage struct {
 	Content         string   `json:"content"`
 	AwaitingStart   bool     `json:"awaitingStart,omitempty"`
 	IsolatedTargets []string `json:"isolatedTargets,omitzero"`
+	SenderUserID    int64    `json:"senderUserId,omitempty"`
+	SenderUsername  string   `json:"senderUsername,omitempty"`
+	SenderName      string   `json:"senderName,omitempty"`
+	HumanOnly       bool     `json:"humanOnly,omitempty"`
 }
 
 func (q QueueItem) MatchesTargets(ids []string) bool {
@@ -159,6 +168,9 @@ func (q QueueItem) UserMessage() UserMessage {
 		AwaitingStart:     true,
 		IsolatedTargets:   q.IsolatedTargets,
 		Unresolved:        q.IsolatedTargets == nil,
+		SenderUserID:      q.SenderUserID,
+		SenderUsername:    q.SenderUsername,
+		SenderName:        q.SenderName,
 	}
 }
 
@@ -224,15 +236,19 @@ type PlanStep struct {
 }
 
 type PermissionView struct {
-	Project    *policy.ProjectSelection `json:"project,omitempty"`
-	RequestID  string                   `json:"requestId"`
-	ToolCallID string                   `json:"toolCallId,omitempty"`
-	Title      string                   `json:"title"`
-	Kind       string                   `json:"kind,omitempty"`
-	RawInput   any                      `json:"rawInput,omitempty"`
-	Options    []map[string]any         `json:"options"`
-	Status     string                   `json:"status"` // pending | approved | denied | cancelled
-	Decision   string                   `json:"decision,omitempty"`
+	Project           *policy.ProjectSelection `json:"project,omitempty"`
+	RequestID         string                   `json:"requestId"`
+	ToolCallID        string                   `json:"toolCallId,omitempty"`
+	Title             string                   `json:"title"`
+	Kind              string                   `json:"kind,omitempty"`
+	RawInput          any                      `json:"rawInput,omitempty"`
+	Options           []map[string]any         `json:"options"`
+	Status            string                   `json:"status"` // pending | approved | denied | cancelled
+	Decision          string                   `json:"decision,omitempty"`
+	TriggeredByUserID int64                    `json:"triggeredByUserId,omitempty"`
+	TriggeredByName   string                   `json:"triggeredByName,omitempty"`
+	ResolvedByUserID  int64                    `json:"resolvedByUserId,omitempty"`
+	ResolvedByName    string                   `json:"resolvedByName,omitempty"`
 }
 
 type SnapshotView struct {
@@ -339,6 +355,12 @@ type TurnView struct {
 	Role              string           `json:"role"` // user | assistant
 	ActorID           string           `json:"actorId"`
 	ActorName         string           `json:"actorName,omitempty"`
+	SenderUserID      int64            `json:"senderUserId,omitempty"`
+	SenderUsername    string           `json:"senderUsername,omitempty"`
+	SenderName        string           `json:"senderName,omitempty"`
+	HumanOnly         bool             `json:"humanOnly,omitempty"`
+	TriggeredByUserID int64            `json:"triggeredByUserId,omitempty"`
+	TriggeredByName   string           `json:"triggeredByName,omitempty"`
 	Content           string           `json:"content"`
 	Thinking          string           `json:"thinking,omitempty"`
 	HasThinking       bool             `json:"hasThinking,omitempty"`

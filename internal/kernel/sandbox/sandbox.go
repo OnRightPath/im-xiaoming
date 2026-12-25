@@ -188,8 +188,10 @@ func (e *Engine) wrapCommandInternal(tc *tenant.Context, cwd, bin string, args [
 	if err := tc.EnsureDirs(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(safeCWD, 0o755); err != nil {
-		return nil, err
+	if !(tc.ScopedWorkspaceReadOnly && statExists(safeCWD)) {
+		if err := os.MkdirAll(safeCWD, 0o755); err != nil {
+			return nil, err
+		}
 	}
 
 	env := tc.SubprocessEnv(extraEnv)
@@ -270,15 +272,38 @@ func buildBwrapSpecInternal(bwrapBin string, tc *tenant.Context, safeCWD, bin st
 			bargs = append(bargs, "--bind", cleanSrc, cleanDst)
 		}
 	}
-	for _, rwDir := range []string{tc.WorkspaceRoot, tc.SkillsRoot, tc.RuntimeRoot} {
-		if rwDir == "" {
-			continue
-		}
-		if absDir, err := filepath.Abs(rwDir); err == nil && filepath.Clean(absDir) != "/" {
-			if realDir, err := filepath.EvalSymlinks(absDir); err == nil && filepath.Clean(realDir) != "/" {
-				addBind(realDir, realDir, false)
+	if strings.TrimSpace(tc.ScopedWorkspaceRoot) != "" {
+		// Cross-tenant / ephemeral scoped execution: mount ONLY the caller's own
+		// SkillsRoot & RuntimeRoot (RW) plus the single authorized ScopedWorkspaceRoot
+		// (RO or RW). Never mount the caller's WorkspaceRoot or owner's runtime/skills.
+		for _, rwDir := range []string{tc.SkillsRoot, tc.RuntimeRoot} {
+			if rwDir == "" {
+				continue
 			}
-			addBind(absDir, absDir, false)
+			if absDir, err := filepath.Abs(rwDir); err == nil && filepath.Clean(absDir) != "/" {
+				if realDir, err := filepath.EvalSymlinks(absDir); err == nil && filepath.Clean(realDir) != "/" {
+					addBind(realDir, realDir, false)
+				}
+				addBind(absDir, absDir, false)
+			}
+		}
+		if absScoped, err := filepath.Abs(tc.ScopedWorkspaceRoot); err == nil && filepath.Clean(absScoped) != "/" {
+			if realScoped, err := filepath.EvalSymlinks(absScoped); err == nil && filepath.Clean(realScoped) != "/" {
+				addBind(realScoped, realScoped, tc.ScopedWorkspaceReadOnly)
+			}
+			addBind(absScoped, absScoped, tc.ScopedWorkspaceReadOnly)
+		}
+	} else {
+		for _, rwDir := range []string{tc.WorkspaceRoot, tc.SkillsRoot, tc.RuntimeRoot} {
+			if rwDir == "" {
+				continue
+			}
+			if absDir, err := filepath.Abs(rwDir); err == nil && filepath.Clean(absDir) != "/" {
+				if realDir, err := filepath.EvalSymlinks(absDir); err == nil && filepath.Clean(realDir) != "/" {
+					addBind(realDir, realDir, false)
+				}
+				addBind(absDir, absDir, false)
+			}
 		}
 	}
 
@@ -370,7 +395,11 @@ func isEscapingTenantBinary(tc *tenant.Context, absBin, realBin string) bool {
 		return false
 	}
 	roots := make([]string, 0, 6)
-	for _, r := range []string{tc.WorkspaceRoot, tc.SkillsRoot, tc.RuntimeRoot} {
+	baseRoots := []string{tc.WorkspaceRoot, tc.SkillsRoot, tc.RuntimeRoot}
+	if strings.TrimSpace(tc.ScopedWorkspaceRoot) != "" {
+		baseRoots = []string{tc.ScopedWorkspaceRoot, tc.SkillsRoot, tc.RuntimeRoot}
+	}
+	for _, r := range baseRoots {
 		if r == "" {
 			continue
 		}

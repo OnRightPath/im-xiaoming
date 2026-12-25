@@ -9,7 +9,21 @@ const props = defineProps<{
   permission: PermissionView
   threadId: string
   turnId: string
+  ownerUserId?: number
+  shared?: boolean
+  triggeredByName?: string
+  readOnly?: boolean
 }>()
+
+const effectiveTriggeredBy = computed(() =>
+  props.permission.triggeredByName || props.triggeredByName || '',
+)
+const showAttribution = computed(() =>
+  Boolean(
+    (props.shared || effectiveTriggeredBy.value || props.permission.resolvedByName) &&
+      (effectiveTriggeredBy.value || props.permission.resolvedByName),
+  ),
+)
 
 const showInput = ref(false)
 const pending = ref(false)
@@ -59,11 +73,12 @@ const formattedInput = computed(() => {
 })
 
 async function decide(optionId: string) {
-  if (pending.value || requiresConsent(optionId)) return
+  if (props.readOnly || pending.value || requiresConsent(optionId)) return
   pending.value = true
   error.value = ''
   try {
     await dispatchCommand('thread.permission.decide', {
+      ...(props.ownerUserId ? { ownerUserId: props.ownerUserId } : {}),
       threadId: props.threadId,
       turnId: props.turnId,
       requestId: props.permission.requestId,
@@ -103,6 +118,12 @@ async function decide(optionId: string) {
       </button>
       <span class="pill" :class="permission.status === 'pending' ? 'pill-warn' : permission.status === 'approved' ? 'pill-success' : ''">
         {{ permission.status === 'pending' ? tr("待裁决") : permission.status === 'approved' ? tr("已放行") : tr("已拦截") }}
+      </span>
+    </div>
+    <div v-if="showAttribution" class="perm-attribution">
+      <span v-if="effectiveTriggeredBy" class="perm-attr-chip">{{ tr('由 {0} 触发', [effectiveTriggeredBy]) }}</span>
+      <span v-if="permission.resolvedByName && permission.status !== 'pending'" class="perm-attr-chip">
+        {{ permission.status === 'approved' ? tr('由 {0} 放行', [permission.resolvedByName]) : tr('由 {0} 拦截', [permission.resolvedByName]) }}
       </span>
     </div>
     <fieldset v-if="access && permission.status === 'pending'" class="project-export" :disabled="pending">
@@ -152,7 +173,10 @@ async function decide(optionId: string) {
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="pending && permission.status === 'pending'" role="status">{{ tr("正在提交…") }}</p>
     <pre v-if="showInput && formattedInput" class="perm-raw mono">{{ formattedInput }}</pre>
-    <div v-if="permission.status === 'pending'" class="perm-actions">
+    <div v-if="permission.status === 'pending' && readOnly" class="perm-readonly-note">
+      {{ tr('仅查看模式，无法审批') }}
+    </div>
+    <div v-else-if="permission.status === 'pending'" class="perm-actions">
       <button
         v-for="opt in permission.options"
         :key="opt.optionId"
@@ -251,5 +275,24 @@ async function decide(optionId: string) {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
+}
+.perm-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.perm-attr-chip {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  background: color-mix(in srgb, var(--accent-color) 10%, transparent);
+}
+.perm-readonly-note {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--vibrancy-text-muted, var(--ink-muted));
 }
 </style>

@@ -16,25 +16,59 @@ import (
 	"im-xiaoming/internal/kernel/tenant"
 )
 
-func (s *Service) artifactUpsert(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) artifactUpsert(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var a projection.ArtifactView
 	if err := decodePayload(raw, &a); err != nil {
 		return nil, err
 	}
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, a.WorkspaceID, true); err != nil {
+			return nil, err
+		}
+		if a.ID != "" {
+			st, err := s.proj.StateFor(ownerUserID)
+			if err != nil {
+				return nil, err
+			}
+			if existing, ok := st.GetArtifact(a.ID); ok && existing.WorkspaceID != a.WorkspaceID {
+				return nil, tenant.ErrForbidden
+			}
+		}
+	}
 	if a.ID == "" {
 		a.ID = uuid.NewString()
 	}
-	ev, err := s.journal.Append(tc, journal.EventArtifactUpserted, a.WorkspaceID, "", "", tc.Username, a)
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventArtifactUpserted, a.WorkspaceID, "", "", tc.Username, a)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"artifact": a, "seq": ev.Seq}, nil
 }
 
-func (s *Service) anchorCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) anchorCreate(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var a projection.AnchorView
 	if err := decodePayload(raw, &a); err != nil {
 		return nil, err
+	}
+	wsID := ""
+	if ownerUserID != tc.UserID {
+		st, err := s.proj.StateFor(ownerUserID)
+		if err != nil {
+			return nil, err
+		}
+		if a.ID != "" {
+			if _, exists := st.GetAnchor(a.ID); exists {
+				return nil, tenant.ErrForbidden
+			}
+		}
+		art, ok := st.GetArtifact(a.ArtifactID)
+		if !ok {
+			return nil, fmt.Errorf("%w: artifact not found", policy.ErrNotFound)
+		}
+		if _, _, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, art.WorkspaceID, true); err != nil {
+			return nil, err
+		}
+		wsID = art.WorkspaceID
 	}
 	if a.ID == "" {
 		a.ID = uuid.NewString()
@@ -48,14 +82,30 @@ func (s *Service) anchorCreate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if a.Messages == nil {
 		a.Messages = []projection.SideMessage{}
 	}
-	ev, err := s.journal.Append(tc, journal.EventAnchorCreated, "", "", "", tc.Username, a)
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventAnchorCreated, wsID, "", "", tc.Username, a)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"anchor": a, "seq": ev.Seq}, nil
 }
 
-func (s *Service) anchorUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) resolveAnchorWorkspace(ownerUserID int64, anchorID string) (string, error) {
+	st, err := s.proj.StateFor(ownerUserID)
+	if err != nil {
+		return "", err
+	}
+	anc, ok := st.GetAnchor(anchorID)
+	if !ok {
+		return "", fmt.Errorf("%w: anchor not found", policy.ErrNotFound)
+	}
+	art, ok := st.GetArtifact(anc.ArtifactID)
+	if !ok {
+		return "", fmt.Errorf("%w: artifact not found", policy.ErrNotFound)
+	}
+	return art.WorkspaceID, nil
+}
+
+func (s *Service) anchorUpdate(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ID         string `json:"id"`
 		Status     string `json:"status"`
@@ -66,14 +116,25 @@ func (s *Service) anchorUpdate(tc *tenant.Context, raw json.RawMessage) (map[str
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" {
 		return nil, fmt.Errorf("%w: anchor id required", policy.ErrInvalidInput)
 	}
-	ev, err := s.journal.Append(tc, journal.EventAnchorUpdated, "", "", "", tc.Username, p)
+	wsID := ""
+	if ownerUserID != tc.UserID {
+		var err error
+		wsID, err = s.resolveAnchorWorkspace(ownerUserID, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, true); err != nil {
+			return nil, err
+		}
+	}
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventAnchorUpdated, wsID, "", "", tc.Username, p)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
 
-func (s *Service) anchorReply(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) anchorReply(ctx context.Context, ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		AnchorID string `json:"anchorId"`
 		Question string `json:"question"`
@@ -82,21 +143,44 @@ func (s *Service) anchorReply(ctx context.Context, tc *tenant.Context, raw json.
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	ans, err := s.actor.ReplyAnchor(ctx, tc, p.AnchorID, p.Question, p.AgentID)
+	safeDir := ""
+	if ownerUserID != tc.UserID {
+		wsID, err := s.resolveAnchorWorkspace(ownerUserID, p.AnchorID)
+		if err != nil {
+			return nil, err
+		}
+		dir, _, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, true)
+		if err != nil {
+			return nil, err
+		}
+		safeDir = dir
+	}
+	ans, err := s.actor.ReplyAnchorForOwner(ctx, ownerUserID, tc, safeDir, p.AnchorID, p.Question, p.AgentID)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"reply": ans}, nil
 }
 
-func (s *Service) anchorDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) anchorDelete(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ID string `json:"id"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" {
 		return nil, fmt.Errorf("%w: anchor id required", policy.ErrInvalidInput)
 	}
-	ev, err := s.journal.Append(tc, journal.EventAnchorDeleted, "", "", "", tc.Username, p)
+	wsID := ""
+	if ownerUserID != tc.UserID {
+		var err error
+		wsID, err = s.resolveAnchorWorkspace(ownerUserID, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, true); err != nil {
+			return nil, err
+		}
+	}
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventAnchorDeleted, wsID, "", "", tc.Username, p)
 	if err != nil {
 		return nil, err
 	}

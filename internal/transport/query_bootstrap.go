@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -47,9 +48,13 @@ func (s *Server) HandleQueryBootstrap(w http.ResponseWriter, r *http.Request, tc
 	sandboxStatus := s.sandbox.Status()
 	sandboxStatus["posture"] = s.sandbox.Posture(tc)
 	sandboxStatus["nativeBroker"] = s.workbench.NativeAvailable()
+	familyMembers, ownShares, shared := s.buildSharedBundle(tc, &boot)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"bootstrap": boot,
-		"agents":    filtered,
+		"bootstrap":     boot,
+		"agents":        filtered,
+		"familyMembers": familyMembers,
+		"ownShares":     ownShares,
+		"shared":        shared,
 		"kernel": map[string]any{
 			"version":               s.cfg.Version,
 			"architecture":          "Event-Sourced Actor & Snapshot Workspace Kernel",
@@ -69,15 +74,30 @@ func (s *Server) HandleQueryThread(w http.ResponseWriter, r *http.Request, tc *t
 		writeErr(w, http.StatusBadRequest, "id required")
 		return
 	}
-	st, err := s.proj.StateFor(tc.UserID)
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	st, err := s.proj.StateFor(ownerUserID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	th, ok := st.GetThread(id)
-	if !ok || th.ScheduledJobID != "" {
+	th, exists := st.GetThread(id)
+	if !exists || th.ScheduledJobID != "" {
 		writeErr(w, http.StatusNotFound, "thread not found")
 		return
+	}
+	crossTenant := ownerUserID != tc.UserID
+	var sharePerm, shareSource string
+	if crossTenant {
+		var allowed bool
+		sharePerm, shareSource, allowed = s.authorizeCrossTenantThread(ownerUserID, tc, st, th)
+		if !allowed {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
 	}
 	q := r.URL.Query()
 	opts := projection.TimelineOptions{Slim: q.Get("full") != "1"}
@@ -104,7 +124,32 @@ func (s *Server) HandleQueryThread(w http.ResponseWriter, r *http.Request, tc *t
 		writeErr(w, http.StatusInternalServerError, "thread history unavailable")
 		return
 	}
-	resp := map[string]any{"seq": page.Seq, "thread": th, "turns": page.Turns}
+	var threadPayload any = th
+	turns := page.Turns
+	if crossTenant {
+		turns = filterSharedTurns(page.Turns)
+		ownerRec, _ := s.control.GetUserByID(ownerUserID)
+		if ownerRec == nil {
+			ownerRec = &store.UserRecord{ID: ownerUserID}
+		}
+		wsName := ""
+		if ws, ok := st.GetWorkspace(th.WorkspaceID); ok {
+			wsName = ws.Name
+		}
+		usersMap := map[int64]*store.UserRecord{}
+		if list, err := s.control.ListActiveUsers(); err == nil {
+			for _, u := range list {
+				usersMap[u.ID] = u
+			}
+		}
+		participants := s.threadParticipants(ownerUserID, th, usersMap)
+		var sum *share.SummaryView
+		if sr, err := s.control.GetShareSummary(ownerUserID, store.ShareTargetThread, th.ID); err == nil {
+			sum = share.SummaryViewFromRecord(sr)
+		}
+		threadPayload = sanitizeSharedThreadView(th, ownerRec, wsName, sharePerm, shareSource, participants, sum)
+	}
+	resp := map[string]any{"seq": page.Seq, "thread": threadPayload, "turns": turns}
 	if paged {
 		resp["hasMore"] = page.HasMore
 		if page.HasMore {
@@ -122,8 +167,13 @@ func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusBadRequest, "threadId/turnId and toolCallId required")
 		return
 	}
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
 	if s.proj != nil {
-		state, err := s.proj.StateFor(tc.UserID)
+		state, err := s.proj.StateFor(ownerUserID)
 		if err != nil {
 			writeDomainErr(w, err)
 			return
@@ -131,12 +181,25 @@ func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, t
 		if threadID == "" {
 			threadID, _, _, _ = state.TurnIdentity(turnID)
 		}
-		if thread, ok := state.GetThread(threadID); !ok || thread.ScheduledJobID != "" {
+		thread, exists := state.GetThread(threadID)
+		if !exists || thread.ScheduledJobID != "" {
 			writeErr(w, http.StatusNotFound, "tool call not found")
 			return
 		}
+		if ownerUserID != tc.UserID {
+			if _, _, allowed := s.authorizeCrossTenantThread(ownerUserID, tc, state, thread); !allowed {
+				writeErr(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			resolvedTurnID, ok := findNonIsolatedToolTurnID(state, threadID, turnID, toolCallID)
+			if !ok {
+				writeErr(w, http.StatusNotFound, "tool call not found")
+				return
+			}
+			turnID = resolvedTurnID
+		}
 	}
-	payloads, err := s.journal.ToolEvents(tc.UserID, threadID, turnID, toolCallID)
+	payloads, err := s.journal.ToolEvents(ownerUserID, threadID, turnID, toolCallID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -156,7 +219,12 @@ func (s *Server) HandleQueryThreadThinking(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "turnId required")
 		return
 	}
-	st, err := s.proj.StateFor(tc.UserID)
+	ownerUserID, ok := parseOwnerUserIDQuery(r, tc)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	st, err := s.proj.StateFor(ownerUserID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -165,9 +233,20 @@ func (s *Server) HandleQueryThreadThinking(w http.ResponseWriter, r *http.Reques
 	if resolvedThreadID == "" {
 		resolvedThreadID, _, _, _ = st.TurnIdentity(turnID)
 	}
-	if th, ok := st.GetThread(resolvedThreadID); !ok || th.ScheduledJobID != "" {
+	th, exists := st.GetThread(resolvedThreadID)
+	if !exists || th.ScheduledJobID != "" {
 		writeErr(w, http.StatusNotFound, "turn not found")
 		return
+	}
+	if ownerUserID != tc.UserID {
+		if _, _, allowed := s.authorizeCrossTenantThread(ownerUserID, tc, st, th); !allowed {
+			writeErr(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if isIsolatedTurnInThread(st, resolvedThreadID, turnID) {
+			writeErr(w, http.StatusNotFound, "turn not found")
+			return
+		}
 	}
 	thinking, thoughtBlocks, ok, err := st.ReadThinking(r.Context(), resolvedThreadID, turnID)
 	if err != nil {

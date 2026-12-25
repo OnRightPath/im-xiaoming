@@ -9,12 +9,13 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 )
 
 // Compare the complete displayed queue under the dequeue lock. A stale edit
 // cannot replace a newly added message or resurrect an already executing one.
-func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadQueueRevise(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID string                 `json:"threadId"`
 		Expected []projection.QueueItem `json:"expected"`
@@ -25,9 +26,14 @@ func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (ma
 	if err := decodePayload(raw, &p); err != nil || p.ThreadID == "" || p.ItemID == "" || (p.Content == nil) == (p.Position == nil) {
 		return nil, fmt.Errorf("%w: invalid queue change", policy.ErrInvalidInput)
 	}
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
+			return nil, err
+		}
+	}
 	var seq uint64
-	err := s.actor.WithThreadLock(tc.UserID, p.ThreadID, func() error {
-		st, err := s.proj.StateFor(tc.UserID)
+	err := s.actor.WithThreadLock(ownerUserID, p.ThreadID, func() error {
+		st, err := s.proj.StateFor(ownerUserID)
 		if err != nil {
 			return err
 		}
@@ -42,12 +48,15 @@ func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (ma
 		if i < 0 {
 			return fmt.Errorf("%w: queue item missing", policy.ErrNotFound)
 		}
+		if ownerUserID != tc.UserID && q[i].SenderUserID != tc.UserID {
+			return tenant.ErrForbidden
+		}
 		if p.Content != nil {
 			text := strings.TrimSpace(*p.Content)
 			if text == "" {
 				return fmt.Errorf("%w: empty message", policy.ErrInvalidInput)
 			}
-			if err := s.actor.ReviseQueueItem(tc, th, &q[i], text); err != nil {
+			if err := s.actor.ReviseQueueItemForOwner(ownerUserID, tc, th, &q[i], text); err != nil {
 				return err
 			}
 		} else {
@@ -58,7 +67,7 @@ func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (ma
 			item := q[i]
 			q = slices.Insert(slices.Delete(q, i, i+1), n, item)
 		}
-		ev, err := s.journal.Append(tc, journal.EventTurnQueueRevised, th.WorkspaceID, th.ID, "", tc.Username, map[string]any{"items": q})
+		ev, err := s.journal.AppendForUser(ownerUserID, journal.EventTurnQueueRevised, th.WorkspaceID, th.ID, "", tc.Username, map[string]any{"items": q})
 		if err == nil {
 			seq = ev.Seq
 		}
@@ -70,7 +79,7 @@ func (s *Service) threadQueueRevise(tc *tenant.Context, raw json.RawMessage) (ma
 	return map[string]any{"seq": seq}, nil
 }
 
-func (s *Service) threadQueuePrioritize(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadQueuePrioritize(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID  string `json:"threadId"`
 		ItemID    string `json:"itemId"`
@@ -79,7 +88,12 @@ func (s *Service) threadQueuePrioritize(tc *tenant.Context, raw json.RawMessage)
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	seq, noop, err := s.actor.PrioritizeQueuedMessage(tc, p.ThreadID, p.ItemID, p.Interrupt)
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
+			return nil, err
+		}
+	}
+	seq, noop, err := s.actor.PrioritizeQueuedMessageForOwner(ownerUserID, tc, p.ThreadID, p.ItemID, p.Interrupt)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +103,7 @@ func (s *Service) threadQueuePrioritize(tc *tenant.Context, raw json.RawMessage)
 	return map[string]any{"ok": true, "seq": seq}, nil
 }
 
-func (s *Service) threadQueueRemove(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadQueueRemove(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID string `json:"threadId"`
 		ItemID   string `json:"itemId"`
@@ -97,7 +111,12 @@ func (s *Service) threadQueueRemove(tc *tenant.Context, raw json.RawMessage) (ma
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	seq, removed, err := s.actor.RemoveQueuedMessage(tc, p.ThreadID, p.ItemID)
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
+			return nil, err
+		}
+	}
+	seq, removed, err := s.actor.RemoveQueuedMessageForOwner(ownerUserID, tc, p.ThreadID, p.ItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -107,14 +126,19 @@ func (s *Service) threadQueueRemove(tc *tenant.Context, raw json.RawMessage) (ma
 	return map[string]any{"ok": true, "seq": seq}, nil
 }
 
-func (s *Service) threadQueueClear(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadQueueClear(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID string `json:"threadId"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ThreadID) == "" {
 		return nil, fmt.Errorf("%w: threadId required", policy.ErrInvalidInput)
 	}
-	seq, cleared, err := s.actor.ClearQueuedMessages(tc, p.ThreadID)
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
+			return nil, err
+		}
+	}
+	seq, cleared, err := s.actor.ClearQueuedMessagesForOwner(ownerUserID, tc, p.ThreadID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +148,24 @@ func (s *Service) threadQueueClear(tc *tenant.Context, raw json.RawMessage) (map
 	return map[string]any{"ok": true, "seq": seq}, nil
 }
 
-func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadQueueUndo(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+	var req struct {
+		ThreadID string `json:"threadId"`
+		Seq      uint64 `json:"seq"`
+	}
+	if err := decodePayload(raw, &req); err != nil {
+		return nil, err
+	}
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, req.ThreadID, true); err != nil {
+			return nil, err
+		}
+	}
+	items, err := s.actor.UndoClearForOwner(ownerUserID, tc, req.ThreadID, req.Seq)
+	return map[string]any{"review": items}, err
+}
+
+func (s *Service) permissionDecide(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID  string                   `json:"threadId"`
 		TurnID    string                   `json:"turnId"`
@@ -136,9 +177,16 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 		return nil, fmt.Errorf("%w: requestId required", policy.ErrInvalidInput)
 	}
 	reqID := strings.TrimSpace(p.RequestID)
+	// Pre-authorize cross-tenant thread access BEFORE probing ReserveApproval when threadId
+	// is supplied, preventing unauthorized callers from using 404 vs 403 as a requestId oracle.
+	if ownerUserID != tc.UserID && strings.TrimSpace(p.ThreadID) != "" {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
+			return nil, err
+		}
+	}
 	// Reserve the pending approval first without releasing the waiting agent so
 	// persistence failures leave the approval blocked and safely retryable.
-	resv, ok := s.policy.ReserveApproval(tc.UserID, reqID)
+	resv, ok := s.policy.ReserveApproval(ownerUserID, reqID)
 	if !ok {
 		return nil, fmt.Errorf("%w: pending permission request not found", policy.ErrNotFound)
 	}
@@ -149,6 +197,20 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 		}
 	}()
 
+	if ownerUserID != tc.UserID {
+		// Cross-tenant collaborators can NEVER decide isolated/project/directory approvals.
+		if resv.IsRestrictedApproval() || p.Project != nil {
+			return nil, tenant.ErrForbidden
+		}
+		checkThreadID := resv.ThreadID
+		if checkThreadID == "" {
+			checkThreadID = strings.TrimSpace(p.ThreadID)
+		}
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, checkThreadID, true); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := resv.SelectProject(p.OptionID, p.Project); err != nil {
 		return nil, err
 	}
@@ -158,11 +220,11 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 	if authThreadID == "" {
 		authThreadID = strings.TrimSpace(p.ThreadID)
 	}
+	st, err := s.proj.StateFor(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
 	if authThreadID != "" && (authTurnID == "" || authWorkspaceID == "") {
-		st, err := s.proj.StateFor(tc.UserID)
-		if err != nil {
-			return nil, err
-		}
 		if turns := st.ThreadSnapshot(authThreadID).Turns; len(turns) > 0 {
 		scanTurns:
 			for i := len(turns) - 1; i >= 0; i-- {
@@ -190,26 +252,27 @@ func (s *Service) permissionDecide(tc *tenant.Context, raw json.RawMessage) (map
 		authTurnID = strings.TrimSpace(p.TurnID)
 	}
 
-	decision := map[string]any{"requestId": reqID, "optionId": p.OptionID}
+	decision := map[string]any{
+		"requestId":        reqID,
+		"optionId":         p.OptionID,
+		"resolvedByUserId": tc.UserID,
+		"resolvedByName":   share.ContextDisplayName(tc),
+	}
 	if p.Project != nil {
 		decision["project"] = p.Project
 	}
 	var ev journal.Event
-	st, err := s.proj.StateFor(tc.UserID)
-	if err != nil {
-		return nil, err
-	}
 	if thread, ok := st.GetThread(authThreadID); ok && thread.ScheduledJobID != "" {
-		if s.scheduler == nil {
+		if ownerUserID != tc.UserID || s.scheduler == nil {
 			return nil, policy.ErrNotFound
 		}
 		seq, checkErr := s.scheduler.AgendaApproval(tc, authThreadID, authTurnID, reqID)
 		if checkErr != nil {
 			return nil, checkErr
 		}
-		ev, err = s.journal.AppendAtSeq(tc.UserID, seq, journal.BatchEvent{Kind: journal.EventTurnPermissionDecided, WorkspaceID: authWorkspaceID, ThreadID: authThreadID, TurnID: authTurnID, ActorID: tc.Username, Payload: decision})
+		ev, err = s.journal.AppendAtSeq(ownerUserID, seq, journal.BatchEvent{Kind: journal.EventTurnPermissionDecided, WorkspaceID: authWorkspaceID, ThreadID: authThreadID, TurnID: authTurnID, ActorID: tc.Username, Payload: decision})
 	} else {
-		ev, err = s.journal.Append(tc, journal.EventTurnPermissionDecided, authWorkspaceID, authThreadID, authTurnID, tc.Username, decision)
+		ev, err = s.journal.AppendForUser(ownerUserID, journal.EventTurnPermissionDecided, authWorkspaceID, authThreadID, authTurnID, tc.Username, decision)
 	}
 	if err != nil {
 		return nil, err

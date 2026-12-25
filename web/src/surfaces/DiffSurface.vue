@@ -20,10 +20,17 @@ const snapMenuOpen = ref(false)
 const snapAnchorEl = ref<HTMLElement | null>(null)
 
 const workspaceId = computed(() => studio.activeWorkspace?.id)
-const selected = computed(() => studio.activeSnapshot?.workspaceId === workspaceId.value ? studio.activeSnapshot : null)
-const snapshots = computed(() =>
-  studio.projected.snapshots.filter(s => s.workspaceId === workspaceId.value).reverse(),
+const ownerUserId = computed(() => studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId)
+const isThreadOnlyShare = computed(() =>
+  Boolean(studio.activeWorkspace?.threadOnlyShare || (studio.activeThread?.shareSource === 'thread' && !studio.activeWorkspaceOwnerUserId)),
 )
+const threadId = computed(() => (isThreadOnlyShare.value && studio.activeThread?.id ? studio.activeThread.id : undefined))
+const isReadOnly = computed(() => Boolean(studio.isActiveCanvasReadOnly))
+const selected = computed(() => studio.activeSnapshot?.workspaceId === workspaceId.value ? studio.activeSnapshot : null)
+const snapshots = computed(() => {
+  const pool = studio.activeSnapshots ?? studio.projected.snapshots
+  return pool.filter(s => s.workspaceId === workspaceId.value).reverse()
+})
 
 const activeSnapshotLabel = computed(() => {
   const s = selected.value
@@ -77,20 +84,34 @@ async function refresh() {
   request?.abort()
   const wsId = workspaceId.value
   if (!wsId) return
+  const snap = selected.value
+  const threadOnly = isThreadOnlyShare.value
+  if (threadOnly && !snap) {
+    gitStatus.value = null
+    return
+  }
   const ctrl = new AbortController()
   request = ctrl
-  const snap = selected.value
-  const qs = new URLSearchParams({ workspaceId: wsId })
+  const owner = ownerUserId.value
+  const tid = threadId.value
+  const statusQs = new URLSearchParams({ workspaceId: wsId })
+  if (owner) statusQs.set('ownerUserId', String(owner))
+  const diffQs = new URLSearchParams({ workspaceId: wsId })
+  if (owner) diffQs.set('ownerUserId', String(owner))
+  if (tid) diffQs.set('threadId', tid)
   const options = { signal: ctrl.signal }
   try {
-    const statusUrl = `/api/query/git/status?${qs}`
+    const statusUrl = `/api/query/git/status?${statusQs}`
     if (snap) {
-      qs.set('from', snap.beforeOid)
-      qs.set('to', snap.afterOid)
+      diffQs.set('from', snap.beforeOid)
+      diffQs.set('to', snap.afterOid)
     }
+    const statusPromise = threadOnly
+      ? Promise.resolve({ status: null })
+      : apiGet<any>(statusUrl, options)
     const [status, diff] = await Promise.all([
-      apiGet<any>(statusUrl, options),
-      apiGet<any>(`/api/query/git/diff?${qs}`, options),
+      statusPromise,
+      apiGet<any>(`/api/query/git/diff?${diffQs}`, options),
     ])
     if (ctrl.signal.aborted) return
     gitStatus.value = status.status
@@ -107,11 +128,16 @@ async function runAction<T = Record<string, unknown>>(
   args: Record<string, unknown>,
   success: (result: T) => string,
 ) {
-  if (busy.value || !workspaceId.value) return
+  if (isReadOnly.value || busy.value || !workspaceId.value) return
   const version = context
+  const owner = ownerUserId.value
   busy.value = true
   try {
-    const result = await dispatchCommand<T>(command, { workspaceId: workspaceId.value, ...args })
+    const result = await dispatchCommand<T>(command, {
+      workspaceId: workspaceId.value,
+      ...(owner ? { ownerUserId: owner } : {}),
+      ...args,
+    })
     if (version !== context) return
     feedback.value = success(result)
     if (command === 'workspace.snapshot.restore') studio.activeSnapshot = null
@@ -155,9 +181,9 @@ function lineClass(line: string) {
   return ''
 }
 
-watch([workspaceId, () => selected.value?.id, () => studio.sessionEpoch], ([ws, , epoch], previous) => {
+watch([workspaceId, ownerUserId, threadId, () => selected.value?.id, () => studio.sessionEpoch], ([ws, owner, , , epoch], previous) => {
   context++
-  if (ws !== previous?.[0] || epoch !== previous?.[2]) commitMsg.value = ''
+  if (ws !== previous?.[0] || owner !== previous?.[1] || epoch !== previous?.[4]) commitMsg.value = ''
   busy.value = false
   feedback.value = ''
   snapMenuOpen.value = false
@@ -227,8 +253,9 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="diff-bar-right">
+        <span v-if="isReadOnly" class="pill">{{ tr("只读") }}</span>
         <span v-if="feedback" class="feedback-pill">{{ feedback }}</span>
-        <button type="button" class="icon-btn" :title="tr('拍摄手动快照')" :disabled="busy" @click="captureManual">
+        <button v-if="!isReadOnly" type="button" class="icon-btn" :title="tr('拍摄手动快照')" :disabled="busy" @click="captureManual">
           <Camera :size="13.5" />
         </button>
         <button type="button" class="icon-btn" :title="tr('刷新')" @click="refresh">
@@ -241,13 +268,13 @@ onBeforeUnmount(() => {
       <div class="diff-inner">
         <div v-if="selected" class="snap-banner">
           <span>{{ selected.directoryKey ? selected.label : tr("回合快照") }} <code class="mono">{{ selected.afterOid?.slice(0, 7) }}</code></span>
-          <button type="button" class="btn btn-outline btn-sm" :disabled="busy || (!!selected.directoryKey && !restoreFiles.length)" @click="rollbackActive">
+          <button v-if="!isReadOnly" type="button" class="btn btn-outline btn-sm" :disabled="busy || (!!selected.directoryKey && !restoreFiles.length)" @click="rollbackActive">
             <RotateCcw :size="12" />
             <span>{{ selected.directoryKey ? tr("撤回所选文件") : selected.beforeOid === selected.afterOid ? tr("恢复整个工作区") : tr("撤回本批") }}</span>
           </button>
         </div>
 
-        <div v-if="!selected && hasChanges" class="commit-island">
+        <div v-if="!selected && hasChanges && !isReadOnly" class="commit-island">
           <input
             v-model="commitMsg"
             class="commit-input"
@@ -260,7 +287,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <fieldset v-if="selected?.directoryKey" class="restore-files" :disabled="busy">
+        <fieldset v-if="selected?.directoryKey && !isReadOnly" class="restore-files" :disabled="busy">
           <legend>{{ tr("本轮期间的改动可能包含你的手动编辑。只勾选要撤回的文件。") }}</legend>
           <label v-for="file in changedFiles" :key="file" class="mono">
             <input v-model="restoreFiles" type="checkbox" :value="file">

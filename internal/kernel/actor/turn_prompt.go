@@ -7,12 +7,16 @@ import (
 	"time"
 
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/grouprouting"
 	"im-xiaoming/internal/store"
 )
 
-const workspaceGitStatusTimeout = 250 * time.Millisecond
+const (
+	workspaceGitStatusTimeout = 250 * time.Millisecond
+	sharedBrainstormFraming   = "[Shared Family Brainstorming Thread]\nMultiple family members may post messages here; user turns show the speaker's name. Respond directly to the latest request while taking preceding brainstorming context into account."
+)
 
 func IsSlashCommand(prompt string) bool { return grouprouting.IsSlashCommand(prompt) }
 
@@ -60,10 +64,38 @@ func (req RunRequest) IsStandardChat() bool {
 }
 
 func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, ag *store.AgentRecord, cwd, userTurnID, turnID, prompt string, callablePeers []*store.AgentRecord, relay *relayTurnContext) (turnPrompts, error) {
-	acpSID := th.SessionIDFor(ag.ID)
-	explicitAgentSession := th.ACPSessions[ag.ID] != ""
+	return r.preparePromptsForOwner(ctx, tc.UserID, tc, tc, th, ag, cwd, true, false, ag.ID, userTurnID, turnID, prompt, callablePeers, relay)
+}
 
-	st, err := r.proj.StateFor(tc.UserID)
+func (r *Runtime) preparePromptsForOwner(
+	ctx context.Context,
+	ownerUserID int64,
+	actorTC *tenant.Context,
+	execTC *tenant.Context,
+	th *projection.ThreadView,
+	ag *store.AgentRecord,
+	cwd string,
+	wsShared bool,
+	sharedMode bool,
+	sessionKey string,
+	userTurnID, turnID, prompt string,
+	callablePeers []*store.AgentRecord,
+	relay *relayTurnContext,
+) (turnPrompts, error) {
+	crossTenant := actorTC.UserID != ownerUserID
+	var acpSID string
+	var explicitAgentSession bool
+	if crossTenant {
+		if th.ACPSessions != nil {
+			acpSID = th.ACPSessions[sessionKey]
+		}
+		explicitAgentSession = acpSID != ""
+	} else {
+		acpSID = th.SessionIDFor(ag.ID)
+		explicitAgentSession = th.ACPSessions[ag.ID] != ""
+	}
+
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return turnPrompts{}, err
 	}
@@ -84,24 +116,37 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	}
 
 	allowOutsideRoot := ""
-	if !tc.IsAdmin() {
-		allowOutsideRoot = tc.WorkspaceRoot
+	if strings.TrimSpace(execTC.ScopedWorkspaceRoot) != "" {
+		allowOutsideRoot = execTC.ScopedWorkspaceRoot
+	} else if !execTC.IsAdmin() {
+		allowOutsideRoot = execTC.WorkspaceRoot
 	}
-	wsIndex := r.buildWorkspacePathIndex(tc.UserID, th, cwd)
+	var wsIndex workspacePathIndex
+	if crossTenant {
+		if wsShared {
+			wsIndex = workspacePathIndex{currentWSID: th.WorkspaceID, currentCWD: cwd}
+		}
+	} else {
+		wsIndex = r.buildWorkspacePathIndex(ownerUserID, th, cwd)
+	}
 	dedicatedWB := isDedicatedWhiteboardPrompt(prompt)
-	practiceText := tl.userIdx >= 0 && tl.allPrior[tl.userIdx].PracticeAgent != "" && !dedicatedWB
+	practiceText := !sharedMode && tl.userIdx >= 0 && tl.allPrior[tl.userIdx].PracticeAgent != "" && !dedicatedWB
 
 	workspaceAnchor := ""
 	collabGuide := ""
 	collabSig := ""
 	provider, _ := r.transport.(interface{ NativeAvailable() bool })
 	if !dedicatedWB && (provider == nil || !provider.NativeAvailable()) {
-		wsInfo := r.buildWorkspaceContextInfo(ctx, tc, th, cwd)
-		facts := extractThreadFactsInContext(tl.allPrior, wsIndex, allowOutsideRoot, true)
-		workspaceAnchor = formatWorkspaceAnchor(wsInfo, facts)
-		collabGuide = formatAgentCollaborationGuide(ag.ID, callablePeers)
-		if collabGuide != "" {
-			collabSig = peerRosterSignature(ag.ID, callablePeers)
+		if !crossTenant || wsShared {
+			wsInfo := r.buildWorkspaceContextInfoForOwner(ctx, ownerUserID, execTC, th, cwd, crossTenant)
+			facts := extractThreadFactsInContext(tl.allPrior, wsIndex, allowOutsideRoot, !crossTenant)
+			workspaceAnchor = formatWorkspaceAnchor(wsInfo, facts)
+		}
+		if !sharedMode {
+			collabGuide = formatAgentCollaborationGuide(ag.ID, callablePeers)
+			if collabGuide != "" {
+				collabSig = peerRosterSignature(ag.ID, callablePeers)
+			}
 		}
 	}
 
@@ -109,6 +154,17 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		groupThread:   th != nil && th.Kind == "group",
 		recipientID:   ag.ID,
 		recipientName: ag.Name,
+	}
+
+	speakerName := ""
+	sharedNote := ""
+	if sharedMode {
+		speakerName = share.ContextDisplayName(actorTC)
+		sharedNote = sharedBrainstormFraming
+	}
+	userHeader := "[User]"
+	if speakerName != "" {
+		userHeader = "[User (" + speakerName + ")]"
 	}
 
 	history := promptHistory{page: page, ws: wsIndex, root: allowOutsideRoot, recipient: rec}
@@ -124,7 +180,7 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 		if err != nil {
 			return "", err
 		}
-		text := assembleSessionPrompt(systemPrompt, collabGuide, workspaceAnchor, hist, prompt, practiceText)
+		text := assembleSessionPromptWithSpeaker(systemPrompt, collabGuide, workspaceAnchor, hist, prompt, speakerName, sharedNote, practiceText)
 		if peerSection != "" {
 			text += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
 		}
@@ -147,15 +203,18 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 	if strings.TrimSpace(ag.SystemPrompt) != "" {
 		resumePrefix = append(resumePrefix, "[System Instructions]\n"+ag.SystemPrompt)
 	}
+	if sharedNote != "" {
+		resumePrefix = append(resumePrefix, sharedNote)
+	}
 	if practiceText {
 		resumePrefix = append(resumePrefix, practiceTextGuide)
 	}
-	if collabGuide != "" && r.sentCollabGuideSignature(tc.UserID, th.ID, ag.ID) != collabSig {
+	if collabGuide != "" && r.sentCollabGuideSignature(ownerUserID, th.ID, sessionKey) != collabSig {
 		resumePrefix = append(resumePrefix, collabGuide)
 		sentCollabSig = collabSig
 	}
 
-	lastOwnIdx := lastCompletedActorTurnIdx(tl.allPrior, ag.ID)
+	lastOwnIdx := lastCompletedActorTurnIdxForSender(tl.allPrior, ag.ID, sharedMode, actorTC.UserID, ownerUserID)
 	repliedInCurrentRound := tl.userIdx >= 0 && lastOwnIdx > tl.userIdx
 	if repliedInCurrentRound {
 		// Hop 2+ bounce-back in the same user round: this agent's active ACP session
@@ -179,7 +238,7 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 			finalPrompt = strings.Join(resumePrefix, "\n\n")
 		}
 	} else {
-		delta, err := history.delta(ctx, tl, ag.ID)
+		delta, err := history.deltaForSender(ctx, tl, ag.ID, sharedMode, actorTC.UserID, ownerUserID)
 		if err != nil {
 			return turnPrompts{}, err
 		}
@@ -187,9 +246,9 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 			resumePrefix = append(resumePrefix, delta)
 		}
 		if len(resumePrefix) > 0 {
-			finalPrompt = strings.Join(resumePrefix, "\n\n") + "\n\n[User]\n" + prompt
-		} else if peerSection != "" || handoffBlock != "" {
-			finalPrompt = "[User]\n" + prompt
+			finalPrompt = strings.Join(resumePrefix, "\n\n") + "\n\n" + userHeader + "\n" + prompt
+		} else if peerSection != "" || handoffBlock != "" || speakerName != "" {
+			finalPrompt = userHeader + "\n" + prompt
 		}
 		if peerSection != "" {
 			finalPrompt += "\n\n[Peer Replies to This Request So Far]\n" + peerSection
@@ -210,11 +269,25 @@ func (r *Runtime) preparePrompts(ctx context.Context, tc *tenant.Context, th *pr
 }
 
 func lastCompletedActorTurnIdx(turns []*projection.TurnView, actorID string) int {
+	return lastCompletedActorTurnIdxForSender(turns, actorID, false, 0, 0)
+}
+
+func lastCompletedActorTurnIdxForSender(turns []*projection.TurnView, actorID string, matchSender bool, senderUserID, ownerUserID int64) int {
 	for i := len(turns) - 1; i >= 0; i-- {
 		t := turns[i]
-		if t != nil && t.Role != "user" && t.ActorID == actorID && t.Status == "done" {
-			return i
+		if t == nil || t.Role == "user" || t.ActorID != actorID || t.Status != "done" {
+			continue
 		}
+		if matchSender && senderUserID != 0 {
+			trig := t.TriggeredByUserID
+			if trig == 0 {
+				trig = ownerUserID
+			}
+			if trig != senderUserID {
+				continue
+			}
+		}
+		return i
 	}
 	return -1
 }
@@ -231,13 +304,23 @@ func (r *Runtime) buildWorkspacePathIndex(userID int64, th *projection.ThreadVie
 }
 
 func (r *Runtime) buildWorkspaceContextInfo(ctx context.Context, tc *tenant.Context, th *projection.ThreadView, cwd string) workspaceContextInfo {
+	return r.buildWorkspaceContextInfoForOwner(ctx, tc.UserID, tc, th, cwd, false)
+}
+
+func (r *Runtime) buildWorkspaceContextInfoForOwner(ctx context.Context, ownerUserID int64, execTC *tenant.Context, th *projection.ThreadView, cwd string, crossTenant bool) workspaceContextInfo {
+	displayCWD := cwd
+	displayRoot := execTC.WorkspaceRoot
+	if crossTenant && !execTC.IsAdmin() {
+		displayCWD = ""
+		displayRoot = ""
+	}
 	info := workspaceContextInfo{
-		CWD:           cwd,
-		WorkspaceRoot: tc.WorkspaceRoot,
-		IsAdmin:       tc.IsAdmin(),
+		CWD:           displayCWD,
+		WorkspaceRoot: displayRoot,
+		IsAdmin:       execTC.IsAdmin(),
 	}
 	if th != nil && th.WorkspaceID != "" {
-		if st, err := r.proj.StateFor(tc.UserID); err == nil {
+		if st, err := r.proj.StateFor(ownerUserID); err == nil {
 			if ws, ok := st.GetWorkspace(th.WorkspaceID); ok {
 				info.WorkspaceName = ws.Name
 			}
@@ -246,7 +329,7 @@ func (r *Runtime) buildWorkspaceContextInfo(ctx context.Context, tc *tenant.Cont
 	if r.workspace != nil && cwd != "" {
 		gitCtx, cancel := context.WithTimeout(ctx, workspaceGitStatusTimeout)
 		defer cancel()
-		if st, err := r.workspace.GitStatus(gitCtx, tc, cwd); err == nil && st != nil && st.IsRepo {
+		if st, err := r.workspace.GitStatus(gitCtx, execTC, cwd); err == nil && st != nil && st.IsRepo {
 			info.Git = st
 		}
 	}
@@ -306,10 +389,14 @@ func formatDeltaModifiedFilesBlock(turns []*projection.TurnView, startIdx, endId
 }
 
 func (h promptHistory) delta(ctx context.Context, tl promptTimeline, actorID string) (string, error) {
+	return h.deltaForSender(ctx, tl, actorID, false, 0, 0)
+}
+
+func (h promptHistory) deltaForSender(ctx context.Context, tl promptTimeline, actorID string, matchSender bool, senderUserID, ownerUserID int64) (string, error) {
 	if len(tl.allPrior) == 0 {
 		return "", nil
 	}
-	lastIdx := lastCompletedActorTurnIdx(tl.beforeUser, actorID)
+	lastIdx := lastCompletedActorTurnIdxForSender(tl.beforeUser, actorID, matchSender, senderUserID, ownerUserID)
 	deltaStart := 0
 	if lastIdx >= 0 {
 		deltaStart = lastIdx + 1

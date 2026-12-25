@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive,
   ArchiveRestore,
@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
+  Eye,
   Folder,
   FolderPlus,
   GitBranch,
@@ -18,6 +19,7 @@ import {
   Pin,
   Search,
   Settings,
+  Share2,
   SquarePen,
   Sun,
   Trash2,
@@ -25,17 +27,21 @@ import {
   X,
 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
+import MemberAvatar from '@/components/MemberAvatar.vue'
 import PersonalTools from './PersonalTools.vue'
 import { useI18n } from '@/i18n'
 import { turnStopLabel } from '@/kernel/turnStatus'
-import type { ThreadView } from '@/kernel/types'
+import type { ThreadView, WorkspaceView } from '@/kernel/types'
 import { keyLabel } from '@/shortcuts/preferences'
 import { useAuthStore } from '@/stores/auth'
+import { isSharedWsKey, SHARED_THREADS_FILTER_KEY, sharedWsKey } from '@/stores/shareModule'
 import { useStudioStore } from '@/stores/studio'
 import { useUiStore } from '@/stores/uiStore'
 import { compareIsoDesc, formatShortTime } from '@/utils/formatters'
 import { registerNativeOverlayCloser } from '@/utils/nativeBridge'
 import { useRailThreadActions } from './useRailThreadActions'
+
+const SharePopover = defineAsyncComponent(() => import('@/components/SharePopover.vue'))
 
 const DEFAULT_RECENT_LIMIT = 8
 const EXPAND_STEP = 12
@@ -54,10 +60,41 @@ const showArchivedThreads = ref(false)
 const userMenuOpen = ref(false)
 const recentLimit = ref(DEFAULT_RECENT_LIMIT)
 const themeFlipping = ref(false)
+const shareTargetWs = ref<WorkspaceView | null>(null)
+const shareTargetAnchorEl = ref<HTMLElement | null>(null)
 let themeFlipTimer: ReturnType<typeof setTimeout> | null = null
 let disposed = false
 
 const isAllMode = computed(() => !studio.railFilterWorkspaceId)
+const isSharedThreadsFilter = computed(() => studio.railFilterWorkspaceId === SHARED_THREADS_FILTER_KEY)
+const isSharedWsFilter = computed(() => isSharedWsKey(studio.railFilterWorkspaceId))
+
+function canShareWorkspace(w: WorkspaceView): boolean {
+  if (w.id === 'ws-default') return false
+  const meta = studio.ownShares.workspaces[w.id]
+  return meta ? meta.canShare : true
+}
+
+function shareDisabledReason(w: WorkspaceView): string {
+  if (w.id === 'ws-default') return tr('默认工作区不支持共享')
+  return tr('仅管理员可共享宿主机目录')
+}
+
+function openWorkspaceShare(w: WorkspaceView, e: MouseEvent) {
+  if (!canShareWorkspace(w)) return
+  if (shareTargetWs.value?.id === w.id) {
+    shareTargetWs.value = null
+    shareTargetAnchorEl.value = null
+    return
+  }
+  shareTargetWs.value = w
+  shareTargetAnchorEl.value = e.currentTarget as HTMLElement | null
+}
+
+function closeWorkspaceShare() {
+  shareTargetWs.value = null
+  shareTargetAnchorEl.value = null
+}
 
 function closeRailOnMobile() {
   if (studio.isMobile) {
@@ -114,6 +151,27 @@ const filteredArchivedWorkspaces = computed(() => {
 const archivedSectionOpen = computed(() =>
   showArchivedInMenu.value || (Boolean(wsSearch.value.trim()) && filteredArchivedWorkspaces.value.length > 0),
 )
+
+const filteredSharedWorkspaces = computed(() => {
+  const q = wsSearch.value.trim().toLowerCase()
+  return studio.sharedWorkspaces.filter(
+    (w) =>
+      !q ||
+      w.name.toLowerCase().includes(q) ||
+      (w.ownerName || '').toLowerCase().includes(q) ||
+      (w.ownerUsername || '').toLowerCase().includes(q),
+  )
+})
+
+const hasSharedSection = computed(
+  () => filteredSharedWorkspaces.value.length > 0 || (studio.threadOnlySharedThreads.length > 0 && !wsSearch.value.trim()),
+)
+
+const filteredWorkspaceLabel = computed(() => {
+  if (isAllMode.value) return tr('全部')
+  if (isSharedThreadsFilter.value) return tr('共享会话')
+  return filteredWorkspaceObj.value?.name || tr('默认工作区')
+})
 
 const totalRunningCount = computed(() =>
   studio.allActiveThreads.filter((t) => t.running).length,
@@ -194,7 +252,13 @@ const externalAttentionSummary = computed(() => {
   return { running, unreviewed }
 })
 
-function workspaceNameOf(wsId?: string) {
+function workspaceNameOf(wsId?: string, thread?: ThreadView) {
+  if (thread && !studio.isOwnThread(thread)) {
+    const owner = thread.ownerName || thread.ownerUsername || tr('家庭成员')
+    const sharedKey = thread.ownerUserId ? sharedWsKey(thread.ownerUserId, thread.workspaceId) : ''
+    const wsName = thread.workspaceName || (sharedKey ? studio.sharedWorkspaceByKey[sharedKey]?.name : '') || ''
+    return wsName ? `${owner} · ${wsName}` : tr('由 {0} 共享', [owner])
+  }
   if (!wsId) return tr("默认工作区")
   return studio.workspaceById[wsId]?.name || wsId
 }
@@ -290,11 +354,16 @@ function handleLogout() {
 
 function onDocPointerDown(e: Event) {
   if (!wsMenuOpen.value && !userMenuOpen.value) return
+  if (shareTargetWs.value) return
   if (railEl.value && !railEl.value.contains(e.target as Node)) {
     wsMenuOpen.value = false
     userMenuOpen.value = false
   }
 }
+
+watch(wsMenuOpen, (open) => {
+  if (!open) closeWorkspaceShare()
+})
 
 function onDocKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
@@ -378,8 +447,9 @@ onBeforeUnmount(() => {
         @click="toggleWsMenu"
       >
         <Layers v-if="isAllMode" :size="13.5" class="ws-lead-ic" />
+        <Users v-else-if="isSharedThreadsFilter || isSharedWsFilter" :size="13.5" class="ws-lead-ic filtered" />
         <Folder v-else :size="13.5" class="ws-lead-ic filtered" />
-        <span class="ws-name">{{ isAllMode ? tr("全部") : (filteredWorkspaceObj?.name || tr("默认工作区")) }}</span>
+        <span class="ws-name">{{ filteredWorkspaceLabel }}</span>
         <span v-if="!isAllMode && filteredWorkspaceObj?.archived" class="ws-archived-chip">{{ tr("已归档") }}</span>
         <ChevronsUpDown :size="12" class="ws-chev" />
       </button>
@@ -471,6 +541,17 @@ onBeforeUnmount(() => {
             <Check v-if="studio.railFilterWorkspaceId === w.id" :size="13" class="check-ic" />
             <button
               type="button"
+              class="mini-btn ws-opt-act ws-opt-share"
+              :class="{ shared: studio.ownShares.workspaces[w.id]?.isShared }"
+              :disabled="!canShareWorkspace(w)"
+              :title="canShareWorkspace(w) ? tr('共享项目') : shareDisabledReason(w)"
+              :aria-label="tr('共享项目 {0}', [w.name])"
+              @click.stop="openWorkspaceShare(w, $event)"
+            >
+              <Share2 :size="12.5" />
+            </button>
+            <button
+              type="button"
               class="mini-btn ws-opt-act"
               :title="tr('归档项目（隐藏但不删除文件）')"
               @click.stop="studio.setWorkspaceArchived(w.id, true)"
@@ -482,6 +563,59 @@ onBeforeUnmount(() => {
           <div v-if="!filteredActiveWorkspaces.length" class="ws-empty-mini">
             {{ wsSearch.trim() ? tr("无匹配项目") : tr("暂无项目") }}
           </div>
+
+          <!-- Lightweight "Shared With Me" Section -->
+          <template v-if="hasSharedSection">
+            <div class="popover-sep" />
+            <div class="popover-label ws-menu-sec-head">
+              <span>{{ tr("与我共享") }}</span>
+            </div>
+
+            <div
+              v-for="sw in filteredSharedWorkspaces"
+              :key="sw.key || sharedWsKey(sw.ownerUserId, sw.id)"
+              class="popover-item ws-opt-row ws-opt-shared"
+              :class="{ selected: studio.railFilterWorkspaceId === (sw.key || sharedWsKey(sw.ownerUserId, sw.id)) }"
+              @click="selectWorkspaceFilter(sw.key || sharedWsKey(sw.ownerUserId, sw.id), $event)"
+            >
+              <MemberAvatar :name="sw.ownerName" :username="sw.ownerUsername" :user-id="sw.ownerUserId" :size="17" />
+              <span class="ws-opt-name" :title="`${sw.ownerName || sw.ownerUsername} · ${sw.name}`">{{ sw.name }}</span>
+              <span
+                class="ws-shared-perm-ic"
+                :title="sw.sharePermission === 'collaborate' ? tr('可协作') : tr('仅查看')"
+              >
+                <Users v-if="sw.sharePermission === 'collaborate'" :size="11.5" />
+                <Eye v-else :size="11.5" />
+              </span>
+              <span
+                v-if="(studio.runningCountByWorkspace[sw.key || sharedWsKey(sw.ownerUserId, sw.id)] || 0) > 0"
+                class="status-dot running"
+              />
+              <span
+                v-if="(studio.unreviewedCountByWorkspace[sw.key || sharedWsKey(sw.ownerUserId, sw.id)] || 0) > 0"
+                class="ws-review-pill"
+              >
+                {{ studio.unreviewedCountByWorkspace[sw.key || sharedWsKey(sw.ownerUserId, sw.id)] }}
+              </span>
+              <Check
+                v-if="studio.railFilterWorkspaceId === (sw.key || sharedWsKey(sw.ownerUserId, sw.id))"
+                :size="13"
+                class="check-ic"
+              />
+            </div>
+
+            <div
+              v-if="studio.threadOnlySharedThreads.length > 0 && !wsSearch.trim()"
+              class="popover-item ws-opt-row ws-opt-shared"
+              :class="{ selected: isSharedThreadsFilter }"
+              @click="selectWorkspaceFilter(SHARED_THREADS_FILTER_KEY, $event)"
+            >
+              <Users :size="13" class="ws-ic" />
+              <span class="ws-opt-name">{{ tr("共享会话") }}</span>
+              <span class="ws-shared-cnt mono">{{ studio.threadOnlySharedThreads.length }}</span>
+              <Check v-if="isSharedThreadsFilter" :size="13" class="check-ic" />
+            </div>
+          </template>
 
           <template v-if="studio.archivedWorkspaces.length > 0">
             <div class="popover-sep" />
@@ -596,12 +730,16 @@ onBeforeUnmount(() => {
               t.running,
               t.updatedAt,
               t.lastCompletedStatus,
+              t.ownerUserId,
+              t.ownerName,
+              t.sharePermission,
+              studio.ownShares.threads[t.id]?.isShared,
               studio.isThreadUnreviewed(t),
               ackingIds.has(t.id),
               archivingIds.has(t.id),
               pinTapId === t.id,
               isAllMode,
-              workspaceNameOf(t.workspaceId),
+              workspaceNameOf(t.workspaceId, t),
               findAgent(t.agentId),
             ]"
             class="session-row"
@@ -632,7 +770,15 @@ onBeforeUnmount(() => {
                 />
                 <GitBranch v-if="t.parentThreadId" :size="11" class="branch-ic" :title="tr('分支对话')" />
                 <span v-if="uiState.pendingThreads.has(t.id)" class="unsent">{{ tr('未发送') }}</span>
-              <span class="session-title">{{ t.title }}</span>
+                <MemberAvatar
+                  v-if="!studio.isOwnThread(t)"
+                  :name="t.ownerName"
+                  :username="t.ownerUsername"
+                  :user-id="t.ownerUserId"
+                  :size="16"
+                  :title="tr('由 {0} 共享', [t.ownerName || t.ownerUsername || tr('家庭成员')])"
+                />
+                <span class="session-title">{{ t.title }}</span>
                 <div class="thread-ops">
                   <button
                     v-if="studio.isThreadUnreviewed(t)"
@@ -643,29 +789,32 @@ onBeforeUnmount(() => {
                   >
                     <Check :size="11.5" />
                   </button>
-                  <button
-                    type="button"
-                    class="mini-btn"
-                    :class="{ pinned: t.pinned, 'pin-tap': pinTapId === t.id }"
-                    :title="t.pinned ? tr('取消置顶') : tr('置顶')"
-                    @click.stop="togglePin(t.id, t.pinned)"
-                  >
-                    <Pin :size="11" />
-                  </button>
-                  <button
-                    type="button"
-                    class="mini-btn"
-                    :title="tr('归档会话（随时可从已归档或搜索找回）')"
-                    @click.stop="setThreadArchived(t.id, true, $event)"
-                  >
-                    <Archive :size="11" />
-                  </button>
+                  <template v-if="studio.isOwnThread(t)">
+                    <button
+                      type="button"
+                      class="mini-btn"
+                      :class="{ pinned: t.pinned, 'pin-tap': pinTapId === t.id }"
+                      :title="t.pinned ? tr('取消置顶') : tr('置顶')"
+                      @click.stop="togglePin(t.id, t.pinned)"
+                    >
+                      <Pin :size="11" />
+                    </button>
+                    <button
+                      type="button"
+                      class="mini-btn"
+                      :title="tr('归档会话（随时可从已归档或搜索找回）')"
+                      @click.stop="setThreadArchived(t.id, true, $event)"
+                    >
+                      <Archive :size="11" />
+                    </button>
+                  </template>
                 </div>
               </div>
 
               <div class="session-row-meta">
-                <span v-if="isAllMode" class="session-ws-tag">{{ workspaceNameOf(t.workspaceId) }}</span>
+                <span v-if="isAllMode" class="session-ws-tag">{{ workspaceNameOf(t.workspaceId, t) }}</span>
                 <span v-else-if="t.kind === 'group'" class="session-ws-tag">{{ tr("多智能体群聊") }}</span>
+                <span v-if="studio.isOwnThread(t) && studio.ownShares.threads[t.id]?.isShared" class="session-shared-dot" :title="tr('已共享')" />
                 <span
                   v-if="t.running"
                   class="session-status running"
@@ -707,10 +856,14 @@ onBeforeUnmount(() => {
             t.title,
             t.pinned,
             t.updatedAt,
+            t.ownerUserId,
+            t.ownerName,
+            t.sharePermission,
+            studio.ownShares.threads[t.id]?.isShared,
             archivingIds.has(t.id),
             pinTapId === t.id,
             isAllMode,
-            workspaceNameOf(t.workspaceId),
+            workspaceNameOf(t.workspaceId, t),
             findAgent(t.agentId),
           ]"
           class="session-row"
@@ -737,9 +890,17 @@ onBeforeUnmount(() => {
               />
               <GitBranch v-if="t.parentThreadId" :size="11" class="branch-ic" :title="tr('分支对话')" />
               <span v-if="uiState.pendingThreads.has(t.id)" class="unsent">{{ tr('未发送') }}</span>
+              <MemberAvatar
+                v-if="!studio.isOwnThread(t)"
+                :name="t.ownerName"
+                :username="t.ownerUsername"
+                :user-id="t.ownerUserId"
+                :size="16"
+                :title="tr('由 {0} 共享', [t.ownerName || t.ownerUsername || tr('家庭成员')])"
+              />
               <span class="session-title">{{ t.title }}</span>
               <span v-if="!isAllMode && t.updatedAt" class="session-time inline-time">{{ formatShortTime(t.updatedAt) }}</span>
-              <div class="thread-ops">
+              <div v-if="studio.isOwnThread(t)" class="thread-ops">
                 <button
                   type="button"
                   class="mini-btn"
@@ -761,7 +922,8 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="isAllMode" class="session-row-meta">
-              <span class="session-ws-tag">{{ workspaceNameOf(t.workspaceId) }}</span>
+              <span class="session-ws-tag">{{ workspaceNameOf(t.workspaceId, t) }}</span>
+              <span v-if="studio.isOwnThread(t) && studio.ownShares.threads[t.id]?.isShared" class="session-shared-dot" :title="tr('已共享')" />
               <span v-if="t.updatedAt" class="session-time">{{ formatShortTime(t.updatedAt) }}</span>
             </div>
           </div>
@@ -910,6 +1072,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <SharePopover
+      v-if="shareTargetWs"
+      target-type="workspace"
+      :target-id="shareTargetWs.id"
+      :title="shareTargetWs.name"
+      :anchor-el="shareTargetAnchorEl"
+      @close="closeWorkspaceShare"
+    />
   </aside>
 </template>
 
@@ -1095,6 +1266,31 @@ onBeforeUnmount(() => {
 .ws-opt-row:hover .ws-opt-act,
 .ws-opt-row:focus-within .ws-opt-act {
   opacity: 1;
+}
+.ws-opt-share.shared {
+  opacity: 1;
+  color: var(--accent-color);
+}
+.ws-opt-share:disabled {
+  opacity: 0.25;
+}
+.ws-shared-perm-ic {
+  color: var(--vibrancy-text-muted, var(--ink-muted));
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.ws-shared-cnt {
+  font-size: var(--ui-font-meta);
+  color: var(--vibrancy-text-muted, var(--ink-muted));
+  flex-shrink: 0;
+}
+.session-shared-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--accent-color);
+  flex-shrink: 0;
 }
 .ws-opt-restore {
   flex-shrink: 0;

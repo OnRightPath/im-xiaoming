@@ -35,6 +35,7 @@ func (s *TenantState) applyThreadCreatedOrForkedLocked(ev journal.Event) {
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = ev.Timestamp
 	}
+	p.CreatedSeq = ev.Seq
 	p.restoreQueueTargets(p.Queue)
 	s.Threads[p.ID] = p
 	if ev.Kind == journal.EventThreadForked {

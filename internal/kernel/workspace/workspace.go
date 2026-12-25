@@ -312,6 +312,31 @@ func (m *Manager) GitStatus(ctx context.Context, tc *tenant.Context, rootPath st
 	return st, nil
 }
 
+// RecentCommitSubjects returns up to limit recent git commit subject lines if rootPath is a git repository.
+func (m *Manager) RecentCommitSubjects(ctx context.Context, tc *tenant.Context, rootPath string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	safeRoot, _, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, "")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(safeRoot, ".git")); err != nil {
+		return nil, nil
+	}
+	out, err := m.runGit(ctx, tc, safeRoot, nil, "log", "-n", fmt.Sprintf("%d", limit), "--format=%s")
+	if err != nil {
+		return nil, nil
+	}
+	var subjects []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			subjects = append(subjects, s)
+		}
+	}
+	return subjects, nil
+}
+
 func (m *Manager) createTempIndexPath(tc *tenant.Context) (string, error) {
 	tmpDir := ""
 	if tc != nil && tc.RuntimeRoot != "" {
@@ -342,6 +367,12 @@ func (m *Manager) InitGit(ctx context.Context, tc *tenant.Context, rootPath stri
 	}
 	_ = tenant.WriteFileInRoot(safeRoot, filepath.Join(".git", "info", "exclude"), []byte("node_modules/\n.venv/\n__pycache__/\ndist/\ntarget/\n*.log\n"), 0o644)
 	return nil
+}
+
+// IsDisallowedSnapshotRoot guards against ever running git init / full-tree snapshot
+// or workspace sharing on overly broad host roots such as `/` or `$HOME`.
+func IsDisallowedSnapshotRoot(safeRoot string) bool {
+	return isDisallowedSnapshotRoot(safeRoot)
 }
 
 // isDisallowedSnapshotRoot guards against ever running git init / full-tree snapshot

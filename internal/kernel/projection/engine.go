@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	// Version 9 keeps journal positions for completed assistant blocks; older checkpoints
-	// replay from the journal so the compact representation is rebuilt losslessly.
-	checkpointSchemaVersion = 9
+	// Version 10 records ThreadView.CreatedSeq & CreatedByUserID for workspace share visibility;
+	// older checkpoints replay from the journal so CreatedSeq is rebuilt losslessly.
+	checkpointSchemaVersion = 10
 	checkpointEventInterval = 2000
 	checkpointTurnThreshold = 50
 	checkpointMinInterval   = 60 * time.Second

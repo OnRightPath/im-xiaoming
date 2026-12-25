@@ -9,8 +9,8 @@ import { useStageStore } from '@/stores/stageStore'
 import { useScratchStore } from '@/stores/scratchStore'
 import AgentIcon from '@/components/AgentIcon.vue'
 
-const props = defineProps<{ thread?: ThreadView | null; drawerOpen?: boolean; hasDraft?: boolean }>()
-const emit = defineEmits<{ open: []; draft: []; mention: [id: string] }>()
+const props = defineProps<{ thread?: ThreadView | null; drawerOpen?: boolean; hasDraft?: boolean; isShared?: boolean }>()
+const emit = defineEmits<{ open: []; draft: []; mention: [id: string]; triggerMention: [] }>()
 const studio = useStudioStore()
 const scratch = useScratchStore()
 const stage = useStageStore()
@@ -79,7 +79,7 @@ watch(membersOpen, (open, _, onCleanup) => {
 watch(() => props.thread?.id, close)
 </script>
 <template>
-  <div class="compact-tools" :class="{ empty: thread?.kind !== 'group' && (hasDraft || stage.activeSpoke === 'scratch') }">
+  <div class="compact-tools" :class="{ empty: thread?.kind !== 'group' && !isShared && (hasDraft || stage.activeSpoke === 'scratch') }">
     <button
       v-if="thread?.kind === 'group'"
       ref="trigger"
@@ -90,6 +90,15 @@ watch(() => props.thread?.id, close)
       @click="toggle"
     >
       <AtSign :size="14" /><span>{{ t('成员') }}</span><ChevronDown :size="11" />
+    </button>
+    <button
+      v-else-if="isShared"
+      type="button"
+      class="pick-members quiet-trigger"
+      :title="t('提及代理')"
+      @click="close(); emit('triggerMention')"
+    >
+      <AtSign :size="14" /><span>{{ t('提及代理') }}</span>
     </button>
     <button
       type="button"

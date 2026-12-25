@@ -233,6 +233,23 @@ func (s *ControlStore) ListUsers() ([]*UserRecord, error) {
 	return list, rows.Err()
 }
 
+func (s *ControlStore) ListActiveUsers() ([]*UserRecord, error) {
+	rows, err := s.db.Query(`SELECT ` + userSelectColumns + ` FROM users WHERE disabled = 0 ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []*UserRecord
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, u)
+	}
+	return list, rows.Err()
+}
+
 func hashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])

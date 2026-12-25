@@ -2,15 +2,27 @@ import { t as tr } from '@/i18n'
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import { createEmptyState, reduceEvent, deletedTurnIds, prepareTurnView, upsertThreadLocally, type ProjectedState } from '@/kernel/projector'
 import { apiGet, dispatchCommand } from '@/kernel/protocol'
-import type { Agent, JournalEvent, ThreadView, TurnView, WorkspaceView } from '@/kernel/types'
+import type { Agent, JournalEvent, SharedThreadView, SharedWorkspaceView, ThreadView, TurnView, WorkspaceView } from '@/kernel/types'
 import { loadUserPrefs, saveUserPrefs } from '@/utils/userPrefs'
+import { parseSharedWsKey, SHARED_THREADS_FILTER_KEY, sharedWsKey } from './shareModule'
 import { applyThreadHistory, prependThreadHistory } from './threadHistory'
 import { createThreadList } from './threadList'
 import type { ActiveSpoke } from './stageStore'
 
+const EXPLICIT_MENTION_RE = /(?:^|[^A-Za-z0-9._%+\-@＠])[@＠][^\s@＠`"'.,;:!?，。：；！？、/()（）[\]【】]+/
+
 export interface ThreadModuleDeps {
   sessionEpoch: Ref<number>
   projected: ProjectedState
+  sharedState: ProjectedState
+  sharedThreads: ComputedRef<SharedThreadView[]>
+  sharedWorkspaceByKey: ComputedRef<Record<string, SharedWorkspaceView>>
+  isOwnThread: (t: ThreadView | null | undefined) => boolean
+  isThreadActivelyShared: (t: ThreadView | null | undefined) => boolean
+  onOwnThreadCreated?: (threadId: string, workspaceId: string) => void
+  isSharedThreadUnreviewed: (t: ThreadView) => boolean
+  markSharedThreadReviewed: (threadId: string, seqOverride?: number) => void
+  getCurrentUser: () => { id?: number; username?: string; displayName?: string } | null
   agents: Ref<Agent[]>
   activeThreadId: Ref<string>
   draftAgentId: Ref<string>
@@ -65,13 +77,26 @@ const historyPageSize = 80
 type HistoryPage = { seq?: number; turns?: TurnView[]; hasMore?: boolean; before?: string }
 
 export function createThreadModule(deps: ThreadModuleDeps) {
-  const { projected, activeThreadId } = deps
+  const { projected, sharedState, activeThreadId } = deps
 
   const list = createThreadList(deps)
   const { activeThread, threadById, workspaceThreads, markThreadReviewed } = list
-  const activeTurns = computed(() =>
-    activeThreadId.value ? projected.turnsByThread[activeThreadId.value] || [] : [],
-  )
+
+  function stateForThreadId(threadId: string): ProjectedState {
+    const th = threadById.value.get(threadId)
+    return th && !deps.isOwnThread(th) ? sharedState : projected
+  }
+
+  function ownerUserIdForThread(threadId: string): number | undefined {
+    const th = threadById.value.get(threadId)
+    return th && !deps.isOwnThread(th) ? th.ownerUserId : undefined
+  }
+
+  const activeTurns = computed(() => {
+    const tid = activeThreadId.value
+    if (!tid) return []
+    return stateForThreadId(tid).turnsByThread[tid] || []
+  })
 
   const pendingSends = new Set<string>()
   const poppedQueueIds = new Set<string>()
@@ -138,12 +163,13 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
 
     // A committed stream event can precede or replace the HTTP receipt.
+    const targetState = ev.ownerUserId && ev.ownerUserId !== deps.getCurrentUser()?.id ? sharedState : projected
     if (ev.kind === 'turn.queue_popped') {
       const poppedId = typeof ev.payload?.id === 'string' ? ev.payload.id : ''
       if (poppedId) {
         if (pendingSends.size > 0) poppedQueueIds.add(poppedId)
         if (pendingSends.delete(poppedId)) {
-          const list = projected.turnsByThread[tid]
+          const list = targetState.turnsByThread[tid]
           const index = list?.findIndex((item) => item.id === poppedId) ?? -1
           if (list && index >= 0) list.splice(index, 1)
           if (pendingSends.size === 0) poppedQueueIds.clear()
@@ -155,7 +181,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const id = queued ? ev.payload?.id : ev.kind === 'turn.user_message' ? ev.turnId : ''
     if (!id || !pendingSends.delete(id)) return
     if (pendingSends.size === 0) poppedQueueIds.clear()
-    const wrongList = queued ? projected.turnsByThread[tid] : threadById.value.get(tid)?.queue
+    const wrongList = queued ? targetState.turnsByThread[tid] : threadById.value.get(tid)?.queue
     const index = wrongList?.findIndex((item) => item.id === id) ?? -1
     if (wrongList && index >= 0) wrongList.splice(index, 1)
   }
@@ -218,8 +244,11 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     threadLoadError.value = ''
     markThreadReviewed(threadId)
     if (persist) {
-      const wsForThread =
-        threadById.value.get(threadId)?.workspaceId || deps.activeWorkspaceId.value
+      const th = threadById.value.get(threadId)
+      const isShared = Boolean(th && !deps.isOwnThread(th))
+      const wsForThread = isShared && th?.ownerUserId
+        ? sharedWsKey(th.ownerUserId, th.workspaceId)
+        : (th?.workspaceId || deps.activeWorkspaceId.value)
       if (wsForThread) {
         saveUserPrefs(deps.prefUsername(), {
           activeWorkspaceId: deps.activeWorkspaceId.value || wsForThread,
@@ -236,19 +265,21 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
     selectThreadAbort = ctrl
     const reqSeq = ++selectThreadSeq
-    const hasCachedTurns = Object.prototype.hasOwnProperty.call(projected.turnsByThread, threadId)
-    const hydratedSeq = projected.hydratedSeqByThread[threadId] || 0
+    const ownerUserId = ownerUserIdForThread(threadId)
+    const targetState = ownerUserId ? sharedState : projected
+    const hasCachedTurns = Object.prototype.hasOwnProperty.call(targetState.turnsByThread, threadId)
+    const hydratedSeq = targetState.hydratedSeqByThread[threadId] || 0
     const cacheFresh =
       !opts.force &&
       hasCachedTurns &&
       hydratedSeq > 0 &&
-      (deps.wsConnected.value || hydratedSeq >= projected.lastSeq)
+      (deps.wsConnected.value || (!ownerUserId && hydratedSeq >= projected.lastSeq))
     if (!opts.waitForHistory || cacheFresh) activateThread(threadId, opts.persist)
     if (cacheFresh) {
       loadingThreadId.value = ''
-      pruneThreadCache(threadId)
+      if (!ownerUserId) pruneThreadCache(threadId)
       const th = threadById.value.get(threadId)
-      if (th?.agentId) {
+      if (th?.agentId && !ownerUserId) {
         void deps.loadAgentMeta(th.agentId)
       }
       return
@@ -264,14 +295,16 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const intent = createIntentSeq
     const current = () => reqSeq === selectThreadSeq && activeThreadId.value === visibleThread &&
       (!opts.waitForHistory || intent === createIntentSeq)
-    const requestCursor = projected.lastSeq
+    const requestCursor = targetState.lastSeq
     const deleted = new Set<string>()
     const events: JournalEvent[] = []
     loadingHistory = { threadId, deleted, events }
     let res: HistoryPage
     try {
+      const qs = new URLSearchParams({ id: threadId, limit: String(historyPageSize) })
+      if (ownerUserId) qs.set('ownerUserId', String(ownerUserId))
       res = await apiGet<HistoryPage>(
-        `/api/query/thread?id=${encodeURIComponent(threadId)}&limit=${historyPageSize}`,
+        `/api/query/thread?${qs.toString()}`,
         ctrl ? { signal: ctrl.signal } : undefined,
       )
       if (!Array.isArray(res.turns)) {
@@ -291,21 +324,21 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
     if (!current()) return
     const turns = deleted.size ? res.turns.filter((t) => !deleted.has(t.id)) : res.turns
-    if (res.seq && res.seq < (projected.hydratedSeqByThread[threadId] || 0)) return
+    if (res.seq && res.seq < (targetState.hydratedSeqByThread[threadId] || 0)) return
     earlierCursor.value[threadId] = res.hasMore ? res.before || '' : ''
     // Global progress may belong to another thread. When the response covers
     // the starting cursor we have a complete record of subsequent changes.
     let newerTurns: Set<string> | undefined
-    if (res.seq && res.seq >= requestCursor && res.seq < projected.lastSeq) {
+    if (!ownerUserId && res.seq && res.seq >= requestCursor && res.seq < projected.lastSeq) {
       newerTurns = new Set()
       for (const ev of events) {
         if (ev.turnId && ev.seq > res.seq) newerTurns.add(ev.turnId)
       }
     }
-    if (events.length && res.seq !== undefined && res.seq < projected.lastSeq) {
+    if (!ownerUserId && events.length && res.seq !== undefined && res.seq < projected.lastSeq) {
       // Replay only onto rows missing from the live projection. An isolated
       // reducer avoids counting usage, queue or notifications a second time.
-      const local = new Set(projected.turnsByThread[threadId]?.map(t => t.id))
+      const local = new Set(targetState.turnsByThread[threadId]?.map(t => t.id))
       const replay = createEmptyState()
       replay.turnsByThread[threadId] = turns.filter(t => !local.has(t.id)).map(prepareTurnView)
       for (const event of events) {
@@ -324,13 +357,13 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       }
       if (pendingSends.size === 0) poppedQueueIds.clear()
     }
-    applyThreadHistory(projected, threadId, turns, res.seq ?? 0, pendingSends, newerTurns, Boolean(res.hasMore))
+    applyThreadHistory(targetState, threadId, turns, res.seq ?? 0, pendingSends, newerTurns, Boolean(res.hasMore))
     // Switch with the first page already in place so the scroll watcher
     // pins the branch point on its first render, without an empty frame.
     if (opts.waitForHistory) activateThread(threadId, opts.persist)
-    pruneThreadCache(threadId)
+    if (!ownerUserId) pruneThreadCache(threadId)
     const th = threadById.value.get(threadId)
-    if (th?.agentId) {
+    if (th?.agentId && !ownerUserId) {
       void deps.loadAgentMeta(th.agentId)
     }
   }
@@ -346,8 +379,11 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     loadingEarlierThreadId.value = threadId
     const epoch = deps.sessionEpoch.value
     const current = () => loadingEarlier === request && epoch === deps.sessionEpoch.value && activeThreadId.value === threadId
+    const ownerUserId = ownerUserIdForThread(threadId)
+    const targetState = ownerUserId ? sharedState : projected
     try {
       const params = new URLSearchParams({ id: threadId, before, limit: String(historyPageSize) })
+      if (ownerUserId) params.set('ownerUserId', String(ownerUserId))
       const res = await apiGet<HistoryPage>(`/api/query/thread?${params}`, { signal: request.controller.signal })
       if (!current()) return false
       if (!Array.isArray(res.turns) || (res.hasMore && (!res.before || res.before === before))) {
@@ -355,7 +391,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       }
       const older = res.turns.filter((turn) => !request.deleted.has(turn.id))
       beforeInsert?.()
-      prependThreadHistory(projected, threadId, older)
+      prependThreadHistory(targetState, threadId, older)
       earlierCursor.value[threadId] = res.hasMore ? res.before || '' : ''
       return true
     } catch (e: unknown) {
@@ -382,7 +418,13 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const th = threadById.value.get(threadId)
     if (!th) return
     deps.closeSpoke()
-    if (th.workspaceId && th.workspaceId !== deps.activeWorkspaceId.value) {
+    if (!deps.isOwnThread(th) && th.ownerUserId) {
+      const key = sharedWsKey(th.ownerUserId, th.workspaceId)
+      if (deps.sharedWorkspaceByKey.value[key] && deps.activeWorkspaceId.value !== key) {
+        deps.activeWorkspaceId.value = key
+        saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: key })
+      }
+    } else if (th.workspaceId && th.workspaceId !== deps.activeWorkspaceId.value) {
       deps.activeWorkspaceId.value = th.workspaceId
       saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: th.workspaceId })
     }
@@ -431,10 +473,27 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     deps.clearError()
     const epoch = deps.sessionEpoch.value
     try {
-      const wsId =
-        opts.workspaceId ||
-        deps.railFilterWorkspaceId.value ||
-        (await deps.ensureScratchWorkspace())
+      let targetOwnerUserId: number | undefined
+      let targetSharedWs: SharedWorkspaceView | undefined
+      let wsId = opts.workspaceId || deps.railFilterWorkspaceId.value || ''
+      if (wsId === SHARED_THREADS_FILTER_KEY) {
+        wsId = ''
+      } else {
+        const parsedShared = parseSharedWsKey(wsId)
+        if (parsedShared) {
+          const sharedWs = deps.sharedWorkspaceByKey.value[wsId]
+          if (sharedWs && sharedWs.sharePermission === 'collaborate') {
+            targetOwnerUserId = parsedShared.ownerUserId
+            targetSharedWs = sharedWs
+            wsId = parsedShared.workspaceId
+          } else {
+            wsId = ''
+          }
+        }
+      }
+      if (!wsId) {
+        wsId = await deps.ensureScratchWorkspace()
+      }
       if (epoch !== deps.sessionEpoch.value) return ''
       const prefs = loadUserPrefs(deps.prefUsername())
       const preferredAgent =
@@ -460,6 +519,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
           : (fromDraft && deps.draftThinkingEffort.value) || ag?.defaultEffort || ''
 
       const res = await dispatchCommand<{ thread?: ThreadView; seq?: number }>('thread.create', {
+        ...(targetOwnerUserId ? { ownerUserId: targetOwnerUserId } : {}),
         workspaceId: wsId,
         kind: opts.kind || 'direct',
         title: opts.title || (opts.kind === 'group' ? tr("多智能体协作组") : tr("新对话")),
@@ -490,13 +550,31 @@ export function createThreadModule(deps: ThreadModuleDeps) {
           deps.draftFastMode.value = undefined
           deps.draftThinkingEffort.value = ''
         }
-        const created = upsertThreadLocally(projected, res.thread)
-        if (!Object.prototype.hasOwnProperty.call(projected.turnsByThread, created.id)) {
-          projected.turnsByThread[created.id] = []
+        const targetState = targetOwnerUserId ? sharedState : projected
+        const created = upsertThreadLocally(targetState, {
+          ...res.thread,
+          ...(targetOwnerUserId && targetSharedWs
+            ? {
+                ownerUserId: targetOwnerUserId,
+                ownerUsername: targetSharedWs.ownerUsername,
+                ownerName: targetSharedWs.ownerName,
+                workspaceName: targetSharedWs.name,
+                sharePermission: 'collaborate' as const,
+                shareSource: 'workspace',
+                isShared: true,
+                sharedWith: targetSharedWs.sharedWith,
+              }
+            : {}),
+        })
+        if (!targetOwnerUserId && created.id && created.workspaceId) {
+          deps.onOwnThreadCreated?.(created.id, created.workspaceId)
         }
-        const knownSeq = Math.max(res.seq || 0, projected.lastSeq || 0)
-        if (knownSeq > (projected.hydratedSeqByThread[created.id] || 0)) {
-          projected.hydratedSeqByThread[created.id] = knownSeq
+        if (!Object.prototype.hasOwnProperty.call(targetState.turnsByThread, created.id)) {
+          targetState.turnsByThread[created.id] = []
+        }
+        const knownSeq = Math.max(res.seq || 0, targetOwnerUserId ? 0 : (projected.lastSeq || 0))
+        if (knownSeq > (targetState.hydratedSeqByThread[created.id] || 0)) {
+          targetState.hydratedSeqByThread[created.id] = knownSeq
         }
         // Keep the committed thread, but never steal a newer navigation or
         // send the awaiting caller's prompt into the newly selected thread.
@@ -504,23 +582,24 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         if (!preservedSpoke) {
           deps.closeSpoke()
         }
-        if (wsId && wsId !== deps.activeWorkspaceId.value) {
-          deps.activeWorkspaceId.value = wsId
-          saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
+        const activeWsTarget = targetOwnerUserId ? sharedWsKey(targetOwnerUserId, wsId) : wsId
+        if (activeWsTarget && activeWsTarget !== deps.activeWorkspaceId.value) {
+          deps.activeWorkspaceId.value = activeWsTarget
+          saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: activeWsTarget })
         }
         // Cancel any in-flight fetch of a previous heavy thread and switch instantly without
         // issuing a redundant empty GET /api/query/thread round-trip.
         cancelHistory()
         threadLoadError.value = ''
         activeThreadId.value = created.id
-        if (opts.persistSelection !== false && wsId) {
+        if (opts.persistSelection !== false && activeWsTarget) {
           saveUserPrefs(deps.prefUsername(), {
-            activeWorkspaceId: deps.activeWorkspaceId.value || wsId,
-            activeThreadByWorkspace: { [wsId]: created.id },
+            activeWorkspaceId: deps.activeWorkspaceId.value || activeWsTarget,
+            activeThreadByWorkspace: { [activeWsTarget]: created.id },
           })
         }
-        pruneThreadCache(created.id)
-        if (created.agentId) {
+        if (!targetOwnerUserId) pruneThreadCache(created.id)
+        if (created.agentId && !targetOwnerUserId) {
           void deps.loadAgentMeta(created.agentId)
         }
         return created.id
@@ -543,57 +622,86 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     if (epoch !== deps.sessionEpoch.value) return
     if (!tid) throw new Error(tr("创建对话失败"))
 
+    const th = threadById.value.get(tid)
+    const ownerUserId = th && !deps.isOwnThread(th) ? th.ownerUserId : undefined
+    const targetState = ownerUserId ? sharedState : projected
+    const sharedMode = Boolean(ownerUserId || deps.isThreadActivelyShared(th))
+    const humanOnlyOptimistic = sharedMode && !EXPLICIT_MENTION_RE.test(trimmed)
+
     // Reuse an uncertain send's ID only for its immediate, unchanged retry.
     const clientId = retry?.threadId === tid && retry.content === trimmed && retry.interrupt === interrupt
       ? retry.clientId
       : makeClientId()
     retry = undefined
     onClientId?.(clientId)
-    const user = deps.prefUsername() || 'user'
-    const optimisticQueued = Boolean(threadById.value.get(tid)?.running)
+    const me = deps.getCurrentUser()
+    const user = me?.username || deps.prefUsername() || 'user'
+    const senderName = me?.displayName || user
+    const optimisticQueued = !humanOnlyOptimistic && Boolean(th?.running)
 
     // A resync may replace the thread object while the request is in flight.
     // Resolve the current lists for both the optimistic insert and the receipt.
     let inserted = false
-    function insert(queued: boolean, id: string) {
+    function insert(queued: boolean, id: string, humanOnly?: boolean) {
       if (queued) {
-        if (poppedQueueIds.has(id) || projected.turnsByThread[tid]?.some((turn) => turn.id === id)) return
+        if (poppedQueueIds.has(id) || targetState.turnsByThread[tid]?.some((turn) => turn.id === id)) return
         const thread = threadById.value.get(tid)
         if (!thread) return
         thread.queue ||= []
         const queue = thread.queue
         if (queue.some((item) => item.id === id)) return
-        const item = { id, content: trimmed }
+        const item = {
+          id,
+          content: trimmed,
+          ...(me?.id ? { senderUserId: me.id, senderUsername: user, senderName } : {}),
+        }
         if (interrupt) queue.unshift(item)
         else queue.push(item)
         inserted = true
         return
       }
-      const turns = (projected.turnsByThread[tid] ||= [])
+      const turns = (targetState.turnsByThread[tid] ||= [])
       if (turns.some((turn) => turn.id === id)) return
       turns.push({
-        id, threadId: tid, role: 'user', actorId: user, content: trimmed,
-        hasContent: true, hasThinking: false, status: 'done', createdAt: new Date().toISOString(),
+        id,
+        threadId: tid,
+        role: 'user',
+        actorId: user,
+        ...(me?.id ? { senderUserId: me.id, senderUsername: user, senderName } : {}),
+        ...(humanOnly ? { humanOnly: true } : {}),
+        content: trimmed,
+        hasContent: true,
+        hasThinking: false,
+        status: 'done',
+        createdAt: new Date().toISOString(),
       })
       inserted = true
     }
 
     function removeOptimistic() {
       if (!inserted) return
-      const list = optimisticQueued ? threadById.value.get(tid)?.queue : projected.turnsByThread[tid]
+      const list = optimisticQueued ? threadById.value.get(tid)?.queue : targetState.turnsByThread[tid]
       const index = list?.findIndex((item) => item.id === clientId) ?? -1
       if (list && index >= 0) list.splice(index, 1)
     }
 
     pendingSends.add(clientId)
     try {
-      insert(optimisticQueued, clientId)
+      insert(optimisticQueued, clientId, humanOnlyOptimistic)
       const receipt = await dispatchCommand<{
         queued?: boolean
+        humanOnly?: boolean
         duplicate?: boolean
         turnId?: string
         queueItemId?: string
-      }>('thread.send', { threadId: tid, content: trimmed, interrupt, clientId, ...(retryTurnId ? { retryTurnId } : {}) })
+      }>('thread.send', {
+        ...(ownerUserId ? { ownerUserId } : {}),
+        threadId: tid,
+        content: trimmed,
+        interrupt,
+        clientId,
+        ...(retryTurnId ? { retryTurnId } : {}),
+      })
 
       if (epoch !== deps.sessionEpoch.value) return
       if (typeof receipt?.queued !== 'boolean' || !pendingSends.has(clientId)) return
@@ -601,7 +709,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         // It may already have left the queue or been deleted on another device.
         pendingSends.delete(clientId)
         removeOptimistic()
-        await deps.resync()
+        if (!ownerUserId) await deps.resync()
         return
       }
       const id = (receipt.queued ? receipt.queueItemId : receipt.turnId) || clientId
@@ -611,7 +719,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       }
       // Resync may have replaced the optimistic queue even when the ID matches.
       if (receipt.queued || changed) {
-        insert(receipt.queued, id)
+        insert(receipt.queued, id, receipt.humanOnly)
       }
     } catch (e: unknown) {
       if (epoch !== deps.sessionEpoch.value || !pendingSends.has(clientId)) return
@@ -712,8 +820,13 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     if (!threadId || !trimmed) return
     deps.clearError()
     const epoch = deps.sessionEpoch.value
+    const ownerUserId = ownerUserIdForThread(threadId)
     try {
-      await dispatchCommand('thread.update', { threadId, title: trimmed })
+      await dispatchCommand('thread.update', {
+        ...(ownerUserId ? { ownerUserId } : {}),
+        threadId,
+        title: trimmed,
+      })
     } catch (e: unknown) {
       if (epoch !== deps.sessionEpoch.value) return
       deps.setError((e instanceof Error ? e.message : '') || tr("重命名失败"))

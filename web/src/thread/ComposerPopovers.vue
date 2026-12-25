@@ -14,6 +14,7 @@ const props = defineProps<{
   openMenu: ComposerOpenMenu
   isMobile: boolean
   isGroupThread: boolean
+  isSharedThread?: boolean
   groupMembers?: string[]
   scratchCount?: number
   agents: Agent[]
@@ -31,6 +32,8 @@ const props = defineProps<{
   refreshPulse: boolean
   modelMenuStyle: Record<string, string>
   uploading: boolean
+  canUpload?: boolean
+  hideUpload?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -55,7 +58,7 @@ const groupMemberAgents = computed(() => {
 })
 
 const showMobileMentionTile = computed(
-  () => props.agents.length > 1 && (!props.isGroupThread || groupMemberAgents.value.length === 0),
+  () => (props.agents.length > 1 || Boolean(props.isSharedThread)) && (!props.isGroupThread || groupMemberAgents.value.length === 0),
 )
 
 const modelQuery = ref('')
@@ -242,6 +245,7 @@ const isEffortVisualDefault = computed(
     :agent="currentAgent"
     :model="currentModelValue"
     :mobile="isMobile && openMenu === 'mobile-tools'"
+    :can-upload="canUpload"
     @upload="emit('triggerUpload')"
     @close="emit('close')"
     @keydown.stop.esc="emit('close')"
@@ -249,9 +253,10 @@ const isEffortVisualDefault = computed(
     <template #top>
       <div class="mobile-actions-grid">
         <button
+          v-if="!hideUpload"
           type="button"
           class="mobile-act-tile"
-          :disabled="uploading"
+          :disabled="uploading || canUpload === false"
           @click="emit('triggerUpload')"
         >
           <Loader2 v-if="uploading" :size="15" class="spin" />

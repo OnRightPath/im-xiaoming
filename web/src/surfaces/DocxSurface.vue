@@ -34,12 +34,14 @@ const props = withDefaults(
     rawUrl?: string
     previewUrl?: string
     readOnly?: boolean
+    ownerUserId?: number
   }>(),
   {
     documentModel: null,
     rawUrl: '',
     previewUrl: '',
     readOnly: false,
+    ownerUserId: undefined,
   },
 )
 
@@ -302,6 +304,7 @@ async function updateDocument(command: string, changes: Record<string, unknown>,
     const res = await dispatchCommand<{ document: any }>(command, {
       workspaceId: props.workspaceId,
       path: props.filePath,
+      ...(props.ownerUserId ? { ownerUserId: props.ownerUserId } : {}),
       ...changes,
     })
     if (generation !== documentGeneration) return

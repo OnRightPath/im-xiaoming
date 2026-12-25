@@ -14,6 +14,7 @@ import (
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/store"
 )
 
 const (
@@ -71,20 +72,22 @@ func (r *Runtime) IsThreadActive(userID int64, threadID string) bool {
 }
 
 // PrioritizeQueuedMessage moves itemID to the front of threadID's queue under the
-// per-thread queue lock. When interrupt is true, it captures the exact outgoing
-// activeRun while holding the lock and cancels it only if that run is still active,
-// preventing cancellation of a newly promoted message.
+// per-thread queue lock.
 func (r *Runtime) PrioritizeQueuedMessage(tc *tenant.Context, threadID, itemID string, interrupt bool) (uint64, bool, error) {
+	return r.PrioritizeQueuedMessageForOwner(tc.UserID, tc, threadID, itemID, interrupt)
+}
+
+func (r *Runtime) PrioritizeQueuedMessageForOwner(ownerUserID int64, tc *tenant.Context, threadID, itemID string, interrupt bool) (uint64, bool, error) {
 	threadID = strings.TrimSpace(threadID)
 	itemID = strings.TrimSpace(itemID)
 	if threadID == "" || itemID == "" {
 		return 0, false, fmt.Errorf("%w: threadId and itemId required", policy.ErrInvalidInput)
 	}
-	key := runKey(tc.UserID, threadID)
+	key := runKey(ownerUserID, threadID)
 	unlock := r.lockThreadQueue(key)
 	defer unlock()
 
-	st, err := r.proj.StateFor(tc.UserID)
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -95,6 +98,9 @@ func (r *Runtime) PrioritizeQueuedMessage(tc *tenant.Context, threadID, itemID s
 	found := false
 	for _, item := range th.Queue {
 		if item.ID == itemID {
+			if ownerUserID != tc.UserID && item.SenderUserID != tc.UserID {
+				return 0, false, tenant.ErrForbidden
+			}
 			found = true
 			break
 		}
@@ -107,17 +113,17 @@ func (r *Runtime) PrioritizeQueuedMessage(tc *tenant.Context, threadID, itemID s
 	target := r.active[key]
 	r.mu.Unlock()
 
-	ev, err := r.journal.Append(tc, journal.EventTurnQueuePrioritized, th.WorkspaceID, threadID, "", tc.Username, map[string]string{
+	ev, err := r.journal.AppendForUser(ownerUserID, journal.EventTurnQueuePrioritized, th.WorkspaceID, threadID, "", tc.Username, map[string]string{
 		"id": itemID,
 	})
 	if err != nil {
 		return 0, false, err
 	}
 	if interrupt && target != nil {
-		r.cancelRunIfActive(tc.UserID, threadID, target)
+		r.cancelRunIfActive(ownerUserID, threadID, target)
 	}
 	if target == nil {
-		r.kickStrandedQueueLocked(tc, th)
+		r.kickStrandedQueueLocked(ownerUserID, tc, th)
 	}
 	return ev.Seq, false, nil
 }
@@ -125,16 +131,20 @@ func (r *Runtime) PrioritizeQueuedMessage(tc *tenant.Context, threadID, itemID s
 // RemoveQueuedMessage removes itemID from threadID's queue atomically under the
 // per-thread queue lock so an already-removed item can never be promoted or executed.
 func (r *Runtime) RemoveQueuedMessage(tc *tenant.Context, threadID, itemID string) (uint64, bool, error) {
+	return r.RemoveQueuedMessageForOwner(tc.UserID, tc, threadID, itemID)
+}
+
+func (r *Runtime) RemoveQueuedMessageForOwner(ownerUserID int64, tc *tenant.Context, threadID, itemID string) (uint64, bool, error) {
 	threadID = strings.TrimSpace(threadID)
 	itemID = strings.TrimSpace(itemID)
 	if threadID == "" || itemID == "" {
 		return 0, false, fmt.Errorf("%w: threadId and itemId required", policy.ErrInvalidInput)
 	}
-	key := runKey(tc.UserID, threadID)
+	key := runKey(ownerUserID, threadID)
 	unlock := r.lockThreadQueue(key)
 	defer unlock()
 
-	st, err := r.proj.StateFor(tc.UserID)
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -145,6 +155,9 @@ func (r *Runtime) RemoveQueuedMessage(tc *tenant.Context, threadID, itemID strin
 	found := false
 	for _, item := range th.Queue {
 		if item.ID == itemID {
+			if ownerUserID != tc.UserID && item.SenderUserID != tc.UserID {
+				return 0, false, tenant.ErrForbidden
+			}
 			found = true
 			break
 		}
@@ -152,14 +165,14 @@ func (r *Runtime) RemoveQueuedMessage(tc *tenant.Context, threadID, itemID strin
 	if !found {
 		return 0, false, nil
 	}
-	ev, err := r.journal.Append(tc, journal.EventTurnQueuePopped, th.WorkspaceID, threadID, "", tc.Username, map[string]string{
+	ev, err := r.journal.AppendForUser(ownerUserID, journal.EventTurnQueuePopped, th.WorkspaceID, threadID, "", tc.Username, map[string]string{
 		"id": itemID,
 	})
 	if err != nil {
 		return 0, false, err
 	}
 	if len(th.Queue) > 1 && th.Queue[0].ID == itemID {
-		r.kickStrandedQueueLocked(tc, th)
+		r.kickStrandedQueueLocked(ownerUserID, tc, th)
 	}
 	return ev.Seq, true, nil
 }
@@ -189,7 +202,7 @@ func (r *Runtime) ConfirmQueuedDirectory(tc *tenant.Context, threadID, accessID,
 			return err
 		}
 		seq = event.Seq
-		r.kickStrandedQueueLocked(fresh, thread)
+		r.kickStrandedQueueLocked(tc.UserID, fresh, thread)
 		return nil
 	})
 	return seq, err
@@ -198,15 +211,19 @@ func (r *Runtime) ConfirmQueuedDirectory(tc *tenant.Context, threadID, accessID,
 // ClearQueuedMessages clears all queued messages on threadID atomically under the
 // per-thread queue lock so cleared items can never be promoted or executed.
 func (r *Runtime) ClearQueuedMessages(tc *tenant.Context, threadID string) (uint64, int, error) {
+	return r.ClearQueuedMessagesForOwner(tc.UserID, tc, threadID)
+}
+
+func (r *Runtime) ClearQueuedMessagesForOwner(ownerUserID int64, tc *tenant.Context, threadID string) (uint64, int, error) {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" {
 		return 0, 0, fmt.Errorf("%w: threadId required", policy.ErrInvalidInput)
 	}
-	key := runKey(tc.UserID, threadID)
+	key := runKey(ownerUserID, threadID)
 	unlock := r.lockThreadQueue(key)
 	defer unlock()
 
-	st, err := r.proj.StateFor(tc.UserID)
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -217,8 +234,37 @@ func (r *Runtime) ClearQueuedMessages(tc *tenant.Context, threadID string) (uint
 	if len(th.Queue) == 0 {
 		return 0, 0, nil
 	}
+	if ownerUserID != tc.UserID {
+		// Collaborators may only clear their own queued items.
+		var kept []projection.QueueItem
+		var removedItems []projection.QueueItem
+		for _, item := range th.Queue {
+			if item.SenderUserID == tc.UserID {
+				removedItems = append(removedItems, item)
+			} else {
+				kept = append(kept, item)
+			}
+		}
+		if len(removedItems) == 0 {
+			return 0, 0, nil
+		}
+		var ev journal.Event
+		if len(kept) == 0 {
+			ev, err = r.journal.AppendForUser(ownerUserID, journal.EventTurnQueueCleared, th.WorkspaceID, threadID, "", tc.Username, map[string]any{})
+		} else {
+			ev, err = r.journal.AppendForUser(ownerUserID, journal.EventTurnQueueRevised, th.WorkspaceID, threadID, "", tc.Username, map[string]any{"items": kept})
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		undoKey := fmt.Sprintf("%s:u%d", key, tc.UserID)
+		undo := &clearedQueue{seq: ev.Seq, items: removedItems, workspace: th.WorkspaceID}
+		r.queueUndo.Store(undoKey, undo)
+		time.AfterFunc(30*time.Second, func() { r.queueUndo.CompareAndDelete(undoKey, undo) })
+		return ev.Seq, len(removedItems), nil
+	}
 	cleared := len(th.Queue)
-	ev, err := r.journal.Append(tc, journal.EventTurnQueueCleared, th.WorkspaceID, threadID, "", tc.Username, map[string]any{})
+	ev, err := r.journal.AppendForUser(ownerUserID, journal.EventTurnQueueCleared, th.WorkspaceID, threadID, "", tc.Username, map[string]any{})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -237,15 +283,23 @@ type clearedQueue struct {
 // Restore while the queue worker is still running. Once idle, hand the text
 // back for review instead of starting an unexpected new run.
 func (r *Runtime) UndoClear(tc *tenant.Context, threadID string, seq uint64) ([]projection.QueueItem, error) {
-	key := runKey(tc.UserID, threadID)
+	return r.UndoClearForOwner(tc.UserID, tc, threadID, seq)
+}
+
+func (r *Runtime) UndoClearForOwner(ownerUserID int64, tc *tenant.Context, threadID string, seq uint64) ([]projection.QueueItem, error) {
+	key := runKey(ownerUserID, threadID)
+	undoKey := key
+	if ownerUserID != tc.UserID {
+		undoKey = fmt.Sprintf("%s:u%d", key, tc.UserID)
+	}
 	unlock := r.lockThreadQueue(key)
 	defer unlock()
-	value, ok := r.queueUndo.Load(key)
+	value, ok := r.queueUndo.Load(undoKey)
 	if !ok || value.(*clearedQueue).seq != seq {
 		return nil, fmt.Errorf("%w: expired undo", policy.ErrInvalidInput)
 	}
 	old := value.(*clearedQueue)
-	st, err := r.proj.StateFor(tc.UserID)
+	st, err := r.proj.StateFor(ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -253,10 +307,12 @@ func (r *Runtime) UndoClear(tc *tenant.Context, threadID string, seq uint64) ([]
 	if !ok || th.WorkspaceID != old.workspace {
 		return nil, policy.ErrNotFound
 	}
-	if !r.queueUndo.CompareAndDelete(key, old) {
+	if !r.queueUndo.CompareAndDelete(undoKey, old) {
 		return nil, policy.ErrInvalidInput
 	}
-	if !r.IsThreadActive(tc.UserID, threadID) || len(th.Queue) != 0 || th.Archived {
+	// Collaborators may restore their own items even if another user has an item queued;
+	// own-tenant clears preserve the original empty-queue check.
+	if !r.IsThreadActive(ownerUserID, threadID) || (ownerUserID == tc.UserID && len(th.Queue) != 0) || th.Archived {
 		return old.items, nil
 	}
 	var batch []journal.BatchEvent
@@ -267,7 +323,7 @@ func (r *Runtime) UndoClear(tc *tenant.Context, threadID string, seq uint64) ([]
 		}
 		batch = append(batch, journal.BatchEvent{Kind: journal.EventTurnQueued, WorkspaceID: th.WorkspaceID, ThreadID: threadID, ActorID: tc.Username, Payload: it})
 	}
-	if _, err = r.journal.AppendBatchForUser(tc.UserID, batch); err != nil {
+	if _, err = r.journal.AppendBatchForUser(ownerUserID, batch); err != nil {
 		return old.items, nil
 	}
 	return nil, nil
@@ -296,6 +352,10 @@ func (r *Runtime) commitSend(userID int64, item projection.QueueItem, events []j
 }
 
 func (r *Runtime) enqueue(tc *tenant.Context, th *projection.ThreadView, item projection.QueueItem, interrupt bool) (SendResult, error) {
+	return r.enqueueForOwner(tc.UserID, tc, th, item, interrupt)
+}
+
+func (r *Runtime) enqueueForOwner(ownerUserID int64, tc *tenant.Context, th *projection.ThreadView, item projection.QueueItem, interrupt bool) (SendResult, error) {
 	events := []journal.BatchEvent{{
 		Kind: journal.EventTurnQueued, WorkspaceID: th.WorkspaceID, ThreadID: th.ID,
 		ActorID: tc.Username, Payload: item,
@@ -312,12 +372,13 @@ func (r *Runtime) enqueue(tc *tenant.Context, th *projection.ThreadView, item pr
 			ActorID: tc.Username, Payload: map[string]bool{"archived": false},
 		})
 	}
-	return r.commitSend(tc.UserID, item, events)
+	return r.commitSend(ownerUserID, item, events)
 }
 
 type queuedTurn struct {
 	projection.QueueItem
 	agentID string
+	actorTC *tenant.Context
 }
 
 func (r *Runtime) retireActiveLocked(key string) {
@@ -331,7 +392,7 @@ func (r *Runtime) retireActiveLocked(key string) {
 	r.mu.Unlock()
 }
 
-func (r *Runtime) advanceActiveRunLocked(key, agentID string) context.Context {
+func (r *Runtime) advanceActiveRunLocked(key, agentID string, triggeredByUserID int64) context.Context {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if prev := r.active[key]; prev != nil {
@@ -340,16 +401,21 @@ func (r *Runtime) advanceActiveRunLocked(key, agentID string) context.Context {
 	ctx, cancel := context.WithCancel(r.closeCtx)
 	// Allocate a distinct activeRun per promoted prompt so identity-checked cancellations
 	// targeting the outgoing run can never cancel the newly promoted message.
-	r.active[key] = &activeRun{cancel: cancel, agentID: agentID}
+	r.active[key] = &activeRun{cancel: cancel, agentID: agentID, triggeredByUserID: triggeredByUserID}
 	return ctx
+}
+
+func (r *Runtime) nextQueuedPrompt(tc *tenant.Context, threadID string) (context.Context, queuedTurn) {
+	ctx, next, _ := r.nextQueuedPromptForOwner(tc.UserID, tc, threadID)
+	return ctx, next
 }
 
 // The current worker either claims the next prompt or retires while sends to
 // this thread are excluded. Transient dequeue failures are retried with bounded
 // ctx-aware backoff (releasing the per-thread lock between attempts) before retiring.
 // A nil context tells the worker to exit.
-func (r *Runtime) nextQueuedPrompt(tc *tenant.Context, threadID string) (context.Context, queuedTurn) {
-	key := runKey(tc.UserID, threadID)
+func (r *Runtime) nextQueuedPromptForOwner(ownerUserID int64, fallbackTC *tenant.Context, threadID string) (context.Context, queuedTurn, *tenant.Context) {
+	key := runKey(ownerUserID, threadID)
 	maxRetries := r.dequeueMaxRetries
 	if maxRetries <= 0 {
 		maxRetries = defaultDequeueMaxRetries
@@ -365,26 +431,30 @@ func (r *Runtime) nextQueuedPrompt(tc *tenant.Context, threadID string) (context
 		if r.closeCtx.Err() != nil {
 			r.retireActiveLocked(key)
 			unlock()
-			return nil, queuedTurn{}
+			return nil, queuedTurn{}, nil
 		}
 
-		next, ok, err := r.dequeue(tc, threadID)
+		next, ok, err := r.dequeueForOwner(ownerUserID, fallbackTC, threadID)
 		if err == nil {
 			if !ok {
 				r.retireActiveLocked(key)
 				unlock()
-				return nil, queuedTurn{}
+				return nil, queuedTurn{}, nil
 			}
-			ctx := r.advanceActiveRunLocked(key, next.agentID)
+			actorTC := next.actorTC
+			if actorTC == nil {
+				actorTC = fallbackTC
+			}
+			ctx := r.advanceActiveRunLocked(key, next.agentID, actorTC.UserID)
 			unlock()
-			return ctx, next
+			return ctx, next, actorTC
 		}
 
-		slog.Error("failed to drain thread queue", "userID", tc.UserID, "threadID", threadID, "attempt", attempt+1, "err", err)
+		slog.Error("failed to drain thread queue", "ownerUserID", ownerUserID, "threadID", threadID, "attempt", attempt+1, "err", err)
 		if attempt >= maxRetries {
 			r.retireActiveLocked(key)
 			unlock()
-			return nil, queuedTurn{}
+			return nil, queuedTurn{}, nil
 		}
 		// Release the queue lock before sleeping so sends/remove/clear are not blocked
 		// during transient backoff, while keeping r.active[key] live so new sends do not
@@ -398,7 +468,7 @@ func (r *Runtime) nextQueuedPrompt(tc *tenant.Context, threadID string) (context
 			unlock = r.lockThreadQueue(key)
 			r.retireActiveLocked(key)
 			unlock()
-			return nil, queuedTurn{}
+			return nil, queuedTurn{}, nil
 		case <-timer.C:
 		}
 		backoff *= 2
@@ -408,60 +478,112 @@ func (r *Runtime) nextQueuedPrompt(tc *tenant.Context, threadID string) (context
 	}
 }
 
-// Move the oldest queued message into history before giving it to an agent.
 func (r *Runtime) dequeue(tc *tenant.Context, threadID string) (queuedTurn, bool, error) {
-	st, err := r.proj.StateFor(tc.UserID)
-	if err != nil {
-		return queuedTurn{}, false, err
+	return r.dequeueForOwner(tc.UserID, tc, threadID)
+}
+
+// Move the oldest queued message into history before giving it to an agent.
+// For cross-tenant queued items, reloads the sender's tenant context and re-verifies
+// collaborate permission; items from revoked/disabled collaborators are popped & skipped.
+func (r *Runtime) dequeueForOwner(ownerUserID int64, fallbackTC *tenant.Context, threadID string) (queuedTurn, bool, error) {
+	for {
+		st, err := r.proj.StateFor(ownerUserID)
+		if err != nil {
+			return queuedTurn{}, false, err
+		}
+		th, ok := st.GetThread(threadID)
+		if !ok || len(th.Queue) == 0 {
+			return queuedTurn{}, false, nil
+		}
+		next := th.Queue[0]
+		if next.AccessID == "" && directoryID(th, next.IsolatedTargets) != "" {
+			return queuedTurn{}, false, nil
+		}
+		if hook := r.beforeDequeueCommit; hook != nil {
+			hook(threadID, next.ID)
+		}
+
+		senderID := next.SenderUserID
+		if senderID == 0 {
+			senderID = ownerUserID
+		}
+		var actorTC *tenant.Context
+		var revoked bool
+		if senderID != ownerUserID {
+			if fallbackTC != nil && fallbackTC.UserID == senderID {
+				actorTC, err = r.refreshTenantContext(fallbackTC)
+			} else {
+				actorTC, err = r.loadTenantContext(senderID)
+			}
+			revoked = err != nil
+			if !revoked {
+				if perm := r.effectiveSharedThreadPermission(ownerUserID, st, th, senderID); perm != store.SharePermissionCollaborate {
+					revoked = true
+				}
+			}
+			if revoked {
+				// Drop revoked/disabled collaborator's queued item without running an agent, then continue draining.
+				_, popErr := r.journal.AppendForUser(ownerUserID, journal.EventTurnQueuePopped, th.WorkspaceID, threadID, "", "system", map[string]string{"id": next.ID})
+				if popErr != nil {
+					return queuedTurn{}, false, popErr
+				}
+				continue
+			}
+		} else {
+			if fallbackTC != nil && fallbackTC.UserID == ownerUserID {
+				actorTC = fallbackTC
+			} else {
+				loaded, loadErr := r.loadTenantContext(ownerUserID)
+				if loadErr != nil {
+					// Owner is disabled/deleted: never impersonate using a collaborator's fallbackTC.
+					return queuedTurn{}, false, nil
+				}
+				actorTC = loaded
+			}
+		}
+
+		actorName := actorTC.Username
+		if actorName == "" {
+			actorName = next.SenderUsername
+		}
+		events := []journal.BatchEvent{
+			{Kind: journal.EventTurnQueuePopped, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
+				ActorID: actorName, Payload: map[string]string{"id": next.ID}},
+			{Kind: journal.EventTurnUserMessage, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
+				TurnID: next.ID, ActorID: actorName, Payload: next.UserMessage()},
+		}
+		if th.Archived {
+			events = append(events, journal.BatchEvent{
+				Kind: journal.EventThreadUpdated, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
+				ActorID: actorName, Payload: map[string]bool{"archived": false},
+			})
+		}
+		_, err = r.journal.AppendBatchForUser(ownerUserID, events)
+		if err != nil {
+			return queuedTurn{}, false, err
+		}
+		return queuedTurn{QueueItem: next, agentID: th.AgentID, actorTC: actorTC}, true, nil
 	}
-	th, ok := st.GetThread(threadID)
-	if !ok || len(th.Queue) == 0 {
-		return queuedTurn{}, false, nil
-	}
-	next := th.Queue[0]
-	if next.AccessID == "" && directoryID(th, next.IsolatedTargets) != "" {
-		return queuedTurn{}, false, nil
-	}
-	if hook := r.beforeDequeueCommit; hook != nil {
-		hook(threadID, next.ID)
-	}
-	events := []journal.BatchEvent{
-		{Kind: journal.EventTurnQueuePopped, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
-			ActorID: tc.Username, Payload: map[string]string{"id": next.ID}},
-		{Kind: journal.EventTurnUserMessage, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
-			TurnID: next.ID, ActorID: tc.Username, Payload: next.UserMessage()},
-	}
-	if th.Archived {
-		events = append(events, journal.BatchEvent{
-			Kind: journal.EventThreadUpdated, WorkspaceID: th.WorkspaceID, ThreadID: threadID,
-			ActorID: tc.Username, Payload: map[string]bool{"archived": false},
-		})
-	}
-	_, err = r.journal.AppendBatchForUser(tc.UserID, events)
-	if err != nil {
-		return queuedTurn{}, false, err
-	}
-	return queuedTurn{QueueItem: next, agentID: th.AgentID}, true, nil
 }
 
 // kickStrandedQueueLocked starts a draining worker if th has persisted unpromoted
 // queue items and no worker is active. Caller must hold lockThreadQueue(key).
-func (r *Runtime) kickStrandedQueueLocked(tc *tenant.Context, th *projection.ThreadView) bool {
+func (r *Runtime) kickStrandedQueueLocked(ownerUserID int64, tc *tenant.Context, th *projection.ThreadView) bool {
 	if th == nil || len(th.Queue) == 0 || r.transport == nil {
 		return false
 	}
-	key := runKey(tc.UserID, th.ID)
+	key := runKey(ownerUserID, th.ID)
 	r.mu.Lock()
 	if r.closed || r.active[key] != nil {
 		r.mu.Unlock()
 		return false
 	}
 	ctx, cancel := context.WithCancel(r.closeCtx)
-	r.active[key] = &activeRun{cancel: cancel, agentID: th.AgentID}
+	r.active[key] = &activeRun{cancel: cancel, agentID: th.AgentID, triggeredByUserID: tc.UserID}
 	r.wg.Add(1)
 	r.mu.Unlock()
 
-	go r.runThreadLoop(ctx, tc, th.ID, projection.QueueItem{}, nil)
+	go r.runThreadLoop(ctx, ownerUserID, tc, th.ID, projection.QueueItem{}, nil)
 	return true
 }
 
@@ -499,7 +621,7 @@ func (r *Runtime) resumeQueuedThread(tc *tenant.Context, threadID string) (bool,
 	if !ok || len(th.Queue) == 0 {
 		return false, nil
 	}
-	return r.kickStrandedQueueLocked(tc, th), nil
+	return r.kickStrandedQueueLocked(tc.UserID, tc, th), nil
 }
 
 // ResumeQueuedThreads starts draining workers for every thread belonging to tc that

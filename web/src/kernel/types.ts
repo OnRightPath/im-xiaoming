@@ -131,12 +131,79 @@ export interface IsolatedProfile {
   paused?: Pick<IsolatedProfile, 'ssh' | 'socks' | 'hosts' | 'credential'>
 }
 
+export interface FamilyMember {
+  id: number
+  username: string
+  displayName: string
+  role: 'admin' | 'user' | string
+}
+
+export type SharePermission = 'view' | 'collaborate'
+export type EffectivePermission = 'owner' | SharePermission
+
+export interface ShareRecipient {
+  userId: number
+  username: string
+  displayName: string
+  permission: SharePermission
+  viaWorkspace?: boolean
+  includeExistingThreads?: boolean
+}
+
+export interface ShareSummaryView {
+  status: 'idle' | 'generating' | 'ready' | 'error' | string
+  summary: string
+  highlights: string[]
+  sourceSeq?: number
+  editedByUser?: boolean
+  generatedAt?: string
+  updatedAt?: string
+}
+
+export interface OwnThreadShareMeta {
+  isShared: boolean
+  sharedWith: ShareRecipient[]
+  summary?: ShareSummaryView
+}
+
+export interface OwnWorkspaceShareMeta {
+  isShared: boolean
+  canShare: boolean
+  sharedWith: ShareRecipient[]
+  summary?: ShareSummaryView
+}
+
+export interface OwnSharesPayload {
+  threads: Record<string, OwnThreadShareMeta>
+  workspaces: Record<string, OwnWorkspaceShareMeta>
+}
+
 export interface WorkspaceView {
   id: string
   name: string
   path: string
   archived?: boolean
   createdAt: string
+  /** Optional shared-workspace metadata when hydrated from `bootstrap.shared`. */
+  key?: string
+  ownerUserId?: number
+  ownerUsername?: string
+  ownerName?: string
+  sharePermission?: SharePermission
+  isShared?: boolean
+  canShare?: boolean
+  sharedWith?: ShareRecipient[]
+  summary?: ShareSummaryView
+  threadOnlyShare?: boolean
+}
+
+export interface SharedWorkspaceView extends WorkspaceView {
+  ownerUserId: number
+  ownerUsername: string
+  ownerName: string
+  sharePermission: SharePermission
+  isShared: true
+  canShare: false
 }
 
 
@@ -195,6 +262,8 @@ export interface ThreadView {
   groupMembers?: string[]
   parentThreadId?: string
   forkedFromTurnId?: string
+  createdSeq?: number
+  createdByUserId?: number
   running: boolean
   lastCompletedSeq?: number
   lastCompletedAt?: string
@@ -203,6 +272,26 @@ export interface ThreadView {
   queue: QueueItem[]
   updatedAt: string
   createdAt: string
+  /** Shared-thread fields populated for recipients (and optionally owners). */
+  ownerUserId?: number
+  ownerUsername?: string
+  ownerName?: string
+  workspaceName?: string
+  sharePermission?: SharePermission
+  shareSource?: 'thread' | 'workspace' | string
+  isShared?: boolean
+  sharedWith?: ShareRecipient[]
+  summary?: ShareSummaryView
+}
+
+export interface SharedThreadView extends ThreadView {
+  ownerUserId: number
+  ownerUsername: string
+  ownerName: string
+  workspaceName?: string
+  sharePermission: SharePermission
+  shareSource: 'thread' | 'workspace' | string
+  isShared: true
 }
 
 export interface ToolView {
@@ -243,6 +332,10 @@ export interface PermissionView {
   options: PermissionOption[]
   status: 'pending' | 'approved' | 'denied' | 'cancelled' | string
   decision?: string
+  triggeredByUserId?: number
+  triggeredByName?: string
+  resolvedByUserId?: number
+  resolvedByName?: string
 }
 
 export interface AskOption {
@@ -287,6 +380,12 @@ export interface TurnView {
   role: 'user' | 'assistant' | string
   actorId: string
   actorName?: string
+  senderUserId?: number
+  senderUsername?: string
+  senderName?: string
+  humanOnly?: boolean
+  triggeredByUserId?: number
+  triggeredByName?: string
   content: string
   thinking?: string
   hasContent?: boolean
@@ -434,7 +533,7 @@ interface EventPayload {
   'thread.updated': ThreadChange
   'thread.deleted': { id?: string }
   'turn.user_message': UserMessage
-  'turn.started': Pick<TurnView, 'actorName' | 'model' | 'isolatedUserTurn'>
+  'turn.started': Pick<TurnView, 'actorName' | 'model' | 'isolatedUserTurn' | 'triggeredByUserId' | 'triggeredByName'>
   'turn.background': Record<string, unknown>
   'turn.text_delta': TextDelta
   'turn.thought_delta': TextDelta
@@ -478,6 +577,54 @@ interface EventPayload {
   'agenda.item.returned': AgendaFact
   'schedule.updated': { jobId: string, runId: string, status: string }
   '__resync__': Record<string, unknown>
+  '__shared_resync__': { ownerUserId?: number }
+  'share.granted': ShareControlPayload
+  'share.updated': ShareControlPayload
+  'share.revoked': ShareControlPayload
+  'share.summary.updated': ShareSummaryControlPayload
+}
+
+export interface ShareControlPayload {
+  targetType: 'thread' | 'workspace'
+  targetId: string
+  ownerUserId: number
+  ownerUsername?: string
+  ownerName?: string
+  targetUserId?: number
+  title?: string
+  permission?: SharePermission
+  includeExistingThreads?: boolean
+  thread?: SharedThreadView
+  workspace?: SharedWorkspaceView
+  summary?: ShareSummaryView
+  sharedWith?: ShareRecipient[]
+}
+
+export interface ShareSummaryControlPayload {
+  targetType: 'thread' | 'workspace'
+  targetId: string
+  ownerUserId: number
+  summary: ShareSummaryView
+}
+
+export interface SharedArtifactView extends ArtifactView {
+  ownerUserId?: number
+}
+
+export interface SharedAnchorView extends AnchorView {
+  ownerUserId?: number
+}
+
+export interface SharedSnapshotView extends SnapshotView {
+  ownerUserId?: number
+}
+
+export interface SharedBootstrapPayload {
+  workspaces?: SharedWorkspaceView[]
+  threads?: SharedThreadView[]
+  artifacts?: SharedArtifactView[]
+  anchors?: SharedAnchorView[]
+  snapshots?: SharedSnapshotView[]
 }
 
 export type JournalEvent<Kind extends JournalKind = JournalKind> = Omit<Event, 'kind' | 'payload'> & {
@@ -592,6 +739,9 @@ export interface BootstrapPayload {
   snapshots?: SnapshotView[]
   usage?: UsageSummary
   recentUsage?: UsageEntry[]
+  familyMembers?: FamilyMember[]
+  ownShares?: OwnSharesPayload
+  shared?: SharedBootstrapPayload
 }
 
 export interface KernelInfo {

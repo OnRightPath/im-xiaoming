@@ -12,11 +12,15 @@ const props = withDefaults(
     cards: AskCardItem[]
     answered?: boolean
     disabled?: boolean
+    triggeredByName?: string
+    readOnly?: boolean
     submitHandler?: (answer: string) => Promise<unknown> | unknown
   }>(),
   {
     answered: false,
     disabled: false,
+    triggeredByName: undefined,
+    readOnly: false,
   },
 )
 
@@ -149,9 +153,17 @@ function submitAll() {
     :data-shortcut-pending="!isReadonly ? '' : undefined"
     :tabindex="!isReadonly ? -1 : undefined"
   >
-    <div v-if="answered || submitted" class="ask-status-bar">
-      <CheckCircle2 :size="13" />
-      <span>{{ submitted ? tr("已提交选择") : tr("已回复此问题") }}</span>
+    <div v-if="answered || submitted || triggeredByName || readOnly" class="ask-meta-row">
+      <div v-if="answered || submitted" class="ask-status-bar">
+        <CheckCircle2 :size="13" />
+        <span>{{ submitted ? tr("已提交选择") : tr("已回复此问题") }}</span>
+      </div>
+      <span v-if="triggeredByName" class="ask-trigger-pill">
+        {{ tr('由 {0} 触发的提问', [triggeredByName]) }}
+      </span>
+      <span v-if="readOnly && !answered && !submitted" class="ask-readonly-pill">
+        {{ tr('仅查看') }}
+      </span>
     </div>
 
     <div v-for="(card, idx) in formattedCards" :key="idx" class="ask-card">
@@ -258,6 +270,26 @@ function submitAll() {
 }
 .ask-wrap.readonly {
   opacity: 0.86;
+}
+.ask-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ask-trigger-pill,
+.ask-readonly-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  background: color-mix(in srgb, var(--accent-color) 10%, transparent);
+}
+.ask-readonly-pill {
+  background: color-mix(in srgb, var(--ink-muted) 12%, transparent);
 }
 .ask-status-bar {
   display: inline-flex;

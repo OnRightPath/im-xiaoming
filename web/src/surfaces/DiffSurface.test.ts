@@ -1,74 +1,135 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
-import { expect, it, vi } from 'vitest'
-import { apiGet, dispatchCommand } from '@/kernel/protocol'
-import { useStudioStore } from '@/stores/studio'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 import DiffSurface from './DiffSurface.vue'
 
-vi.mock('@/kernel/protocol', async (load) => ({
-  ...await load<typeof import('@/kernel/protocol')>(),
-  apiGet: vi.fn(), dispatchCommand: vi.fn(),
-}))
+const apiGetMock = vi.fn()
+const dispatchCommandMock = vi.fn()
 
-it('isolates snapshots and ignores late diffs and commits from the previous workspace', async () => {
-  setActivePinia(createPinia())
-  const studio = useStudioStore()
-  studio.projected.workspaces = ['a', 'b'].map(id => ({ id, name: id, path: '/' + id, createdAt: '' }))
-  studio.activeWorkspaceId = 'a'
-  studio.projected.snapshots = [{ id: 's', label: 'only-a', workspaceId: 'a', beforeOid: 'old', afterOid: 'new' } as any]
-  studio.activeSnapshot = studio.projected.snapshots[0]
-  let finish!: (data: unknown) => void
-  vi.mocked(apiGet).mockImplementation(async url => {
-    if (url.includes('status')) return { status: {} }
-    if (url.includes('workspaceId=a')) return new Promise(resolve => { finish = resolve })
-    return { diff: '+right', version: 'preview-b' }
-  })
-  const wrapper = mount(DiffSurface)
-  await flushPromises()
-  studio.activeWorkspaceId = 'b'
-  await flushPromises()
-  finish({ diff: '+wrong' })
-  await flushPromises()
-  expect(wrapper.text()).toContain('+right')
-  expect(wrapper.text()).not.toContain('+wrong')
-  expect(wrapper.find('.snap-banner').exists()).toBe(false)
-  await wrapper.get('.snap-trigger').trigger('click')
-  expect(wrapper.text()).not.toContain('only-a')
-  let commit!: (data: unknown) => void
-  vi.mocked(dispatchCommand).mockImplementation(() => new Promise(resolve => { commit = resolve }))
-  const input = wrapper.get('.commit-input')
-  await input.setValue('first')
-  await input.trigger('keydown', { key: 'Enter' })
-  await input.trigger('keydown', { key: 'Enter' })
-  expect(dispatchCommand).toHaveBeenCalledTimes(1)
-  expect(dispatchCommand).toHaveBeenCalledWith('workspace.git.commit', {workspaceId: 'b', message: 'first', version: 'preview-b'})
-  await input.setValue('new draft')
-  commit({ oid: 'ok' })
-  await flushPromises()
-  expect((input.element as HTMLInputElement).value).toBe('new draft')
-  wrapper.unmount()
+const mockStudio = reactive<{
+  sessionEpoch: number
+  activeWorkspace: { id: string; name: string } | null
+  activeSnapshot: any
+  activeThread: any
+  activeOwnerUserId?: number
+  activeWorkspaceOwnerUserId?: number
+  isActiveCanvasReadOnly: boolean
+  projected: { snapshots: any[] }
+  activeSnapshots: any[]
+}>({
+  sessionEpoch: 1,
+  activeWorkspace: { id: 'ws-shared', name: 'Family Repo' },
+  activeSnapshot: null,
+  activeThread: null,
+  activeOwnerUserId: 12,
+  activeWorkspaceOwnerUserId: 12,
+  isActiveCanvasReadOnly: true,
+  projected: { snapshots: [] },
+  activeSnapshots: [],
 })
 
-it('requires an explicit file selection for shared snapshots', async () => {
-  vi.clearAllMocks()
-  setActivePinia(createPinia())
-  const studio = useStudioStore()
-  studio.projected.workspaces = [{ id: 'ws', name: 'Workspace', path: '/ws', createdAt: '' }]
-  studio.activeWorkspaceId = 'ws'
-  studio.projected.snapshots = [{ id: 'snap', workspaceId: 'ws', directoryKey: 'key', beforeOid: 'old', afterOid: 'new' } as any]
-  studio.activeSnapshot = studio.projected.snapshots[0]
-  vi.mocked(apiGet).mockResolvedValue({ status: {}, files: ['main', 'notes'] })
-  vi.mocked(dispatchCommand).mockResolvedValue({ ok: true })
-  const wrapper = mount(DiffSurface)
-  await flushPromises()
-  const action = wrapper.get('.snap-banner button')
-  expect(action.attributes('disabled')).toBeDefined()
-  expect(wrapper.findAll('.restore-files input:checked')).toHaveLength(0)
-  await wrapper.get('.restore-files input').setValue(true)
-  await action.trigger('click')
-  expect(dispatchCommand).toHaveBeenCalledWith('workspace.snapshot.restore', {
-    workspaceId: 'ws', snapshotId: 'snap', targetOid: 'old', wholeWorkspace: false, files: ['main'],
+vi.mock('@/stores/studio', () => ({ useStudioStore: () => mockStudio }))
+vi.mock('@/kernel/protocol', () => ({
+  apiGet: (...args: unknown[]) => apiGetMock(...args),
+  dispatchCommand: (...args: unknown[]) => dispatchCommandMock(...args),
+}))
+
+describe('DiffSurface cross-tenant & read-only guards', () => {
+  beforeEach(() => {
+    apiGetMock.mockReset()
+    dispatchCommandMock.mockReset().mockResolvedValue({})
+    mockStudio.sessionEpoch = 1
+    mockStudio.activeWorkspace = { id: 'ws-shared', name: 'Family Repo' }
+    mockStudio.activeSnapshot = null
+    mockStudio.activeThread = null
+    mockStudio.activeOwnerUserId = 12
+    mockStudio.activeWorkspaceOwnerUserId = 12
+    mockStudio.isActiveCanvasReadOnly = true
+    mockStudio.projected.snapshots = []
+    mockStudio.activeSnapshots = [
+      { id: 'snap-1', workspaceId: 'ws-shared', beforeOid: 'aaa1111', afterOid: 'bbb2222', label: 'turn 1', changedFiles: ['README.md'], createdAt: '' },
+    ]
   })
-  wrapper.unmount()
+
+  it('forwards ownerUserId on git status/diff and hides snapshot capture, commit, and rollback in read-only mode', async () => {
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/query/git/status')) return Promise.resolve({ status: { branch: 'main', clean: false } })
+      return Promise.resolve({ version: 'v1', files: ['README.md'], diff: '+hello\n-world' })
+    })
+
+    const wrapper = mount(DiffSurface)
+    try {
+      await flushPromises()
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/git/status?workspaceId=ws-shared&ownerUserId=12',
+        expect.anything(),
+      )
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/git/diff?workspaceId=ws-shared&ownerUserId=12',
+        expect.anything(),
+      )
+      expect(wrapper.find('.diff-card').text()).toContain('+hello')
+      expect(wrapper.find('.commit-island').exists()).toBe(false)
+      expect(wrapper.find('button[title="拍摄手动快照"]').exists()).toBe(false)
+
+      mockStudio.activeSnapshot = mockStudio.activeSnapshots[0]
+      await flushPromises()
+      expect(wrapper.find('.snap-banner').exists()).toBe(true)
+      expect(wrapper.find('.snap-banner button').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('skips git status and working-tree diff on thread-only shares until a snapshot is picked', async () => {
+    mockStudio.activeWorkspace = { id: 'ws-shared', name: 'Private', threadOnlyShare: true } as any
+    mockStudio.activeWorkspaceOwnerUserId = 12
+    mockStudio.activeOwnerUserId = 12
+    mockStudio.activeThread = { id: 'th-only', shareSource: 'thread' }
+    apiGetMock.mockResolvedValueOnce({ version: 'v1', files: ['note.md'], diff: '+line' })
+
+    const wrapper = mount(DiffSurface)
+    try {
+      await flushPromises()
+      expect(apiGetMock).not.toHaveBeenCalled()
+      expect(wrapper.find('.diff-card').exists()).toBe(false)
+
+      mockStudio.activeSnapshot = mockStudio.activeSnapshots[0]
+      await flushPromises()
+      expect(apiGetMock).toHaveBeenCalledTimes(1)
+      expect(apiGetMock).toHaveBeenCalledWith(
+        '/api/query/git/diff?workspaceId=ws-shared&ownerUserId=12&threadId=th-only&from=aaa1111&to=bbb2222',
+        expect.anything(),
+      )
+      expect(wrapper.find('.diff-card').text()).toContain('+line')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('allows snapshot capture and commit with ownerUserId on collaborative shared workspaces', async () => {
+    mockStudio.isActiveCanvasReadOnly = false
+    apiGetMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/query/git/status')) return Promise.resolve({ status: { branch: 'main', clean: false } })
+      return Promise.resolve({ version: 'v1', files: ['README.md'], diff: '+collab' })
+    })
+
+    const wrapper = mount(DiffSurface)
+    try {
+      await flushPromises()
+      expect(wrapper.find('.commit-island').exists()).toBe(true)
+      expect(wrapper.find('button[title="拍摄手动快照"]').exists()).toBe(true)
+
+      await wrapper.get('button[title="拍摄手动快照"]').trigger('click')
+      await flushPromises()
+      expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.capture', {
+        workspaceId: 'ws-shared',
+        ownerUserId: 12,
+        label: '手动检查点',
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

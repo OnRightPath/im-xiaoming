@@ -10,7 +10,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -64,6 +66,9 @@ func (s *Service) adminUserCreate(tc *tenant.Context, raw json.RawMessage) (map[
 	if err := s.control.CreateUser(u); err != nil {
 		return nil, fmt.Errorf("%w: %v", policy.ErrInvalidInput, err)
 	}
+	if s.shares != nil && !u.Disabled {
+		s.shares.SetUserActive(u.ID, true)
+	}
 	_ = os.MkdirAll(u.WorkspaceRoot, 0o755)
 	_ = os.MkdirAll(u.SkillsRoot, 0o755)
 	return map[string]any{"user": u}, nil
@@ -92,11 +97,24 @@ func (s *Service) adminUserDelete(tc *tenant.Context, raw json.RawMessage) (map[
 	if target.Role != tenant.RoleUser {
 		return nil, fmt.Errorf("%w: 只能删除普通成员", tenant.ErrForbidden)
 	}
+	var affected []share.RevokedPair
+	if s.shares != nil {
+		affected = s.shares.SnapshotAffectedByUser(p.ID)
+	}
 	if err := s.control.DeleteMember(p.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, policy.ErrNotFound
 		}
 		return nil, err
+	}
+	if s.shares != nil {
+		_ = s.shares.Reload()
+	}
+	if s.actor != nil {
+		s.actor.CancelAllRunsByUser(p.ID)
+	}
+	if s.shareNotifier != nil {
+		s.shareNotifier.RevokeMemberAccess(p.ID, affected)
 	}
 	return map[string]any{"ok": true, "id": p.ID}, nil
 }
@@ -170,6 +188,12 @@ func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[
 		patch.RevokeTokens = true
 	}
 
+	prevUser, _ := s.control.GetUserByID(p.ID)
+	var affected []share.RevokedPair
+	if patch.Disabled != nil && *patch.Disabled && s.shares != nil {
+		affected = s.shares.SnapshotAffectedByUser(p.ID)
+	}
+
 	updated, err := s.control.PatchUser(p.ID, patch)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -177,7 +201,86 @@ func (s *Service) adminUserUpdate(tc *tenant.Context, raw json.RawMessage) (map[
 		}
 		return nil, err
 	}
+	if patch.Disabled != nil {
+		if *patch.Disabled {
+			if s.shares != nil {
+				s.shares.SetUserActive(p.ID, false)
+			}
+			if s.actor != nil {
+				s.actor.CancelAllRunsByUser(p.ID)
+			}
+			if s.shareNotifier != nil {
+				s.shareNotifier.RevokeMemberAccess(p.ID, affected)
+			}
+		} else if s.shares != nil {
+			s.shares.SetUserActive(p.ID, true)
+		}
+	}
+	// If an admin is demoted to non-admin, immediately revoke any shared host-path workspaces
+	// that are no longer shareable under non-admin containment rules.
+	if prevUser != nil && prevUser.Role == tenant.RoleAdmin && updated.Role != tenant.RoleAdmin && !updated.Disabled {
+		s.revokeUnshareableWorkspacesAfterDemotion(updated)
+	}
 	return map[string]any{"user": updated}, nil
+}
+
+func (s *Service) revokeUnshareableWorkspacesAfterDemotion(owner *store.UserRecord) {
+	if owner == nil || s.control == nil {
+		return
+	}
+	wsShares, err := s.control.ListWorkspaceSharesByOwner(owner.ID)
+	if err != nil || len(wsShares) == 0 {
+		return
+	}
+	ownerTC, _, err := s.tenantContextForUserID(owner.ID)
+	if err != nil {
+		return
+	}
+	st, err := s.proj.StateFor(owner.ID)
+	if err != nil {
+		return
+	}
+	checked := map[string]bool{}
+	for _, rec := range wsShares {
+		if rec == nil || checked[rec.WorkspaceID] {
+			continue
+		}
+		checked[rec.WorkspaceID] = true
+		wsView, ok := st.GetWorkspace(rec.WorkspaceID)
+		if ok {
+			if _, canShare, _ := share.CanShareWorkspace(ownerTC, wsView); canShare {
+				continue
+			}
+		}
+		_ = s.control.DeleteWorkspaceSharesByWorkspace(owner.ID, rec.WorkspaceID)
+		var affectedUIDs []int64
+		if s.shares != nil {
+			affectedUIDs = s.shares.DeleteWorkspace(owner.ID, rec.WorkspaceID)
+		}
+		for _, uid := range affectedUIDs {
+			if s.shareNotifier != nil {
+				s.shareNotifier.RevokeWorkspaceAccess(owner.ID, rec.WorkspaceID, uid)
+			}
+			s.cancelRevokedWorkspaceTurns(owner.ID, rec.WorkspaceID, uid)
+		}
+		if s.shareNotifier != nil && len(affectedUIDs) > 0 {
+			title := rec.WorkspaceID
+			if wsView != nil && wsView.Name != "" {
+				title = wsView.Name
+			}
+			recipients := append(append([]int64(nil), affectedUIDs...), owner.ID)
+			s.shareNotifier.NotifyShareControl(recipients, share.ControlEvent{
+				Kind:          journal.EventShareRevoked,
+				TargetType:    store.ShareTargetWorkspace,
+				TargetID:      rec.WorkspaceID,
+				OwnerUserID:   owner.ID,
+				OwnerUsername: owner.Username,
+				OwnerName:     share.DisplayName(owner),
+				Title:         title,
+				SharedWith:    []share.ParticipantView{},
+			})
+		}
+	}
 }
 
 func (s *Service) userAgentDefaultsSet(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {

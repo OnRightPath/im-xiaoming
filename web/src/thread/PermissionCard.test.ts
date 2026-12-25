@@ -108,3 +108,53 @@ it('projects the approved scope from the journal', () => {
   events.forEach((event, index) => reduceEvent(state, { ...base, id: String(index), seq: index + 1, ...event }))
   expect(state.turnsByThread.thread[0].permissions?.[0]).toMatchObject({ status: 'approved', project })
 })
+
+it('shows sharer attribution, passes ownerUserId on decide, and blocks decisions in read-only mode', async () => {
+  const wrapper = mount(PermissionCard, {
+    props: {
+      ...scope,
+      ownerUserId: 1,
+      shared: true,
+      triggeredByName: 'Alice',
+      permission: {
+        requestId: 'req-shared',
+        title: 'Run tests',
+        status: 'pending',
+        options,
+      },
+    },
+  })
+  try {
+    expect(wrapper.text()).toContain('由 Alice 触发')
+    await wrapper.get('.btn-primary').trigger('click')
+    expect(dispatch).toHaveBeenCalledWith('thread.permission.decide', {
+      ownerUserId: 1,
+      ...scope,
+      requestId: 'req-shared',
+      optionId: 'allow_once',
+    })
+  } finally {
+    wrapper.unmount()
+  }
+
+  const ro = mount(PermissionCard, {
+    props: {
+      ...scope,
+      shared: true,
+      triggeredByName: 'Alice',
+      readOnly: true,
+      permission: {
+        requestId: 'req-ro',
+        title: 'Run tests',
+        status: 'pending',
+        options,
+      },
+    },
+  })
+  try {
+    expect(ro.text()).toContain('仅查看模式，无法审批')
+    expect(ro.find('.perm-actions').exists()).toBe(false)
+  } finally {
+    ro.unmount()
+  }
+})

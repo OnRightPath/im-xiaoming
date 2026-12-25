@@ -6,11 +6,12 @@ import DraftComposer from './DraftComposer.vue'
 import ComposerMentionPalette from './ComposerMentionPalette.vue'
 import { useI18n } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowUp, BookmarkPlus, Check, ChevronDown, Ellipsis, FileText, Loader2, Paperclip, Plus, Square, X } from 'lucide-vue-next'
+import { ArrowUp, AtSign, BookmarkPlus, Check, ChevronDown, Ellipsis, FileText, Loader2, Paperclip, Plus, Square, Users, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import UploadProgressBar from '@/components/UploadProgressBar.vue'
 import { dispatchCommand } from '@/kernel/protocol'
 import type { ScratchView } from '@/kernel/types'
+import { useBtwStore } from '@/stores/btwStore'
 import { scratchText, useScratchStore } from '@/stores/scratchStore'
 import { useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
@@ -39,6 +40,7 @@ const { t: tr, locale } = useI18n()
 const studio = useStudioStore()
 const stage = useStageStore()
 const scratch = useScratchStore()
+const btw = useBtwStore()
 const draft = ref('')
 const drawerOpen = ref(false)
 const stashing = ref(false)
@@ -50,6 +52,8 @@ const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const { scheduleResize, resetHeight } = useAutoResizeTextarea(textareaEl, 210)
 
 const activeThread = computed(() => studio.activeThread)
+const isSharedThread = computed(() => studio.isActiveThreadShared)
+const canEditThreadAgent = computed(() => studio.isOwnThread(activeThread.value))
 const {
   shellEl, composerWrapEl, modelTriggerEl, modelMenuStyle, usageTrigger, mobilePlusTrigger,
   openMenu, toggleMenu, closeAgentMenu, scheduleMenuClose,
@@ -76,6 +80,8 @@ const { value: composerImpulse, trigger: pulseComposer } =
 let unregisterOverlayCloser: (() => void) | null = null
 let unregisterShortcuts: (() => void)[] = []
 
+const canUpload = computed(() => Boolean(studio.activeWorkspace) && !studio.isActiveCanvasReadOnly)
+
 const {
   resetUpload,
   uploading,
@@ -92,6 +98,8 @@ const {
 } = useComposerUpload({
   managed: true,
   getWorkspaceId: () => studio.activeWorkspace?.id,
+  getOwnerUserId: () => studio.activeWorkspaceOwnerUserId,
+  canUpload: () => canUpload.value,
   onError: (msg) => studio.setError(msg),
   beforeOpenPicker: () => {
     openMenu.value = null
@@ -104,7 +112,7 @@ function onFileDrag(e: DragEvent) {
   const transfer = e.dataTransfer
   if (!transfer || !(transfer.types.includes('Files') || transfer.files.length)) return
   e.preventDefault()
-  const accept = !uploading.value && !!studio.activeWorkspace
+  const accept = !uploading.value && canUpload.value
   if (e.type === 'drop') {
     draggingFiles.value = false
     if (accept) void handleUploadFiles(transfer.files)
@@ -121,7 +129,7 @@ function onFileDragLeave(e: DragEvent) {
 
 // The right-hand controls (including Stop) stay available even during a run.
 const canCompact = computed(() =>
-  !drawerOpen.value && !studio.isMobile && !quotes.value.length && !draft.value && !uploadedFiles.value.length && !uploading.value &&
+  !drawerOpen.value && !studio.isMobile && !isSharedThread.value && !quotes.value.length && !draft.value && !uploadedFiles.value.length && !uploading.value &&
   !sending.value && !switchingAgent.value && !openMenu.value && !queueItems.value.length &&
   composerImpulse.value === 'idle',
 )
@@ -134,6 +142,7 @@ const {
   slashActiveIdx,
   slashOpen,
   slashQuery,
+  btwCommand,
   agendaCommand,
   slashInputHint,
   filteredSlashCommands,
@@ -298,8 +307,8 @@ onMounted(() => {
   unregisterShortcuts = [
     registerCommand('composer.send', () => submit(false), input),
     registerCommand('composer.stash', () => stashDraftToScratch(), input),
-    registerCommand('composer.agent', () => { if (!isGroupThread.value) toggleMenu('agent') }),
-    registerCommand('composer.model', () => { if (!isGroupThread.value) toggleMenu('model') }),
+    registerCommand('composer.agent', () => { if (!isGroupThread.value && canEditThreadAgent.value) toggleMenu('agent') }),
+    registerCommand('composer.model', () => { if (!isGroupThread.value && canEditThreadAgent.value) toggleMenu('model') }),
     registerCommand('composer.queue', () => { if (queueItems.value.length) queueExpanded.value = !queueExpanded.value }),
   ]
   unregisterOverlayCloser = registerNativeOverlayCloser(() => {
@@ -347,6 +356,19 @@ async function submit(interrupt = false) {
   const originalDraft = liveRaw || draft.value
   const key = composerKey.value
   const included = quotes.value
+  if (btwCommand.value !== undefined && draft.value === originalDraft) {
+    const btwQuestion = [included.map((q) => q.text).join('').trim(), btwCommand.value].filter(Boolean).join('\n\n')
+    if (hadUncommittedIme) {
+      armImeLock(el, '', 0, 400)
+    } else {
+      resetImeState()
+    }
+    applyTextareaSnapshot(el, '', 0)
+    quotes.value = []
+    resetHeight()
+    btw.open(btwQuestion)
+    return
+  }
   const text = agendaCommand.value !== undefined && draft.value === originalDraft
     ? [tr("请安排日程"), agendaCommand.value, Intl.DateTimeFormat().resolvedOptions().timeZone].join("\n")
     : (included.map(q => q.text).join('') + originalDraft).trim()
@@ -438,7 +460,12 @@ function onKeydown(e: KeyboardEvent) {
       const picked = filteredSlashCommands.value[slashActiveIdx.value]
       if (picked) {
         e.preventDefault()
-        if (e.key === 'Enter' && draft.value === `/${picked.name}` && !picked.inputHint && !isCoarsePointer()) {
+        if (
+          e.key === 'Enter' &&
+          draft.value === `/${picked.name}` &&
+          (!picked.inputHint || picked.name === 'btw') &&
+          !isCoarsePointer()
+        ) {
           void submit(false)
         } else {
           pickSlash(picked.name)
@@ -533,8 +560,11 @@ async function stashDraftToScratch() {
 }
 
 async function cancelTurn() {
-  if (!activeThread.value) return
-  await dispatchCommand('thread.cancel', { threadId: activeThread.value.id })
+  if (!activeThread.value || studio.isActiveThreadReadOnly) return
+  await dispatchCommand('thread.cancel', {
+    ...(studio.activeOwnerUserId ? { ownerUserId: studio.activeOwnerUserId } : {}),
+    threadId: activeThread.value.id,
+  })
 }
 
 function restoreQueuedDraft(threadId: string, restored: string) {
@@ -615,6 +645,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
           :open-menu="openMenu"
           :is-mobile="studio.isMobile"
           :is-group-thread="isGroupThread"
+          :is-shared-thread="isSharedThread"
           :group-members="activeThread?.groupMembers || []"
           :scratch-count="scratch.openCount"
           :agents="studio.agents"
@@ -633,6 +664,8 @@ function restoreQueuedDraft(threadId: string, restored: string) {
           :refresh-pulse="refreshPulse"
           :model-menu-style="modelMenuStyle"
           :uploading="uploading"
+          :can-upload="canUpload"
+          :hide-upload="studio.isActiveCanvasReadOnly"
           @select-agent="selectAgent"
           @select-model="selectModel"
           @toggle-default-model="toggleDefaultModel"
@@ -688,13 +721,26 @@ function restoreQueuedDraft(threadId: string, restored: string) {
             </div>
           </div>
 
+          <div v-if="isSharedThread" class="shared-brainstorm-hint" role="note">
+            <Users :size="12.5" class="sbh-ic" />
+            <span class="sbh-text">{{ tr('共享对话 · 直接发消息给家人，@代理 才会触发 AI') }}</span>
+            <button
+              type="button"
+              class="sbh-at-btn"
+              :title="tr('提及代理')"
+              @click="triggerMentionFromMenu"
+            >
+              <AtSign :size="11.5" />
+              <span>{{ tr('提及代理') }}</span>
+            </button>
+          </div>
           <div v-if="!drawerOpen && slashInputHint" class="slash-input-hint" role="status">{{ slashInputHint }}</div>
           <textarea
             ref="textareaEl"
             v-model="draft"
             rows="1"
             class="composer-input" :class="{ 'has-room': isGroupThread && !studio.isMobile }"
-            :placeholder="tr('输入指令或提问…')"
+            :placeholder="isSharedThread ? tr('直接发消息给家人，输入 @代理 触发 AI…') : tr('输入指令或提问…')"
             @input="onTextareaLiveInput"
             @compositionstart="onCompositionStart"
             @compositionupdate="onTextareaLiveInput"
@@ -715,6 +761,8 @@ function restoreQueuedDraft(threadId: string, restored: string) {
                 openMenu,
                 uploading,
                 isGroupThread,
+                isSharedThread,
+                canEditThreadAgent,
                 currentAgent,
                 currentModelLabel,
                 currentEffortLabel,
@@ -748,7 +796,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
                   @change="onUploadInputChange"
                 />
 
-                <div v-if="!isGroupThread && currentAgent" class="menu-anchor mobile-model-anchor">
+                <div v-if="!isGroupThread && canEditThreadAgent && currentAgent" class="menu-anchor mobile-model-anchor">
                   <button
                     ref="modelTriggerEl"
                     type="button"
@@ -769,7 +817,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 
               <!-- Desktop: Full Agent + Model & Thinking Effort triggers -->
               <template v-else>
-                <div v-if="!isGroupThread && currentAgent" class="menu-anchor">
+                <div v-if="!isGroupThread && canEditThreadAgent && currentAgent" class="menu-anchor">
                   <button
                     type="button"
                     class="quiet-trigger agent-trigger"
@@ -783,7 +831,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
                   </button>
                 </div>
 
-                <div v-if="!isGroupThread && currentAgent" class="menu-anchor">
+                <div v-if="!isGroupThread && canEditThreadAgent && currentAgent" class="menu-anchor">
                   <button
                     ref="modelTriggerEl"
                     type="button"
@@ -805,7 +853,8 @@ function restoreQueuedDraft(threadId: string, restored: string) {
                 </div>
               </template>
 
-              <QuickTools v-if="!studio.isMobile" :has-draft="hasDraftText" :drawer-open="drawerOpen" :thread="activeThread" @mention="insertMention"
+              <QuickTools v-if="!studio.isMobile" :has-draft="hasDraftText" :drawer-open="drawerOpen" :thread="activeThread" :is-shared="isSharedThread" @mention="insertMention"
+                @trigger-mention="triggerMentionFromMenu"
                 @draft="toggleDrawer()" @open="openMenu = null" />
               <div v-if="hasDraftText" class="stash-group">
                 <button type="button" class="icon-btn stash-chat" :disabled="stashing"
@@ -901,6 +950,45 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 .directory-confirm { overflow-wrap: anywhere; font-size: 14px; }
 .directory-confirm bdi { display: block; white-space: pre-wrap; max-height: 6em; overflow: auto; }
 .directory-confirm button { min-height: 44px; }
+.shared-brainstorm-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 4px 8px 4px 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-color) 8%, color-mix(in srgb, var(--glass-tint) 22%, transparent));
+  border: 1px solid color-mix(in srgb, var(--accent-color) 18%, transparent);
+  font-size: var(--ui-font-sub);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+}
+.sbh-ic {
+  color: var(--accent-color);
+  flex-shrink: 0;
+}
+.sbh-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sbh-at-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  font-size: var(--ui-font-meta);
+  font-weight: 600;
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+  flex-shrink: 0;
+}
+.sbh-at-btn:hover {
+  background: color-mix(in srgb, var(--accent-color) 20%, transparent);
+}
 .quotes { max-height: 18dvh; overflow: auto; }
 .quote-chip { display:flex; align-items:center; background:var(--accent-soft); border-radius:10px; margin-bottom:4px; }
 .quote-chip button { padding:8px; color:var(--ink-secondary); }

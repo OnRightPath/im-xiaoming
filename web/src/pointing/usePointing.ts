@@ -1,7 +1,8 @@
 import { t as tr } from '@/i18n'
 import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { dispatchCommand } from '@/kernel/protocol'
-import type { AnchorView, SnapshotView } from '@/kernel/types'
+import type { Agent, AnchorView, SnapshotView } from '@/kernel/types'
+import { useAuthStore } from '@/stores/auth'
 import { fileArtifactId } from '@/stores/fileAnnotations'
 import { useStudioStore } from '@/stores/studio'
 import { extractErrorMessage } from '@/utils/errorMessage'
@@ -15,6 +16,7 @@ export function usePointing(
   activeFilePath: () => string,
   currentContent: () => string,
 ) {
+  const auth = useAuthStore()
   const studio = useStudioStore()
   const activePick = ref<PointPick | null>(null)
   const focusedAnchorId = ref('')
@@ -36,10 +38,15 @@ export function usePointing(
   const showInlineDiff = ref(false)
 
   const workspaceId = computed(() => studio.activeWorkspace?.id || '')
+  const ownerUserId = computed(() => studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId)
+  const isReadOnly = computed(() => Boolean(studio.isActiveCanvasReadOnly))
   const artifactWorkspaceId = computed(() => workspaceId.value || 'ws-default')
+  const activeArtifacts = computed(() => studio.activeArtifacts ?? studio.projected.artifacts)
+  const activeAnchors = computed(() => studio.activeAnchors ?? studio.projected.anchors)
+  const activeSnapshots = computed(() => studio.activeSnapshots ?? studio.projected.snapshots)
   const artifactId = computed(() => {
     const p = activeFilePath()
-    return p ? fileArtifactId(studio.projected, artifactWorkspaceId.value, p) : ''
+    return p ? fileArtifactId({ artifacts: activeArtifacts.value }, artifactWorkspaceId.value, p) : ''
   })
 
   let prevFileAnchors: AnchorView[] = []
@@ -56,7 +63,7 @@ export function usePointing(
     }
     const matched: AnchorView[] = []
     let sig = ''
-    for (const a of studio.projected.anchors) {
+    for (const a of activeAnchors.value) {
       if (a.artifactId === aid && (a.status === 'open' || a.status === 'resolved')) {
         matched.push(a)
         sig += `${a.id}:${a.status}:${a.intent || ''}:${a.line || 0}:${a.note || ''}|`
@@ -122,24 +129,28 @@ export function usePointing(
 
   async function ensureArtifact(filePath: string) {
     const wsId = artifactWorkspaceId.value
-    const id = fileArtifactId(studio.projected, wsId, filePath)
-    if (!studio.projected.artifacts.some((a) => a.id === id)) {
+    const owner = ownerUserId.value
+    const id = fileArtifactId({ artifacts: activeArtifacts.value }, wsId, filePath)
+    if (!activeArtifacts.value.some((a) => a.id === id)) {
       await dispatchCommand('artifact.upsert', {
         id,
         workspaceId: wsId,
         kind: 'file',
         title: filePath,
         sourcePath: filePath,
+        ...(owner ? { ownerUserId: owner } : {}),
       })
     }
     return id
   }
 
   async function createAnchorFromPick(pick: PointPick, intent: PointIntent, note: string) {
+    if (isReadOnly.value) return null
     const filePath = pick.target.file || activeFilePath()
     if (!filePath || filePath !== activeFilePath()) return null
     batchError.value = ''
     const epoch = studio.sessionEpoch
+    const owner = ownerUserId.value
     const artId = await ensureArtifact(filePath)
     if (disposed || epoch !== studio.sessionEpoch || artifactId.value !== artId) return null
     const quote =
@@ -160,6 +171,7 @@ export function usePointing(
       line,
       note: finalNote,
       selector: pick.target,
+      ...(owner ? { ownerUserId: owner } : {}),
     })
     if (disposed || epoch !== studio.sessionEpoch || artifactId.value !== artId) return null
     if (activePick.value === pick) activePick.value = null
@@ -201,7 +213,40 @@ export function usePointing(
     return tr("请直接修改工作区文件 `{0}`，严格按以下 {1} 条红笔批注逐项完成改动，改动完成后用极简要点汇总每条结果：\n\n{2}", [filePath, items.length, blocks.join('\n\n')])
   }
 
+  function isIsolatedAgent(ag: Agent): boolean {
+    return ag.backend === 'isolated' || ag.id.startsWith('isolated-') || Boolean(ag.sandboxId)
+  }
+
+  function isCallableSharedAgent(ag: Agent): boolean {
+    if (ag.enabled === false || isIsolatedAgent(ag)) return false
+    const user = auth.user
+    if (ag.adminOnly && user && user.role !== 'admin') return false
+    const allowed = user?.allowedAgents
+    if (
+      user &&
+      user.role !== 'admin' &&
+      Array.isArray(allowed) &&
+      allowed.length > 0 &&
+      !allowed.includes('*') &&
+      !allowed.includes(ag.id)
+    ) {
+      return false
+    }
+    return true
+  }
+
+  function pickSharedAgentId(): string {
+    const preferred = studio.activeThread?.agentId || ''
+    if (studio.agents.length > 0) {
+      const callable = studio.agents.filter(isCallableSharedAgent)
+      if (preferred && callable.some((a) => a.id === preferred)) return preferred
+      return callable[0]?.id || ''
+    }
+    return preferred && !preferred.startsWith('isolated-') ? preferred : ''
+  }
+
   async function applyOpenBatch(subset?: AnchorView[]) {
+    if (isReadOnly.value) return
     const filePath = activeFilePath()
     const targets = subset && subset.length ? subset : openAnchors.value
     const artifact = artifactId.value
@@ -216,8 +261,8 @@ export function usePointing(
     }
     try {
       if (!studio.activeThreadId) {
-        const wsId = studio.activeWorkspace?.id || 'ws-default'
-        const defaultAgent = studio.agents[0]?.id || 'codex'
+        const wsId = studio.activeWorkspaceKey || studio.activeWorkspace?.id || 'ws-default'
+        const defaultAgent = (ownerUserId.value ? pickSharedAgentId() : '') || studio.agents[0]?.id || 'codex'
         const created = await studio.createThread({
           workspaceId: wsId,
           agentId: defaultAgent,
@@ -233,7 +278,15 @@ export function usePointing(
       pendingArtifact = artifact
       pendingBatchIds.value = targets.map((a) => a.id)
       pendingThreadId.value = studio.activeThreadId
-      const prompt = formatAnchorPrompt(filePath, targets)
+      const rawPrompt = formatAnchorPrompt(filePath, targets)
+      let prompt = rawPrompt
+      if (studio.isActiveThreadShared) {
+        const mentionAgentId = pickSharedAgentId()
+        if (!mentionAgentId) {
+          throw new Error(tr("提交批注失败"))
+        }
+        prompt = `@${mentionAgentId} ${rawPrompt}`
+      }
       await studio.sendMessage(prompt, false, id => { pendingUserId.value = id })
     } catch (e: unknown) {
       if (epoch !== studio.sessionEpoch) return
@@ -245,9 +298,10 @@ export function usePointing(
 
   async function cancelRunning() {
     const threadId = pendingThreadId.value || studio.activeThreadId
-    if (!threadId) return
+    if (!threadId || isReadOnly.value) return
     const targetArtifact = pendingArtifact || artifactId.value
-    await dispatchCommand('thread.cancel', { threadId })
+    const owner = ownerUserId.value
+    await dispatchCommand('thread.cancel', { threadId, ...(owner ? { ownerUserId: owner } : {}) })
     resetBatch()
     if (targetArtifact && targetArtifact in beforeContentByFile.value) {
       const next = { ...beforeContentByFile.value }
@@ -259,8 +313,10 @@ export function usePointing(
   }
 
   async function acceptAnchor(id: string) {
+    if (isReadOnly.value) return
     const artifact = artifactId.value
-    await dispatchCommand('anchor.update', { id, status: 'accepted' })
+    const owner = ownerUserId.value
+    await dispatchCommand('anchor.update', { id, status: 'accepted', ...(owner ? { ownerUserId: owner } : {}) })
     if (artifactId.value !== artifact) return
     if (focusedAnchorId.value === id) focusedAnchorId.value = ''
     if (!resolvedAnchors.value.some(a => a.id !== id)) {
@@ -269,10 +325,12 @@ export function usePointing(
   }
 
   async function acceptAllResolved() {
+    if (isReadOnly.value) return
     const artifact = artifactId.value
+    const owner = ownerUserId.value
     const list = [...resolvedAnchors.value]
     if (!list.length) return
-    await Promise.all(list.map((a) => dispatchCommand('anchor.update', { id: a.id, status: 'accepted' })))
+    await Promise.all(list.map((a) => dispatchCommand('anchor.update', { id: a.id, status: 'accepted', ...(owner ? { ownerUserId: owner } : {}) })))
     if (artifactId.value !== artifact) return
     focusedAnchorId.value = ''
     clearInlineDiff()
@@ -290,30 +348,36 @@ export function usePointing(
   }
 
   async function reopenAnchor(id: string, extraNote?: string) {
+    if (isReadOnly.value) return
+    const owner = ownerUserId.value
     await dispatchCommand('anchor.update', {
       id,
       status: 'open',
       ...(extraNote ? { note: extraNote } : {}),
+      ...(owner ? { ownerUserId: owner } : {}),
     })
   }
 
   async function deleteAnchor(id: string) {
-    await dispatchCommand('anchor.delete', { id })
+    if (isReadOnly.value) return
+    const owner = ownerUserId.value
+    await dispatchCommand('anchor.delete', { id, ...(owner ? { ownerUserId: owner } : {}) })
     if (focusedAnchorId.value === id) focusedAnchorId.value = ''
   }
 
   function findSnapshot(snapshotId?: string): SnapshotView | undefined {
     if (!snapshotId) return undefined
-    return studio.projected.snapshots.find((s) => s.id === snapshotId)
+    return activeSnapshots.value.find((s) => s.id === snapshotId)
   }
 
   async function rollbackSnapshot(snapshotId?: string) {
-    if (running.value) return false
+    if (running.value || isReadOnly.value) return false
     const wsId = workspaceId.value
+    const owner = ownerUserId.value
     const artifact = artifactId.value
     const epoch = studio.sessionEpoch
     const resolved = [...resolvedAnchors.value]
-    const snap = [...studio.projected.snapshots].reverse().find(s => s.workspaceId === wsId)
+    const snap = [...activeSnapshots.value].reverse().find(s => s.workspaceId === wsId)
     const linked = resolved.filter(a => a.snapshotId === snap?.id)
     if (!wsId || !snap?.beforeOid || snap.beforeOid === snap.afterOid || (snapshotId && snapshotId !== snap.id) || (resolved.length && !linked.length)) {
       batchError.value = tr("未找到可撤回的快照")
@@ -330,9 +394,10 @@ export function usePointing(
         workspaceId: snap.workspaceId,
         snapshotId: snap.id,
         targetOid: snap.beforeOid,
+        ...(owner ? { ownerUserId: owner } : {}),
       })
       if (epoch !== studio.sessionEpoch) return false
-      const results = await Promise.allSettled(linked.map(a => dispatchCommand('anchor.update', { id: a.id, status: 'open' })))
+      const results = await Promise.allSettled(linked.map(a => dispatchCommand('anchor.update', { id: a.id, status: 'open', ...(owner ? { ownerUserId: owner } : {}) })))
       if (disposed || epoch !== studio.sessionEpoch || artifactId.value !== artifact) return true
       clearInlineDiff()
       if (results.some(r => r.status === 'rejected')) batchError.value = tr("文件已撤回，部分批注状态更新失败")
@@ -354,7 +419,9 @@ export function usePointing(
   const batchReply = computed(() => {
     const id = pendingUserId.value
     if (!id) return
-    const list = studio.projected.turnsByThread[pendingThreadId.value] || []
+    const list = ownerUserId.value
+      ? (studio.sharedState?.turnsByThread[pendingThreadId.value] || (pendingThreadId.value === studio.activeThreadId ? studio.activeTurns : []))
+      : (studio.projected.turnsByThread[pendingThreadId.value] || [])
     const index = list.findIndex(t => t.id === id && t.role === 'user')
     if (index < 0) return
     const reply = list[index + 1]
@@ -366,6 +433,7 @@ export function usePointing(
   watch(batchReply, async (reply) => {
     if (!reply || !pendingBatchIds.value.length) return
     const epoch = studio.sessionEpoch
+    const owner = ownerUserId.value
     const artifact = pendingArtifact
     const wsId = pendingWorkspace
     const ids = [...pendingBatchIds.value]
@@ -379,11 +447,11 @@ export function usePointing(
       else batchError.value = done?.error || tr("批注执行失败")
       return
     }
-    const latestSnap = [...studio.projected.snapshots].reverse()
+    const latestSnap = [...activeSnapshots.value].reverse()
       .find(s => s.turnId === reply.id && s.threadId === reply.threadId && s.workspaceId === wsId)
     // An empty snapshotId cannot clear a prior link on the server. Keep
     // reopened annotations open instead of offering a rollback to an old edit.
-    if (!latestSnap && studio.projected.anchors.some(a => a.artifactId === artifact && ids.includes(a.id) && a.snapshotId)) {
+    if (!latestSnap && activeAnchors.value.some(a => a.artifactId === artifact && ids.includes(a.id) && a.snapshotId)) {
       if (artifactId.value === artifact) {
         showInlineDiff.value = true
         batchError.value = tr("本次修改没有新快照，批注仍保留为待处理，请核对文件")
@@ -395,6 +463,7 @@ export function usePointing(
         id,
         status: 'resolved',
         ...(latestSnap?.id ? { snapshotId: latestSnap.id } : {}),
+        ...(owner ? { ownerUserId: owner } : {}),
       })),
     )
     if (disposed || epoch !== studio.sessionEpoch || artifactId.value !== artifact) return

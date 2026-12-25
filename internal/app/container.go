@@ -22,6 +22,7 @@ import (
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/scheduler"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/workbench"
 	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
@@ -41,6 +42,7 @@ type Container struct {
 	ACP          *acp.Adapter
 	Pricing      *pricing.Syncer
 	Quota        *quota.Reader
+	Shares       *share.Index
 	Actor        *actor.Runtime
 	Workbench    *workbench.Service
 	Scheduler    *scheduler.Service
@@ -121,6 +123,7 @@ func Build(cfg config.Config) (*Container, error) {
 	addCleanup(func() { pricingSync.Close() })
 	quotaReader := quota.NewReader()
 	rt := actor.NewRuntime(j, proj, ws, gate, ctrl, acpAdapter)
+	rt.SetDataDir(cfg.DataDir)
 	addCleanup(func() { rt.Close() })
 	schedSvc := scheduler.NewService(cfg.DataDir, ctrl, j, proj, rt, ws, gate, sb)
 	addCleanup(func() { schedSvc.Close() })
@@ -135,6 +138,12 @@ func Build(cfg config.Config) (*Container, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap admin: %w", err)
 	}
+
+	shareIdx, err := share.NewIndex(ctrl)
+	if err != nil {
+		return nil, fmt.Errorf("init share index: %w", err)
+	}
+	rt.SetShareIndex(shareIdx)
 
 	users, err := ctrl.ListUsers()
 	if err != nil {
@@ -231,6 +240,8 @@ func Build(cfg config.Config) (*Container, error) {
 	srv := transport.NewServer(cfg, auth, ctrl, j, proj, ws, gate, sb, rt, wb, pricingSync, quotaReader)
 	srv.SetAgentAuth(agentAuth)
 	srv.SetScheduler(schedSvc)
+	srv.InitShareHub(shareIdx)
+	addCleanup(func() { srv.CloseShareHub() })
 	for _, user := range users {
 		if user.Disabled {
 			continue
@@ -257,6 +268,7 @@ func Build(cfg config.Config) (*Container, error) {
 		ACP:          acpAdapter,
 		Pricing:      pricingSync,
 		Quota:        quotaReader,
+		Shares:       shareIdx,
 		Actor:        rt,
 		Workbench:    wb,
 		Scheduler:    schedSvc,
@@ -308,6 +320,9 @@ func (c *Container) Handler() http.Handler {
 }
 
 func (c *Container) Close() {
+	if c.Server != nil {
+		c.Server.CloseShareHub()
+	}
 	if c.stopIndexer != nil {
 		c.stopIndexer()
 	}

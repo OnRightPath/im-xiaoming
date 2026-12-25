@@ -81,6 +81,10 @@ func (s *TenantState) applyTurnUserMessageLocked(ev journal.Event) {
 		AccessID:          p.AccessID,
 		IsolatedTargets:   p.IsolatedTargets,
 		ActorID:           ev.ActorID,
+		SenderUserID:      p.SenderUserID,
+		SenderUsername:    p.SenderUsername,
+		SenderName:        p.SenderName,
+		HumanOnly:         p.HumanOnly,
 		Content:           p.Content,
 		Status:            "done",
 		CreatedAt:         ev.Timestamp,
@@ -92,7 +96,7 @@ func (s *TenantState) applyTurnUserMessageLocked(ev journal.Event) {
 			s.awaitingStart = make(map[string]string)
 		}
 		s.awaitingStart[ev.ThreadID] = ev.TurnID
-	} else if ev.ThreadID != "" {
+	} else if !p.HumanOnly && ev.ThreadID != "" {
 		delete(s.awaitingStart, ev.ThreadID)
 	}
 	if th := s.Threads[ev.ThreadID]; th != nil {
@@ -198,6 +202,12 @@ func (s *TenantState) applyTurnPermissionAskedLocked(ev journal.Event) {
 		var pv PermissionView
 		_ = json.Unmarshal(ev.Payload, &pv)
 		pv.Status = "pending"
+		if pv.TriggeredByUserID == 0 && turn.TriggeredByUserID != 0 {
+			pv.TriggeredByUserID = turn.TriggeredByUserID
+		}
+		if pv.TriggeredByName == "" && turn.TriggeredByName != "" {
+			pv.TriggeredByName = turn.TriggeredByName
+		}
 		exists := false
 		if pv.RequestID != "" {
 			for _, existing := range turn.Permissions {
@@ -220,12 +230,14 @@ func (s *TenantState) applyTurnPermissionDecidedLocked(ev journal.Event) {
 	}
 	if turn := s.turnByID[ev.TurnID]; turn != nil {
 		var p struct {
-			Project   *policy.ProjectSelection `json:"project,omitempty"`
-			RequestID string                   `json:"requestId"`
-			OptionID  string                   `json:"optionId"`
-			Title     string                   `json:"title,omitempty"`
-			ToolCall  string                   `json:"toolCallId,omitempty"`
-			Auto      bool                     `json:"auto,omitempty"`
+			Project          *policy.ProjectSelection `json:"project,omitempty"`
+			RequestID        string                   `json:"requestId"`
+			OptionID         string                   `json:"optionId"`
+			Title            string                   `json:"title,omitempty"`
+			ToolCall         string                   `json:"toolCallId,omitempty"`
+			Auto             bool                     `json:"auto,omitempty"`
+			ResolvedByUserID int64                    `json:"resolvedByUserId,omitempty"`
+			ResolvedByName   string                   `json:"resolvedByName,omitempty"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
 		denied := p.OptionID == "" || strings.HasPrefix(p.OptionID, "reject")
@@ -239,16 +251,26 @@ func (s *TenantState) applyTurnPermissionDecidedLocked(ev journal.Event) {
 				turn.Permissions[i].Decision = p.OptionID
 				turn.Permissions[i].Project = p.Project
 				turn.Permissions[i].Status = status
+				if p.ResolvedByUserID != 0 {
+					turn.Permissions[i].ResolvedByUserID = p.ResolvedByUserID
+				}
+				if p.ResolvedByName != "" {
+					turn.Permissions[i].ResolvedByName = p.ResolvedByName
+				}
 				matched = true
 			}
 		}
 		if !matched && p.Auto && p.RequestID != "" {
 			turn.Permissions = append(turn.Permissions, PermissionView{
-				RequestID:  p.RequestID,
-				ToolCallID: p.ToolCall,
-				Title:      p.Title,
-				Status:     status,
-				Decision:   p.OptionID,
+				RequestID:         p.RequestID,
+				ToolCallID:        p.ToolCall,
+				Title:             p.Title,
+				Status:            status,
+				Decision:          p.OptionID,
+				TriggeredByUserID: turn.TriggeredByUserID,
+				TriggeredByName:   turn.TriggeredByName,
+				ResolvedByUserID:  p.ResolvedByUserID,
+				ResolvedByName:    p.ResolvedByName,
 			})
 			recordTurnPermissionBlock(turn, p.RequestID)
 		}
@@ -446,24 +468,28 @@ func deriveAskCardsFromTool(threadTurns []*TurnView, current *TurnView, tool Too
 
 func (s *TenantState) addAssistantTurn(ev journal.Event) {
 	var p struct {
-		IsolatedUserTurn string `json:"isolatedUserTurn"`
-		ActorName        string `json:"actorName"`
-		Model            string `json:"model"`
+		IsolatedUserTurn  string `json:"isolatedUserTurn"`
+		ActorName         string `json:"actorName"`
+		Model             string `json:"model"`
+		TriggeredByUserID int64  `json:"triggeredByUserId"`
+		TriggeredByName   string `json:"triggeredByName"`
 	}
 	_ = json.Unmarshal(ev.Payload, &p)
 	turn := &TurnView{
-		IsolatedUserTurn: p.IsolatedUserTurn,
-		ID:               ev.TurnID,
-		CreatedSeq:       ev.Seq,
-		Revision:         ev.Seq,
-		WorkspaceID:      ev.WorkspaceID,
-		ThreadID:         ev.ThreadID,
-		Role:             "assistant",
-		ActorID:          ev.ActorID,
-		ActorName:        p.ActorName,
-		Model:            p.Model,
-		Status:           "streaming",
-		CreatedAt:        ev.Timestamp,
+		IsolatedUserTurn:  p.IsolatedUserTurn,
+		ID:                ev.TurnID,
+		CreatedSeq:        ev.Seq,
+		Revision:          ev.Seq,
+		WorkspaceID:       ev.WorkspaceID,
+		ThreadID:          ev.ThreadID,
+		Role:              "assistant",
+		ActorID:           ev.ActorID,
+		ActorName:         p.ActorName,
+		TriggeredByUserID: p.TriggeredByUserID,
+		TriggeredByName:   p.TriggeredByName,
+		Model:             p.Model,
+		Status:            "streaming",
+		CreatedAt:         ev.Timestamp,
 	}
 	s.Turns[ev.ThreadID] = append(s.Turns[ev.ThreadID], turn)
 	s.turnByID[turn.ID] = turn

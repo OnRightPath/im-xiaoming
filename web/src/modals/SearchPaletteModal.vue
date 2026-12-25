@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CornerDownLeft, Folder, Keyboard, Search, Users, X } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import type { ThreadView, WorkspaceView } from '@/kernel/types'
+import { sharedWsKey } from '@/stores/shareModule'
 import { useStudioStore } from '@/stores/studio'
 import { formatShortTime } from '@/utils/formatters'
 import { useModalDialog } from '@/utils/useModalDialog'
@@ -129,7 +130,18 @@ watch([query, filter], (_, __, cleanup) => {
   cleanup(() => { clearTimeout(timer); controller?.abort() })
 })
 
-function workspaceNameOf(wsId?: string) {
+function isSharedThread(t?: ThreadView) {
+  if (!t) return false
+  return typeof studio.isOwnThread === 'function' ? !studio.isOwnThread(t) : Boolean(t.ownerUserId)
+}
+
+function workspaceNameOf(wsId?: string, t?: ThreadView) {
+  if (t && isSharedThread(t)) {
+    const owner = t.ownerName || t.ownerUsername || tr('家庭成员')
+    const key = t.ownerUserId ? sharedWsKey(t.ownerUserId, t.workspaceId) : ''
+    const wsName = t.workspaceName || (key ? studio.sharedWorkspaceByKey?.[key]?.name : '') || ''
+    return wsName ? `${owner} · ${wsName}` : tr('由 {0} 共享', [owner])
+  }
   if (!wsId) return tr("默认工作区")
   return studio.workspaceById[wsId]?.name || wsId
 }
@@ -161,7 +173,7 @@ function toThreadItem(t: ThreadView, section: string): ResultItem {
     turnId: ranked.value.get(t.id)?.turnId,
     subtitle: ranked.value.has(t.id)
       ? (ranked.value.get(t.id)?.semantic ? tr('含义相近') + ' · ' : '') + ranked.value.get(t.id)!.snippet
-      : workspaceNameOf(t.workspaceId),
+      : workspaceNameOf(t.workspaceId, t),
     badge,
     badgeTone,
     time: formatShortTime(t.updatedAt),
@@ -170,9 +182,10 @@ function toThreadItem(t: ThreadView, section: string): ResultItem {
 }
 
 function toWorkspaceItem(w: WorkspaceView, section: string): ResultItem {
-  const running = studio.runningCountByWorkspace[w.id] || 0
-  const unreviewed = studio.unreviewedCountByWorkspace[w.id] || 0
-  const count = studio.threadCountByWorkspace[w.id] || 0
+  const key = w.key || w.id
+  const running = studio.runningCountByWorkspace[key] || 0
+  const unreviewed = studio.unreviewedCountByWorkspace[key] || 0
+  const count = studio.threadCountByWorkspace[key] || 0
   let badge: string | undefined
   let badgeTone: ResultItem['badgeTone']
   if (running > 0) {
@@ -185,12 +198,15 @@ function toWorkspaceItem(w: WorkspaceView, section: string): ResultItem {
     badge = tr("已归档")
     badgeTone = 'archived'
   }
+  const subtitle = w.ownerUserId
+    ? tr('由 {0} 共享', [w.ownerName || w.ownerUsername || tr('家庭成员')])
+    : (w.path || tr("{0} 个会话", [count]))
   return {
-    key: `ws:${w.id}`,
+    key: `ws:${key}`,
     kind: 'workspace',
     section,
     title: w.name,
-    subtitle: w.path || tr("{0} 个会话", [count]),
+    subtitle,
     badge,
     badgeTone,
     time: count > 0 ? tr("{0} 条", [count]) : '',
@@ -211,17 +227,21 @@ const results = computed<ResultItem[]>(() => {
 
   const matchThread = (t: ThreadView) => {
     if (!q) return true
-    const wsName = workspaceNameOf(t.workspaceId).toLowerCase()
+    const wsName = workspaceNameOf(t.workspaceId, t).toLowerCase()
     return (t.title || '').toLowerCase().includes(q) || wsName.includes(q) || ranked.value.has(t.id)
   }
 
   const matchWorkspace = (w: WorkspaceView) => {
     if (!q) return true
-    return w.name.toLowerCase().includes(q) || (w.path || '').toLowerCase().includes(q)
+    return (
+      w.name.toLowerCase().includes(q) ||
+      (w.path || '').toLowerCase().includes(q) ||
+      (w.ownerName || '').toLowerCase().includes(q)
+    )
   }
 
   if (filter.value === 'current') {
-    const current = studio.projected.threads.find(t => t.id === studio.activeThreadId)
+    const current = studio.threadById?.get?.(studio.activeThreadId) || studio.projected.threads.find(t => t.id === studio.activeThreadId)
     if (current && matchThread(current)) out.push(toThreadItem(current, tr('当前对话')))
     return out
   }
@@ -229,6 +249,9 @@ const results = computed<ResultItem[]>(() => {
   if (filter.value === 'workspaces') {
     for (const w of studio.activeWorkspaces) {
       if (matchWorkspace(w)) out.push(toWorkspaceItem(w, tr("工作目录")))
+    }
+    for (const sw of studio.sharedWorkspaces || []) {
+      if (matchWorkspace(sw)) out.push(toWorkspaceItem(sw, tr("与我共享")))
     }
     if (q) {
       for (const w of studio.archivedWorkspaces) {
@@ -270,6 +293,10 @@ const results = computed<ResultItem[]>(() => {
   const wsList = studio.activeWorkspaces.filter(matchWorkspace)
   for (const w of wsList.slice(0, q ? 8 : 4)) {
     out.push(toWorkspaceItem(w, tr("目录")))
+  }
+  const sharedWsList = (studio.sharedWorkspaces || []).filter(matchWorkspace)
+  for (const sw of sharedWsList.slice(0, q ? 6 : 3)) {
+    out.push(toWorkspaceItem(sw, tr("与我共享")))
   }
 
   if (q) {
@@ -357,7 +384,7 @@ function selectItem(item: ResultItem, e?: MouseEvent) {
     })
     if (studio.isMobile) studio.railOpen = false
   } else if (item.kind === 'workspace' && item.workspace) {
-    void studio.setRailFilterWorkspace(item.workspace.id)
+    void studio.setRailFilterWorkspace(item.workspace.key || item.workspace.id)
     if (!studio.railOpen && !studio.isMobile) studio.railOpen = true
   }
   emit('close')

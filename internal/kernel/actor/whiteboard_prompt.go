@@ -100,9 +100,16 @@ func buildFreshSessionPromptFull(systemPrompt, collaborationGuide, workspaceCont
 const practiceTextGuide = "请用文字回应这次练习追问，保留题目约定，只讲清当前卡点。"
 
 func assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt string, practiceText bool) string {
+	return assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, "", "", practiceText)
+}
+
+func assembleSessionPromptWithSpeaker(systemPrompt, collaborationGuide, workspaceContext, priorContext, userPrompt, speakerName, sharedNote string, practiceText bool) string {
 	var prefixParts []string
 	if strings.TrimSpace(systemPrompt) != "" {
 		prefixParts = append(prefixParts, "[System Instructions]\n"+systemPrompt)
+	}
+	if strings.TrimSpace(sharedNote) != "" {
+		prefixParts = append(prefixParts, strings.TrimSpace(sharedNote))
 	}
 	// Do not prepend inline <im-xiaoming-whiteboard> instructions when the turn
 	// already carries the dedicated NDJSON whiteboard studio specification.
@@ -122,8 +129,15 @@ func assembleSessionPrompt(systemPrompt, collaborationGuide, workspaceContext, p
 	if strings.TrimSpace(priorContext) != "" {
 		prefixParts = append(prefixParts, "[Previous Conversation Context]\nContinue seamlessly from this prior conversation:\n"+priorContext)
 	}
+	userHeader := "[User]"
+	if strings.TrimSpace(speakerName) != "" {
+		userHeader = "[User (" + strings.TrimSpace(speakerName) + ")]"
+	}
 	if len(prefixParts) == 0 {
+		if strings.TrimSpace(speakerName) != "" {
+			return userHeader + "\n" + userPrompt
+		}
 		return userPrompt
 	}
-	return strings.Join(prefixParts, "\n\n") + "\n\n[User]\n" + userPrompt
+	return strings.Join(prefixParts, "\n\n") + "\n\n" + userHeader + "\n" + userPrompt
 }

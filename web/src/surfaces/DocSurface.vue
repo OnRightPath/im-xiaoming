@@ -255,6 +255,7 @@ function onLineClick(lineNum: number, lineText: string, anchorEl: HTMLElement) {
     emit('focusAnchor', existing.firstId)
     return
   }
+  if (props.readOnly) return
   const rect = anchorEl.getBoundingClientRect()
   const quote = lineText.trim() || tr("第 {0} 行", [lineNum])
   emit('pick', {
@@ -301,8 +302,9 @@ function onTextareaKeydown(ev: KeyboardEvent) {
 
 <template>
   <div ref="surfaceEl" class="doc-surface">
-    <div v-if="inlineDiff?.changed || isMarkdown || !readOnly" class="doc-float-bar">
+    <div v-if="inlineDiff?.changed || isMarkdown || !readOnly || readOnly" class="doc-float-bar">
       <div class="sub-left">
+        <span v-if="readOnly" class="pill doc-ro-pill">{{ tr("只读") }}</span>
         <span v-if="inlineDiff?.changed" class="diff-pill">
           <span class="add-cnt">+{{ inlineDiff.added }}</span>
           <span class="del-cnt">-{{ inlineDiff.removed }}</span>

@@ -12,6 +12,8 @@ import { queryFile, useFilePreview } from './useFilePreview'
 interface OpenOptions {
   refresh?: boolean
   workspaceId?: string
+  ownerUserId?: number
+  threadId?: string
   line?: number
   expectedVersion?: string
 }
@@ -20,10 +22,12 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
   const studio = useStudioStore()
   const stage = useStageStore()
   const { drafts, pendingWrites, edit, saved: finishDraftSave } = useCanvasDrafts()
-  const { currentDir, dirOpen, loadDir } = directory
+  const { currentDir, dirOpen, dirReadOnly, loadDir } = directory
   const preview = useFilePreview(() => studio.activeFilePath)
-  const { showFile, content: fileContent, baseVersion, hasInlineContent, isReadOnlyExternal } = preview
+  const { showFile, content: fileContent, baseVersion, hasInlineContent, isReadOnlyExternal, serverReadOnly } = preview
   const fileWorkspaceId = ref('')
+  const fileOwnerUserId = ref<number | undefined>(undefined)
+  const fileThreadId = ref<string | undefined>(undefined)
   const targetLine = ref<number | null>(null)
   const positionWarning = ref('')
   const fileError = ref('')
@@ -36,14 +40,33 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
   let openFileSeq = 0
   let aiUpdatedTimer: ReturnType<typeof setTimeout> | null = null
   let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null
-  const fileKey = computed(() => JSON.stringify([fileWorkspaceId.value, studio.activeFilePath]))
+  const isReadOnly = computed(() =>
+    Boolean(isReadOnlyExternal.value || serverReadOnly.value || dirReadOnly.value || studio.isActiveCanvasReadOnly),
+  )
+  const fileKey = computed(() =>
+    fileOwnerUserId.value
+      ? JSON.stringify([fileOwnerUserId.value, fileWorkspaceId.value, studio.activeFilePath])
+      : JSON.stringify([fileWorkspaceId.value, studio.activeFilePath]),
+  )
   const saving = computed(() => pendingWrites.has(fileKey.value))
-  const currentDraft = computed(() => hasInlineContent.value && !isReadOnlyExternal.value
+  const currentDraft = computed(() => hasInlineContent.value && !isReadOnly.value
     ? drafts.get(fileKey.value) : undefined)
   const draftConflict = computed(() => !!currentDraft.value && currentDraft.value.version !== baseVersion.value)
 
+  function activeScopeOwnerUserId(): number | undefined {
+    return studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId
+  }
+
+  function activeScopeThreadId(): string | undefined {
+    const isThreadOnly = Boolean(
+      studio.activeWorkspace?.threadOnlyShare ||
+      (studio.activeThread?.shareSource === 'thread' && !studio.activeWorkspaceOwnerUserId),
+    )
+    return isThreadOnly && studio.activeThread?.id ? studio.activeThread.id : undefined
+  }
+
   function updateDraft(text: string) {
-    if (fileWorkspaceId.value && !isReadOnlyExternal.value) {
+    if (fileWorkspaceId.value && !isReadOnly.value) {
       edit(fileKey.value, text, fileContent.value, baseVersion.value)
     }
   }
@@ -63,6 +86,8 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     cancelRead()
     fileVersion++
     fileWorkspaceId.value = ''
+    fileOwnerUserId.value = undefined
+    fileThreadId.value = undefined
     studio.activeFilePath = ''
     draftDirty.value = false
     positionWarning.value = ''
@@ -78,6 +103,8 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
   async function openFileInternal(path: string, options: OpenOptions = {}) {
     const { refresh, workspaceId, expectedVersion } = options
     const wsId = workspaceId || studio.activeWorkspace?.id
+    const ownerUserId = options.ownerUserId ?? activeScopeOwnerUserId()
+    const threadId = options.threadId ?? activeScopeThreadId()
     if (!wsId || !path) return
     if (refresh) cancelRead()
     else {
@@ -88,8 +115,8 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
     openFileAbortCtrl = ctrl
     try {
-      const res = await queryFile(wsId, path, ctrl?.signal)
-      if (reqSeq !== openFileSeq || wsId !== studio.activeWorkspace?.id) return
+      const res = await queryFile(wsId, path, ctrl?.signal, { ownerUserId, threadId })
+      if (reqSeq !== openFileSeq || wsId !== studio.activeWorkspace?.id || ownerUserId !== activeScopeOwnerUserId()) return
       if (refresh && draftDirty.value) return
       if (res.kind === 'dir') {
         const dirPath = res.path === '.' ? '' : res.path || ''
@@ -106,6 +133,8 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
       const changed = refresh && (res.kind === 'text' || res.kind === 'spreadsheet') && typeof res.content === 'string' && res.content !== fileContent.value
       studio.activeFilePath = resolvedPath
       fileWorkspaceId.value = wsId
+      fileOwnerUserId.value = ownerUserId
+      fileThreadId.value = threadId
       showFile(res)
       let line = options.line
       if (expectedVersion && expectedVersion !== res.version) {
@@ -119,7 +148,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
         draftDirty.value = !!currentDraft.value
         preferSource.value = draftDirty.value
         targetLine.value = line && line > 0 ? line : null
-        if (!resolvedPath.startsWith('/') && wsId === studio.activeWorkspace?.id) {
+        if (!resolvedPath.startsWith('/') && wsId === studio.activeWorkspace?.id && !threadId) {
           const slashIdx = resolvedPath.lastIndexOf('/')
           const parentDir = slashIdx > 0 ? resolvedPath.slice(0, slashIdx) : ''
           if (parentDir !== currentDir.value) void loadDir(parentDir).catch(() => {})
@@ -149,7 +178,8 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
 
   async function handleDirectEdit(nextContent: string) {
     const wsId = fileWorkspaceId.value || studio.activeWorkspace?.id
-    if (!wsId || !studio.activeFilePath || isReadOnlyExternal.value) return
+    const ownerUserId = fileOwnerUserId.value ?? activeScopeOwnerUserId()
+    if (!wsId || !studio.activeFilePath || isReadOnly.value) return
     if (saving.value || loadingFile.value || draftConflict.value || !hasInlineContent.value) return
     const key = fileKey.value
     const epoch = studio.sessionEpoch
@@ -159,13 +189,14 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     pendingWrites.add(key)
     try {
       const task = stage.taskSession
-      const episodeId = task?.workspaceId === wsId && task.episode.target?.path === studio.activeFilePath &&
+      const episodeId = !ownerUserId && task?.workspaceId === wsId && task.episode.target?.path === studio.activeFilePath &&
         !task.episode.first ? task.episode.id : undefined
       const saved = await dispatchCommand<{ version: string; episode?: Episode }>('workspace.file.write', {
         workspaceId: wsId,
         path: studio.activeFilePath,
         content: nextContent,
         version: previous,
+        ...(ownerUserId ? { ownerUserId } : {}),
         ...(episodeId ? { episodeId } : {}),
       })
       if (epoch !== studio.sessionEpoch) return
@@ -189,7 +220,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     }
   }
 
-  watch([() => studio.activeWorkspace?.id, () => studio.sessionEpoch], clearFile, { flush: 'sync' })
+  watch([() => studio.activeWorkspace?.id, activeScopeOwnerUserId, () => studio.sessionEpoch], clearFile, { flush: 'sync' })
 
   watch(
     () => studio.fileOpenRequest,
@@ -197,7 +228,9 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
       if (!req?.path) return
       // Consume once. Re-entering the canvas must not replay an older link.
       studio.fileOpenRequest = null
-      if (req.workspaceId && req.workspaceId !== studio.activeWorkspace?.id) {
+      const reqScope = req as OpenOptions & { workspaceId?: string; path: string }
+      const reqOwner = reqScope.ownerUserId
+      if (req.workspaceId && !reqOwner && req.workspaceId !== studio.activeWorkspace?.id) {
         if (!studio.workspaceById[req.workspaceId]) {
           studio.activeFilePath = ''
           fileError.value = tr("工作区不存在")
@@ -206,7 +239,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
         // Keep the directory, annotation queue and editing thread in the same workspace.
         void studio.selectWorkspace(req.workspaceId, { preserveSpoke: 'canvas' })
       }
-      void openFileInternal(req.path, req)
+      void openFileInternal(req.path, reqScope)
     },
     { immediate: true },
   )
@@ -216,9 +249,13 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     eventRefreshTimer = setTimeout(() => {
       eventRefreshTimer = null
       if (stage.canvasLens !== 'files') return
-      void loadDir(currentDir.value).catch(() => {})
+      if (!activeScopeThreadId()) void loadDir(currentDir.value).catch(() => {})
       if (studio.activeFilePath && !loadingFile.value && !saving.value && !draftDirty.value) {
-        void openFileInternal(studio.activeFilePath, { refresh: true })
+        void openFileInternal(studio.activeFilePath, {
+          refresh: true,
+          ownerUserId: fileOwnerUserId.value,
+          threadId: fileThreadId.value,
+        })
       }
     }, 180)
   }
@@ -237,7 +274,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
   )
 
   watch(
-    () => lastFileChange(studio.projected.recentEvents, fileWorkspaceId.value || studio.activeWorkspace?.id),
+    () => lastFileChange(studio.activeRecentEvents ?? studio.projected.recentEvents, fileWorkspaceId.value || studio.activeWorkspace?.id),
     event => {
       if (event && stage.canvasLens === 'files') scheduleSurfaceEventRefresh()
     },
@@ -254,7 +291,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
   })
 
   return {
-    ...preview, fileWorkspaceId, targetLine, positionWarning, fileError, loadingFile, saving,
+    ...preview, isReadOnly, fileWorkspaceId, fileOwnerUserId, fileThreadId, targetLine, positionWarning, fileError, loadingFile, saving,
     preferSource, aiUpdatedBadge, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
     openFileInternal, handleDirectEdit, clearFile, fileGeneration: () => fileVersion,
   }

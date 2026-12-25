@@ -154,7 +154,7 @@ func (a *Adapter) EvictAgent(agentID string, includeInFlight bool) int {
 
 	for _, c := range evicted {
 		if includeInFlight && a.policy != nil && c.tc != nil {
-			a.policy.CancelThreadApprovals(c.tc.UserID, c.threadID)
+			a.policy.CancelThreadApprovals(c.policyUserID(), c.threadID)
 		}
 		c.close()
 	}

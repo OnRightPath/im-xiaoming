@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"im-xiaoming/internal/kernel/journal"
@@ -93,6 +94,13 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 
 	queryWSID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
 	queryDir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	queryOwnerID, okOwner := parseOwnerUserIDQuery(r, tc)
+	if !okOwner {
+		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
+		return
+	}
+	hasQueryOwner := strings.TrimSpace(r.URL.Query().Get("ownerUserId")) != ""
+	ownerUserID := queryOwnerID
 	wsID := queryWSID
 	subDir := queryDir
 	normQueryDir := ""
@@ -105,6 +113,7 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 	}
 
 	var rootDir string
+	var scopedTC *tenant.Context
 	var cleanDir string
 	var resolved bool
 
@@ -116,7 +125,7 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			return http.StatusBadRequest, "缺少目标工作区 workspaceId（请通过 URL 参数或在文件字段之前提供）", policy.ErrInvalidInput
 		}
 		var err error
-		rootDir, err = s.workbench.ResolveWorkspaceDir(tc, wsID)
+		rootDir, scopedTC, err = s.workbench.ResolveWorkspaceDirForOwner(ownerUserID, tc, wsID, true)
 		if err != nil {
 			status, msg := classifyDomainErr(err)
 			return status, msg, err
@@ -168,6 +177,27 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			}
 			val := strings.TrimSpace(string(rawVal))
 			switch fieldName {
+			case "ownerUserId":
+				if val != "" {
+					parsed, pErr := strconv.ParseInt(val, 10, 64)
+					if pErr != nil || parsed < 0 {
+						writeUploadErr(w, http.StatusBadRequest, "无效的 ownerUserId", results, false)
+						return
+					}
+					if parsed == 0 {
+						parsed = tc.UserID
+					}
+					if !resolved {
+						if hasQueryOwner && parsed != queryOwnerID {
+							writeUploadErr(w, http.StatusBadRequest, "表单字段 ownerUserId 与 URL 参数冲突", results, false)
+							return
+						}
+						ownerUserID = parsed
+					} else if parsed != ownerUserID {
+						writeUploadErr(w, http.StatusBadRequest, "文件字段后出现冲突的 ownerUserId 参数", results, false)
+						return
+					}
+				}
 			case "workspaceId":
 				if !resolved {
 					if queryWSID != "" && val != "" && val != queryWSID {
@@ -233,7 +263,7 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			writeUploadErr(w, http.StatusConflict, "同一批上传包含重名文件："+name, results, false)
 			return
 		}
-		written, writeErrVal := s.workspace.WriteFileStream(tc, rootDir, relTarget, part, maxUploadFileBytes)
+		written, writeErrVal := s.workspace.WriteFileStream(scopedTC, rootDir, relTarget, part, maxUploadFileBytes)
 		_ = part.Close()
 		if writeErrVal != nil {
 			var maxErr *http.MaxBytesError
@@ -255,7 +285,7 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			Path: relTarget,
 			Size: written,
 		}
-		if _, jErr := s.journal.Append(tc, journal.EventWorkspaceFileMutated, wsID, "", "", tc.Username, journal.FileMutation{Op: "upload", Path: relTarget, Size: &written}); jErr != nil {
+		if _, jErr := s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, wsID, "", "", tc.Username, journal.FileMutation{Op: "upload", Path: relTarget, Size: &written}); jErr != nil {
 			entry.JournalFailed = true
 			results = append(results, entry)
 			writeUploadErr(w, http.StatusInternalServerError, "文件已保存但事件日志写入失败，请刷新核对工作区状态", results, true)

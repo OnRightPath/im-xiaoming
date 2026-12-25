@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"im-xiaoming/internal/kernel/journal"
+	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/kernel/projection"
 	"im-xiaoming/internal/kernel/tenant"
@@ -337,6 +338,24 @@ func (r *Runtime) queueTargets(tc *tenant.Context, th *projection.ThreadView, te
 // ReviseQueueItem checks edits and retries against the original recipients.
 // Only the text can change, never the binding.
 func (r *Runtime) ReviseQueueItem(tc *tenant.Context, th *projection.ThreadView, item *projection.QueueItem, text string) error {
+	return r.ReviseQueueItemForOwner(tc.UserID, tc, th, item, text)
+}
+
+// ReviseQueueItemForOwner validates queue text edits for both private and shared threads.
+// In shared Brainstorming Mode threads, queued items always target explicit @mentioned
+// non-isolated agents, so edits must keep at least one authorized non-isolated @agent mention.
+func (r *Runtime) ReviseQueueItemForOwner(ownerUserID int64, tc *tenant.Context, th *projection.ThreadView, item *projection.QueueItem, text string) error {
+	if r.isThreadSharedMode(ownerUserID, tc.UserID, th) {
+		mentioned, err := r.resolveSharedMentions(tc, th, text)
+		if err != nil {
+			return err
+		}
+		if len(mentioned) == 0 {
+			return fmt.Errorf("%w: queued message in shared thread must mention an @agent", policy.ErrInvalidInput)
+		}
+		item.Content = text
+		return nil
+	}
 	targets, err := r.queueTargets(tc, th, text)
 	if err != nil {
 		return err

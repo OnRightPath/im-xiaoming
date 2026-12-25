@@ -5,11 +5,13 @@ import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
 import { Check, Copy, GitBranch, Loader2, Pencil, Quote, RotateCw, Send, Trash2 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
+import MemberAvatar from '@/components/MemberAvatar.vue'
 import { hasMathDelimiters, renderMathText, renderStreamingMarkdownBlocks } from '@/kernel/markdown'
 import { isAskQuestionTool, resolveToolAskCards, resolveTurnAskCards } from '@/kernel/askQuestion'
 import { computeTurnLayout } from '@/kernel/turnLayout'
 import { splitTurnSegments, type WhiteboardData } from '@/kernel/whiteboard'
 import type { TurnView } from '@/kernel/types'
+import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
 import { extractCleanSelectionText, extractSurroundingContext } from '@/utils/selectionText'
 import { createSelectionCapture } from '@/utils/selectionCapture'
@@ -30,11 +32,59 @@ const props = defineProps<{
   askAnswered?: boolean
   whiteboardAskHandler?: (prompt: string) => void
 }>()
+const auth = useAuthStore()
 const studio = useStudioStore()
 const { copied, copy: copyWithFeedback } = useCopyFeedback(1500)
 const editing = ref(false)
 const editedText = ref('')
 const editBusy = ref(false)
+
+const isReadOnly = computed(() => studio.isActiveThreadReadOnly)
+const isOwnThread = computed(() => studio.isOwnThread(studio.activeThread))
+const effectiveSenderUserId = computed<number | undefined>(() => {
+  if (props.turn.role !== 'user') return undefined
+  if (props.turn.senderUserId) return props.turn.senderUserId
+  if (!isOwnThread.value) return studio.activeThread?.ownerUserId
+  return undefined
+})
+const effectiveSenderUsername = computed(() => {
+  if (props.turn.senderUsername) return props.turn.senderUsername
+  if (!isOwnThread.value && !props.turn.senderUserId) return studio.activeThread?.ownerUsername || ''
+  return ''
+})
+const senderDisplayName = computed(() => {
+  if (props.turn.senderName || props.turn.senderUsername) {
+    return props.turn.senderName || props.turn.senderUsername || ''
+  }
+  if (!isOwnThread.value && !props.turn.senderUserId) {
+    return studio.activeThread?.ownerName || studio.activeThread?.ownerUsername || props.turn.actorId || ''
+  }
+  return props.turn.actorId || ''
+})
+const showSenderAttribution = computed(() => {
+  if (props.turn.role !== 'user') return false
+  if (studio.isActiveThreadShared) {
+    return Boolean(props.turn.senderName || props.turn.senderUsername || effectiveSenderUserId.value)
+  }
+  return Boolean(effectiveSenderUserId.value && auth.user?.id && effectiveSenderUserId.value !== auth.user.id)
+})
+const isPeerUserMsg = computed(() =>
+  showSenderAttribution.value &&
+  Boolean(effectiveSenderUserId.value && (!auth.user?.id || effectiveSenderUserId.value !== auth.user.id)),
+)
+
+async function forkFromHere() {
+  const th = studio.activeThread
+  if (th && !studio.isOwnThread(th) && th.ownerUserId) {
+    await studio.forkSharedThread({
+      ownerUserId: th.ownerUserId,
+      threadId: th.id,
+      upToTurnId: props.turn.id,
+    })
+    return
+  }
+  await studio.forkThread(props.turn.id)
+}
 function editMessage() {
   editedText.value = props.turn.content || ''
   editing.value = true
@@ -249,7 +299,21 @@ function captureTextSelection() {
 }
 
 async function onAskSubmit(ans: string) {
-  await studio.sendMessage(ans)
+  if (studio.isActiveThreadReadOnly) return
+  let text = ans
+  if (studio.isActiveThreadShared) {
+    const actorId = props.turn.actorId || ''
+    const actor = actorAgent.value
+    const isIsolated =
+      !actorId ||
+      actorId.startsWith('isolated-') ||
+      actor?.backend === 'isolated' ||
+      Boolean(actor?.sandboxId)
+    if (!isIsolated && !text.trim().startsWith('@') && !text.trim().startsWith('＠')) {
+      text = `@${actorId} ${text}`
+    }
+  }
+  await studio.sendMessage(text)
 }
 
 const selectionCapture = createSelectionCapture()
@@ -296,8 +360,24 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- User Message: Original im 小明 Directional Frosted Glass Bubble (20px 20px 12px 20px) -->
-  <article :data-turn-id="turn.id" v-if="turn.role === 'user'" class="turn-user" :class="{ 'turn-historical': isHistorical }">
-    <div class="user-wrap">
+  <article
+    :data-turn-id="turn.id"
+    v-if="turn.role === 'user'"
+    class="turn-user"
+    :class="{ 'turn-historical': isHistorical, 'is-peer': isPeerUserMsg, 'is-shared-self': showSenderAttribution && !isPeerUserMsg }"
+  >
+    <MemberAvatar
+      v-if="isPeerUserMsg"
+      :name="senderDisplayName"
+      :username="effectiveSenderUsername"
+      :user-id="effectiveSenderUserId"
+      :size="24"
+      class="peer-avatar"
+    />
+    <div class="user-wrap" :class="{ 'peer-wrap': isPeerUserMsg }">
+      <div v-if="isPeerUserMsg" class="peer-sender-row">
+        <span class="peer-sender-name">{{ senderDisplayName }}</span>
+      </div>
       <div v-if="editing" class="user-edit">
         <textarea v-model="editedText" :aria-label="tr('编辑消息')" :disabled="editBusy" />
         <div class="user-edit-actions">
@@ -309,18 +389,18 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div v-else-if="userHasMath" class="msg-card user-bubble math-text" v-html="renderedUserHtml" />
-      <div v-else class="msg-card user-bubble">{{ displayUserText }}</div>
+      <div v-else-if="userHasMath" class="msg-card user-bubble math-text" :class="{ 'peer-bubble': isPeerUserMsg }" v-html="renderedUserHtml" />
+      <div v-else class="msg-card user-bubble" :class="{ 'peer-bubble': isPeerUserMsg }">{{ displayUserText }}</div>
       <div v-if="!editing" class="chat-meta-bar user-meta">
-        <button type="button" class="act-btn" :title="tr('编辑消息')" @click="editMessage"><Pencil :size="12" /></button>
+        <button v-if="isOwnThread && !isReadOnly" type="button" class="act-btn" :title="tr('编辑消息')" @click="editMessage"><Pencil :size="12" /></button>
         <button type="button" class="act-btn" :class="{ copied }" :title="tr('复制')" @click="copyAll">
           <Check v-if="copied" :size="12" class="check-pop" />
           <Copy v-else :size="12" />
         </button>
-        <button v-if="isLast" type="button" class="act-btn" :title="tr('从此分支')" @click="studio.forkThread(turn.id)">
+        <button v-if="isLast" type="button" class="act-btn" :title="tr('从此分支')" @click="forkFromHere">
           <GitBranch :size="12" />
         </button>
-        <button v-if="isLast" type="button" class="act-btn danger-act" :title="tr('删除上一条对话')" @click="studio.deleteLastTurn(turn.id)">
+        <button v-if="isLast && isOwnThread && !isReadOnly" type="button" class="act-btn danger-act" :title="tr('删除上一条对话')" @click="studio.deleteLastTurn(turn.id)">
           <Trash2 :size="12" />
         </button>
       </div>
@@ -378,6 +458,10 @@ onBeforeUnmount(() => {
         :permission="perm"
         :thread-id="turn.threadId"
         :turn-id="turn.id"
+        :owner-user-id="studio.activeOwnerUserId"
+        :shared="studio.isActiveThreadShared"
+        :triggered-by-name="studio.isActiveThreadShared ? (perm.triggeredByName || turn.triggeredByName) : undefined"
+        :read-only="isReadOnly"
       />
 
       <template v-for="(wb, wIdx) in layout.promotedWhiteboards" :key="`pwb-${wIdx}`">
@@ -421,7 +505,9 @@ onBeforeUnmount(() => {
         v-if="effectiveAskCards.length"
         :cards="effectiveAskCards"
         :answered="askAnswered"
-        :disabled="askAnswered ? true : (turn.status === 'streaming' || Boolean(studio.activeThread?.running))"
+        :disabled="isReadOnly || (askAnswered ? true : (turn.status === 'streaming' || Boolean(studio.activeThread?.running)))"
+        :triggered-by-name="studio.isActiveThreadShared ? turn.triggeredByName : undefined"
+        :read-only="isReadOnly"
         :submit-handler="onAskSubmit"
       />
 
@@ -446,16 +532,16 @@ onBeforeUnmount(() => {
           <Check v-if="copied" :size="12.5" class="check-pop" />
           <Copy v-else :size="12.5" />
         </button>
-        <button type="button" class="act-btn" :title="tr('引用回复')" @click="quoteTurnContent">
+        <button v-if="!isReadOnly" type="button" class="act-btn" :title="tr('引用回复')" @click="quoteTurnContent">
           <Quote :size="12.5" />
         </button>
-        <button type="button" class="act-btn" :title="turn.recoveryForTurnId ? tr('重试') : tr('重新生成')" @click="studio.regenerateFromTurn(turn.id)">
+        <button v-if="isOwnThread && !isReadOnly" type="button" class="act-btn" :title="turn.recoveryForTurnId ? tr('重试') : tr('重新生成')" @click="studio.regenerateFromTurn(turn.id)">
           <RotateCw :size="12.5" />
         </button>
-        <button type="button" class="act-btn" :title="tr('从此创建分支')" @click="studio.forkThread(turn.id)">
+        <button type="button" class="act-btn" :title="tr('从此创建分支')" @click="forkFromHere">
           <GitBranch :size="12.5" />
         </button>
-        <button v-if="isLast" type="button" class="act-btn danger-act" :title="tr('删除上一条对话')" @click="studio.deleteLastTurn(turn.id)">
+        <button v-if="isLast && isOwnThread && !isReadOnly" type="button" class="act-btn danger-act" :title="tr('删除上一条对话')" @click="studio.deleteLastTurn(turn.id)">
           <Trash2 :size="12.5" />
         </button>
       </div>
@@ -517,6 +603,33 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   contain: layout style;
   transform-origin: bottom right;
+}
+.turn-user.is-peer {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 8px;
+  transform-origin: bottom left;
+}
+.peer-avatar {
+  margin-top: 2px;
+}
+.user-wrap.peer-wrap {
+  align-items: flex-start;
+}
+.peer-sender-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 4px;
+}
+.peer-sender-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+}
+.user-bubble.peer-bubble {
+  border-radius: 12px 20px 20px 20px;
+  background: color-mix(in srgb, var(--accent-color) 7%, var(--glass-user-bg));
 }
 .turn-user:not(.turn-historical) {
   animation: userTurnLand 300ms var(--ease-recoil);

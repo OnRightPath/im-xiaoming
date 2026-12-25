@@ -7,7 +7,7 @@ import { t as tr } from '@/i18n'
 import AccountQuotaDetail from '@/components/AccountQuotaDetail.vue'
 import { fetchAccountQuota, resolveQuotaProvider } from '@/components/useAccountQuota'
 
-const props = defineProps<{ agent: Agent | null; model?: string; mobile?: boolean; quota?: boolean }>()
+const props = defineProps<{ agent: Agent | null; model?: string; mobile?: boolean; quota?: boolean; canUpload?: boolean }>()
 defineEmits<{ close: []; upload: [] }>()
 const studio = useStudioStore()
 const panel = ref<'context' | 'quota' | null>(props.quota ? 'quota' : null)
@@ -67,7 +67,13 @@ watch(panel, () => nextTick(focusMenu))
       <button type="button" class="popover-item" @click="panel = 'context'">
         <PieChart :size="15" />{{ tr('会话上下文') }}<ChevronRight :size="14" />
       </button>
-      <button v-if="!mobile" type="button" class="popover-item" @click="$emit('upload')">
+      <button
+        v-if="!mobile && !studio.isActiveCanvasReadOnly"
+        type="button"
+        class="popover-item"
+        :disabled="canUpload === false"
+        @click="$emit('upload')"
+      >
         <Paperclip :size="15" />{{ tr('上传文件') }}<span class="item-grow" />
       </button>
     </template>

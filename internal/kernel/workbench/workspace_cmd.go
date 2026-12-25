@@ -14,8 +14,10 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/runner"
+	"im-xiaoming/internal/store"
 )
 
 func (s *Service) defaultAdminProjectRoot(fallback string) string {
@@ -226,17 +228,42 @@ func (s *Service) workspaceDelete(tc *tenant.Context, raw json.RawMessage) (map[
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := st.GetWorkspace(p.ID); !ok {
+	wsView, ok := st.GetWorkspace(p.ID)
+	if !ok {
 		return nil, fmt.Errorf("%w: workspace not found", policy.ErrNotFound)
 	}
 	ev, err := s.journal.Append(tc, journal.EventWorkspaceDeleted, p.ID, "", "", tc.Username, p)
 	if err != nil {
 		return nil, err
 	}
+	if s.control != nil {
+		_ = s.control.DeleteWorkspaceSharesByWorkspace(tc.UserID, p.ID)
+	}
+	var affected []int64
+	if s.shares != nil {
+		affected = s.shares.DeleteWorkspace(tc.UserID, p.ID)
+	}
+	for _, uid := range affected {
+		if s.shareNotifier != nil {
+			s.shareNotifier.RevokeWorkspaceAccess(tc.UserID, p.ID, uid)
+		}
+		s.cancelRevokedWorkspaceTurns(tc.UserID, p.ID, uid)
+	}
+	if s.shareNotifier != nil && len(affected) > 0 {
+		s.shareNotifier.NotifyShareControl(affected, share.ControlEvent{
+			Kind:          journal.EventShareRevoked,
+			TargetType:    store.ShareTargetWorkspace,
+			TargetID:      p.ID,
+			OwnerUserID:   tc.UserID,
+			OwnerUsername: tc.Username,
+			OwnerName:     share.ContextDisplayName(tc),
+			Title:         wsView.Name,
+		})
+	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
 
-func (s *Service) fileWrite(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) fileWrite(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		EpisodeID   string `json:"episodeId"`
 		WorkspaceID string `json:"workspaceId"`
@@ -247,26 +274,26 @@ func (s *Service) fileWrite(tc *tenant.Context, raw json.RawMessage) (map[string
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.Path) == "" {
 		return nil, fmt.Errorf("%w: path required", policy.ErrInvalidInput)
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.workspace.WriteFile(tc, dir, p.Path, p.Content, p.Version); err != nil {
+	if err := s.workspace.WriteFile(scopedTC, dir, p.Path, p.Content, p.Version); err != nil {
 		return nil, err
 	}
 	size := int64(len(p.Content))
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "write", Path: p.Path, Size: &size})
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "write", Path: p.Path, Size: &size})
 	if err != nil {
 		return nil, fmt.Errorf("file written to workspace but journal persistence failed: %w", err)
 	}
 	result := map[string]any{"ok": true, "path": p.Path, "seq": ev.Seq, "version": tenant.FileVersion([]byte(p.Content))}
-	if p.EpisodeID != "" {
+	if p.EpisodeID != "" && ownerUserID == tc.UserID {
 		result["episode"] = s.observeEpisodeWrite(tc, ev, p.EpisodeID, p.Path, p.Version, p.Content)
 	}
 	return result, nil
 }
 
-func (s *Service) dirCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) dirCreate(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID string `json:"workspaceId"`
 		Path        string `json:"path"`
@@ -275,21 +302,21 @@ func (s *Service) dirCreate(tc *tenant.Context, raw json.RawMessage) (map[string
 		return nil, fmt.Errorf("%w: path required", policy.ErrInvalidInput)
 	}
 	cleanPath := strings.TrimSpace(p.Path)
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.workspace.MakeDir(tc, dir, cleanPath); err != nil {
+	if err := s.workspace.MakeDir(scopedTC, dir, cleanPath); err != nil {
 		return nil, err
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "mkdir", Path: cleanPath})
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "mkdir", Path: cleanPath})
 	if err != nil {
 		return nil, fmt.Errorf("directory created in workspace but journal persistence failed: %w", err)
 	}
 	return map[string]any{"ok": true, "path": cleanPath, "seq": ev.Seq}, nil
 }
 
-func (s *Service) fileDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) fileDelete(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID string `json:"workspaceId"`
 		Path        string `json:"path"`
@@ -297,21 +324,21 @@ func (s *Service) fileDelete(tc *tenant.Context, raw json.RawMessage) (map[strin
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.Path) == "" {
 		return nil, fmt.Errorf("%w: path required", policy.ErrInvalidInput)
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.workspace.DeletePath(tc, dir, p.Path); err != nil {
+	if err := s.workspace.DeletePath(scopedTC, dir, p.Path); err != nil {
 		return nil, err
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "delete", Path: p.Path})
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "delete", Path: p.Path})
 	if err != nil {
 		return nil, fmt.Errorf("path deleted from workspace but journal persistence failed: %w", err)
 	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
 
-func (s *Service) gitCommit(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) gitCommit(ctx context.Context, ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID string   `json:"workspaceId"`
 		Message     string   `json:"message"`
@@ -321,18 +348,18 @@ func (s *Service) gitCommit(ctx context.Context, tc *tenant.Context, raw json.Ra
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	oid, err := s.workspace.GitCommit(ctx, tc, dir, p.Message, p.Version, p.Files...)
+	oid, err := s.workspace.GitCommit(ctx, scopedTC, dir, p.Message, p.Version, p.Files...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
 	return map[string]any{"ok": true, "oid": oid}, nil
 }
 
-func (s *Service) snapshotCapture(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) snapshotCapture(ctx context.Context, ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID string `json:"workspaceId"`
 		Label       string `json:"label"`
@@ -340,14 +367,14 @@ func (s *Service) snapshotCapture(ctx context.Context, tc *tenant.Context, raw j
 	if err := decodePayload(raw, &p); err != nil {
 		return nil, err
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(p.Label) == "" {
 		p.Label = "手动快照"
 	}
-	view, seq, err := s.checkpoint(ctx, tc, dir, p.WorkspaceID, p.Label)
+	view, seq, err := s.checkpointForOwner(ctx, ownerUserID, scopedTC, dir, p.WorkspaceID, p.Label)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +382,11 @@ func (s *Service) snapshotCapture(ctx context.Context, tc *tenant.Context, raw j
 }
 
 func (s *Service) checkpoint(ctx context.Context, tc *tenant.Context, dir, workspaceID, label string) (*projection.SnapshotView, uint64, error) {
-	snap, err := s.workspace.CaptureSnapshot(ctx, tc, dir, label)
+	return s.checkpointForOwner(ctx, tc.UserID, tc, dir, workspaceID, label)
+}
+
+func (s *Service) checkpointForOwner(ctx context.Context, ownerUserID int64, scopedTC *tenant.Context, dir, workspaceID, label string) (*projection.SnapshotView, uint64, error) {
+	snap, err := s.workspace.CaptureSnapshot(ctx, scopedTC, dir, label)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -371,14 +402,14 @@ func (s *Service) checkpoint(ctx context.Context, tc *tenant.Context, dir, works
 		BeforeOID: snap.OID, AfterOID: snap.OID, Branch: snap.Branch,
 		ChangedFiles: []string{}, Label: label,
 	}
-	ev, err := s.journal.Append(tc, journal.EventSnapshotCreated, workspaceID, "", "", tc.Username, view)
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventSnapshotCreated, workspaceID, "", "", scopedTC.Username, view)
 	if err != nil {
 		return nil, 0, err
 	}
 	return &view, ev.Seq, nil
 }
 
-func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) snapshotRestore(ctx context.Context, ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID    string   `json:"workspaceId"`
 		SnapshotID     string   `json:"snapshotId,omitempty"`
@@ -389,11 +420,11 @@ func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw j
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.TargetOID) == "" {
 		return nil, fmt.Errorf("%w: targetOid required", policy.ErrInvalidInput)
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	state, err := s.proj.StateFor(tc.UserID)
+	state, err := s.proj.StateFor(ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +434,7 @@ func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw j
 	}
 	after := snap.AfterOID
 	if snap.TreeID != "" {
-		if !tc.IsAdmin() || s.isolatedRuntime == nil || !runner.ValidID(snap.TreeID) || snap.DirectoryKey == "" {
+		if ownerUserID != tc.UserID || !tc.IsAdmin() || s.isolatedRuntime == nil || !runner.ValidID(snap.TreeID) || snap.DirectoryKey == "" {
 			return nil, tenant.ErrForbidden
 		}
 		var linked string
@@ -427,23 +458,23 @@ func (s *Service) snapshotRestore(ctx context.Context, tc *tenant.Context, raw j
 		dir = linked
 	}
 	if p.WholeWorkspace {
-		backup, _, err := s.checkpoint(ctx, tc, dir, p.WorkspaceID, "恢复前自动备份")
+		backup, _, err := s.checkpointForOwner(ctx, ownerUserID, scopedTC, dir, p.WorkspaceID, "恢复前自动备份")
 		if err != nil {
 			return nil, err
 		}
 		after = backup.AfterOID
 	}
-	if err := s.workspace.UndoDirectoryChanges(ctx, tc, dir, snap.BeforeOID, after, snap.DirectoryKey, snap.TreeID != "", p.Files...); err != nil {
+	if err := s.workspace.UndoDirectoryChanges(ctx, scopedTC, dir, snap.BeforeOID, after, snap.DirectoryKey, snap.TreeID != "", p.Files...); err != nil {
 		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
-	ev, err := s.journal.Append(tc, journal.EventSnapshotRestored, p.WorkspaceID, "", "", tc.Username, p)
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventSnapshotRestored, p.WorkspaceID, "", "", tc.Username, p)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
 
-func (s *Service) docxApplyEdits(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) docxApplyEdits(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID string           `json:"workspaceId"`
 		Path        string           `json:"path"`
@@ -454,11 +485,11 @@ func (s *Service) docxApplyEdits(tc *tenant.Context, raw json.RawMessage) (map[s
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.Path) == "" {
 		return nil, fmt.Errorf("%w: path required", policy.ErrInvalidInput)
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	safeRoot, target, err := s.policy.AuthorizeWorkspacePath(tc, dir, p.Path)
+	safeRoot, target, err := s.policy.AuthorizeWorkspacePath(scopedTC, dir, p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -472,14 +503,14 @@ func (s *Service) docxApplyEdits(tc *tenant.Context, raw json.RawMessage) (map[s
 		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
 	count := len(p.Edits)
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "docx.apply_edits", Path: p.Path, Redline: &p.Redline, Edits: &count})
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "docx.apply_edits", Path: p.Path, Redline: &p.Redline, Edits: &count})
 	if err != nil {
 		return nil, fmt.Errorf("docx edits applied to workspace but journal persistence failed: %w", err)
 	}
 	return map[string]any{"document": doc, "seq": ev.Seq}, nil
 }
 
-func (s *Service) docxResolveRevisions(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) docxResolveRevisions(ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		WorkspaceID string   `json:"workspaceId"`
 		Path        string   `json:"path"`
@@ -491,11 +522,11 @@ func (s *Service) docxResolveRevisions(tc *tenant.Context, raw json.RawMessage) 
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.Path) == "" {
 		return nil, fmt.Errorf("%w: path required", policy.ErrInvalidInput)
 	}
-	dir, err := s.ResolveWorkspaceDir(tc, p.WorkspaceID)
+	dir, scopedTC, err := s.ResolveWorkspaceDirForOwner(ownerUserID, tc, p.WorkspaceID, true)
 	if err != nil {
 		return nil, err
 	}
-	safeRoot, target, err := s.policy.AuthorizeWorkspacePath(tc, dir, p.Path)
+	safeRoot, target, err := s.policy.AuthorizeWorkspacePath(scopedTC, dir, p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +539,7 @@ func (s *Service) docxResolveRevisions(tc *tenant.Context, raw json.RawMessage) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", policy.ErrInvalidInput, err)
 	}
-	ev, err := s.journal.Append(tc, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "docx.resolve_revisions", Path: p.Path, Action: p.Action})
+	ev, err := s.journal.AppendForUser(ownerUserID, journal.EventWorkspaceFileMutated, p.WorkspaceID, "", "", tc.Username, journal.FileMutation{Op: "docx.resolve_revisions", Path: p.Path, Action: p.Action})
 	if err != nil {
 		return nil, fmt.Errorf("docx revisions resolved in workspace but journal persistence failed: %w", err)
 	}

@@ -17,7 +17,17 @@ const stage = useStageStore()
 function planSelection() {
   const text = draft.value?.fullText || draft.value?.quote
   if (!text) return
-  stage.openSchedule({ text, source: { kind: 'thread', ref: studio.activeThreadId, workspaceId: studio.activeWorkspaceId } }, studio.isMobile)
+  stage.openSchedule(
+    {
+      text,
+      source: {
+        kind: 'thread',
+        ref: studio.activeThreadId,
+        workspaceId: studio.isOwnWorkspace(studio.activeWorkspaceId) ? studio.activeWorkspaceId : '',
+      },
+    },
+    studio.isMobile,
+  )
   studio.selectionDraft = null
 }
 const { copied, copy: copyWithFeedback } = useCopyFeedback(500)
@@ -124,6 +134,7 @@ async function saveToScratch() {
 }
 
 function quoteInChat() {
+  if (studio.isActiveThreadReadOnly) return
   const d = draft.value
   if (!d) return
   studio.insertQuote(d.fullText || d.quote, d.turnId)
@@ -153,7 +164,13 @@ function quoteInChat() {
       <button type="button" class="pop-btn" @click="guardClick(planSelection)">
         <CalendarPlus :size="13" /><span>{{ tr('加入日程') }}</span>
       </button>
-      <button type="button" class="pop-btn" :title="tr('引用到对话框追问')" @click="guardClick(quoteInChat)">
+      <button
+        v-if="!studio.isActiveThreadReadOnly"
+        type="button"
+        class="pop-btn"
+        :title="tr('引用到对话框追问')"
+        @click="guardClick(quoteInChat)"
+      >
         <MessageSquarePlus :size="13" />
         <span>{{ tr("追问") }}</span>
       </button>

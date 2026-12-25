@@ -12,6 +12,7 @@ export function useCanvasDirectory() {
   const currentDir = ref('')
   const entries = ref<FileNode[]>([])
   const dirOpen = ref(!studio.activeFilePath)
+  const dirReadOnly = ref(false)
   const dragOver = ref(false)
   const uploadInputEl = ref<HTMLInputElement | null>(null)
   const uploading = ref(false)
@@ -22,26 +23,35 @@ export function useCanvasDirectory() {
   let loadDirAbortCtrl: AbortController | null = null
   let loadDirSeq = 0
 
+  function currentOwnerUserId(): number | undefined {
+    return studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId
+  }
+
   async function loadDir(dir = currentDir.value) {
     const wsId = studio.activeWorkspace?.id
+    const ownerUserId = currentOwnerUserId()
     loadDirAbortCtrl?.abort()
     const reqSeq = ++loadDirSeq
-    if (!wsId) {
+    if (!wsId || studio.activeWorkspace?.threadOnlyShare) {
       loadDirAbortCtrl = null
       currentDir.value = ''
       entries.value = []
+      dirReadOnly.value = Boolean(studio.activeWorkspace?.threadOnlyShare)
       return
     }
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
     loadDirAbortCtrl = ctrl
     try {
-      const res = await apiGet<{ entries: FileNode[] }>(
-        `/api/query/files?workspaceId=${encodeURIComponent(wsId)}&path=${encodeURIComponent(dir)}`,
+      const params = new URLSearchParams({ workspaceId: wsId, path: dir })
+      if (ownerUserId) params.set('ownerUserId', String(ownerUserId))
+      const res = await apiGet<{ entries: FileNode[]; readOnly?: boolean }>(
+        `/api/query/files?${params.toString()}`,
         ctrl ? { signal: ctrl.signal } : undefined,
       )
-      if (reqSeq !== loadDirSeq || studio.activeWorkspace?.id !== wsId) return
+      if (reqSeq !== loadDirSeq || studio.activeWorkspace?.id !== wsId || currentOwnerUserId() !== ownerUserId) return
       currentDir.value = dir
       entries.value = res.entries || []
+      dirReadOnly.value = Boolean(res.readOnly)
     } catch (e: unknown) {
       if (isAbortError(e) || reqSeq !== loadDirSeq) return
       throw e
@@ -58,8 +68,9 @@ export function useCanvasDirectory() {
 
   async function uploadFiles(fileList: FileList | File[] | null) {
     const wsId = studio.activeWorkspace?.id
+    const ownerUserId = currentOwnerUserId()
     const files = fileList ? Array.from(fileList) : []
-    if (!wsId || !files.length || uploading.value) return
+    if (!wsId || !files.length || uploading.value || studio.isActiveCanvasReadOnly || dirReadOnly.value) return
     uploadWarning.value = ''
     uploading.value = true
     const totalBytesHint = files.reduce((s, f) => s + (f.size || 0), 0)
@@ -70,9 +81,11 @@ export function useCanvasDirectory() {
     try {
       const form = new FormData()
       form.append('workspaceId', wsId)
+      if (ownerUserId) form.append('ownerUserId', String(ownerUserId))
       if (currentDir.value) form.append('dir', currentDir.value)
       for (const f of files) form.append('files', f, f.name)
       const q = new URLSearchParams({ workspaceId: wsId })
+      if (ownerUserId) q.set('ownerUserId', String(ownerUserId))
       if (currentDir.value) q.set('dir', currentDir.value)
       await apiPostForm(`/api/workspace/upload?${q.toString()}`, form, {
         totalBytesHint,
@@ -94,7 +107,7 @@ export function useCanvasDirectory() {
         if (uploadInputEl.value) uploadInputEl.value.value = ''
       }
     }
-    if (ctrl.signal.aborted || studio.activeWorkspace?.id !== wsId) return
+    if (ctrl.signal.aborted || studio.activeWorkspace?.id !== wsId || currentOwnerUserId() !== ownerUserId) return
     // Committed files need a refresh even when the journal could not notify us.
     try {
       await loadDir(currentDir.value)
@@ -115,10 +128,11 @@ export function useCanvasDirectory() {
     currentDir.value = ''
     entries.value = []
     dirOpen.value = true
+    dirReadOnly.value = false
     dragOver.value = false
   }
 
-  watch([() => studio.activeWorkspace?.id, () => studio.sessionEpoch], () => {
+  watch([() => studio.activeWorkspace?.id, currentOwnerUserId, () => studio.sessionEpoch], () => {
     resetDirectory()
     if (stage.activeSpoke === 'canvas') void loadDir('').catch(() => {})
   }, { flush: 'sync' })
@@ -129,7 +143,7 @@ export function useCanvasDirectory() {
   onBeforeUnmount(resetDirectory)
 
   return {
-    currentDir, entries, dirOpen, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
+    currentDir, entries, dirOpen, dirReadOnly, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
     uploadProgress, uploadingMeta, uploadFiles, cancelUpload: () => uploadAbortCtrl?.abort(),
   }
 }

@@ -12,10 +12,12 @@ import (
 type Profile string
 
 const (
-	ProfileChat   Profile = "chat"
-	ProfileReview Profile = "review"
-	ProfileLearn  Profile = "learn"
-	ProfileTitle  Profile = "title"
+	ProfileChat    Profile = "chat"
+	ProfileReview  Profile = "review"
+	ProfileLearn   Profile = "learn"
+	ProfileTitle   Profile = "title"
+	ProfileBtw     Profile = "btw"
+	ProfileSummary Profile = "summary"
 
 	sideActorTimeout    = 90 * time.Second
 	autoSnapshotTimeout = 3 * time.Second
@@ -75,8 +77,11 @@ type scopeContextKey struct{}
 type backgroundRunKey struct{}
 
 type RunRequest struct {
-	WorkspaceID        string
-	PeerGuide          string
+	OwnerUserID             int64
+	SharedThread            bool
+	SharedWorkspaceWritable bool
+	WorkspaceID             string
+	PeerGuide               string
 	Background         bool
 	Scope              ExecutionScope
 	Guest              *GuestRequest
@@ -130,12 +135,14 @@ type MetaProber interface {
 
 type SendResult struct {
 	Queued      bool   `json:"queued"`
+	HumanOnly   bool   `json:"humanOnly,omitempty"`
 	Duplicate   bool   `json:"duplicate,omitempty"`
 	TurnID      string `json:"turnId,omitempty"`
 	QueueItemID string `json:"queueItemId,omitempty"`
 }
 
 type MessageRequest struct {
+	OwnerUserID       int64  `json:"ownerUserId,omitempty"`
 	PracticeAgent     string `json:"practiceAgent,omitempty"`
 	PracticeWorkspace string `json:"practiceWorkspace,omitempty"`
 	ThreadID          string `json:"threadId"`

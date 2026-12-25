@@ -55,6 +55,22 @@ type Context struct {
 	AllowedModels []string
 	QuotaLimit2h  float64
 	QuotaLimitDay float64
+
+	// ScopedWorkspaceRoot pins filesystem/sandbox access to a single shared or
+	// ephemeral directory instead of the tenant's own WorkspaceRoot.
+	ScopedWorkspaceRoot     string `json:"-"`
+	ScopedWorkspaceReadOnly bool   `json:"-"`
+}
+
+// WithSharedWorkspace returns a copy of c strictly pinned to safeOwnerDir.
+func (c *Context) WithSharedWorkspace(safeOwnerDir string, readOnly bool) *Context {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.ScopedWorkspaceRoot = filepath.Clean(safeOwnerDir)
+	cp.ScopedWorkspaceReadOnly = readOnly
+	return &cp
 }
 
 func (c *Context) IsAdmin() bool {
@@ -184,6 +200,12 @@ func (c *Context) ResolveWorkspacePath(path string) (string, error) {
 		return "", ErrUnauthenticated
 	}
 	trimmed := strings.TrimSpace(path)
+	if strings.TrimSpace(c.ScopedWorkspaceRoot) != "" {
+		if trimmed == "" {
+			return ResolveInside(c.ScopedWorkspaceRoot, ".")
+		}
+		return ResolveInside(c.ScopedWorkspaceRoot, trimmed)
+	}
 	if c.IsAdmin() && filepath.IsAbs(trimmed) {
 		if strings.ContainsRune(trimmed, 0) {
 			return "", ErrPathEscape
@@ -278,7 +300,11 @@ func (c *Context) SubprocessEnv(extra map[string]string) []string {
 	if c != nil {
 		envMap["IM_XIAOMING_USER"] = c.Username
 		envMap["IM_XIAOMING_SKILLS_ROOT"] = c.SkillsRoot
-		envMap["IM_XIAOMING_WORKSPACE_ROOT"] = c.WorkspaceRoot
+		if strings.TrimSpace(c.ScopedWorkspaceRoot) != "" {
+			envMap["IM_XIAOMING_WORKSPACE_ROOT"] = c.ScopedWorkspaceRoot
+		} else {
+			envMap["IM_XIAOMING_WORKSPACE_ROOT"] = c.WorkspaceRoot
+		}
 		if c.IsAdmin() {
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
 				envMap["HOME"] = home

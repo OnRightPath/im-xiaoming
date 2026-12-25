@@ -18,6 +18,7 @@ defineProps<{
   running: boolean
   hasInlineDiff: boolean
   showInlineDiff: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -71,7 +72,7 @@ const emit = defineEmits<{
           </button>
 
           <button
-            v-if="resolvedCount > 0"
+            v-if="resolvedCount > 0 && !readOnly"
             type="button"
             class="dock-icon-btn warn"
             :disabled="running"
@@ -82,7 +83,7 @@ const emit = defineEmits<{
           </button>
 
           <button
-            v-if="openCount > 0"
+            v-if="openCount > 0 && !readOnly"
             type="button"
             class="dock-act primary"
             :disabled="running"
@@ -94,7 +95,7 @@ const emit = defineEmits<{
           </button>
 
           <button
-            v-if="resolvedCount > 0"
+            v-if="resolvedCount > 0 && !readOnly"
             type="button"
             class="dock-act ok"
             :title="tr('✓ 全部验收并清除绿标')"

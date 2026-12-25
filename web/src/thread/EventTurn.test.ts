@@ -281,4 +281,186 @@ describe('EventTurn process rail & deliverable separation', () => {
     expect(userWrapper.find('.user-bubble img').exists()).toBe(false)
     userWrapper.unmount()
   })
+
+  it('renders left-aligned peer user bubble with sender avatar & name in shared threads and hides write actions in view mode', async () => {
+    const { useAuthStore } = await import('@/stores/auth')
+    const auth = useAuthStore()
+    auth.user = {
+      id: 2,
+      username: 'bob',
+      displayName: 'Bob',
+      role: 'user',
+      disabled: false,
+      workspaceRoot: '/home/bob',
+      skillsRoot: '/home/bob/.skills',
+      allowedAgents: ['*'],
+      quotaLimit2h: 0,
+      quotaLimitDay: 0,
+    }
+    const studio = useStudioStore()
+    studio.sharedState.threads = [
+      {
+        id: 'th-shared-ro',
+        workspaceId: 'ws-1',
+        title: '旅行',
+        kind: 'direct',
+        agentId: 'codex',
+        model: '',
+        thinkingEffort: '',
+        autoApprove: false,
+        pinned: false,
+        archived: false,
+        running: false,
+        queue: [],
+        createdAt: '',
+        updatedAt: '',
+        ownerUserId: 1,
+        ownerUsername: 'alice',
+        ownerName: 'Alice',
+        sharePermission: 'view',
+        shareSource: 'thread',
+        isShared: true,
+      },
+    ] as any
+    studio.activeThreadId = 'th-shared-ro'
+
+    const peerWrapper = mount(EventTurn, {
+      props: {
+        turn: {
+          id: 'u-peer',
+          threadId: 'th-shared-ro',
+          role: 'user',
+          actorId: 'alice',
+          senderUserId: 1,
+          senderUsername: 'alice',
+          senderName: 'Alice',
+          humanOnly: true,
+          status: 'done',
+          content: '周末去爬山吗？',
+          createdAt: '',
+        },
+        isLast: true,
+      },
+    })
+    try {
+      expect(peerWrapper.get('article').classes()).toContain('is-peer')
+      expect(peerWrapper.find('.peer-sender-name').text()).toBe('Alice')
+      expect(peerWrapper.find('.member-avatar').exists()).toBe(true)
+      expect(peerWrapper.find('button[title="编辑消息"]').exists()).toBe(false)
+      expect(peerWrapper.find('button[title="删除上一条对话"]').exists()).toBe(false)
+      expect(peerWrapper.find('button[title="复制"]').exists()).toBe(true)
+    } finally {
+      peerWrapper.unmount()
+    }
+
+    // Pre-share owner user message (senderUserId/senderName absent) still attributes to owner on recipient view
+    const preShareOwnerWrapper = mount(EventTurn, {
+      props: {
+        turn: {
+          id: 'u-preshare',
+          threadId: 'th-shared-ro',
+          role: 'user',
+          actorId: 'user',
+          status: 'done',
+          content: '共享之前写的消息',
+          createdAt: '',
+        },
+        isLast: false,
+      },
+    })
+    try {
+      expect(preShareOwnerWrapper.get('article').classes()).toContain('is-peer')
+      expect(preShareOwnerWrapper.find('.peer-sender-name').text()).toBe('Alice')
+      expect(preShareOwnerWrapper.find('.member-avatar').exists()).toBe(true)
+    } finally {
+      preShareOwnerWrapper.unmount()
+    }
+  })
+
+  it('prefixes AskQuestionCard replies with @actorId in shared collaborative brainstorming threads', async () => {
+    const { useAuthStore } = await import('@/stores/auth')
+    const auth = useAuthStore()
+    auth.user = {
+      id: 2,
+      username: 'bob',
+      displayName: 'Bob',
+      role: 'user',
+      disabled: false,
+      workspaceRoot: '/home/bob',
+      skillsRoot: '/home/bob/.skills',
+      allowedAgents: ['codex'],
+      quotaLimit2h: 0,
+      quotaLimitDay: 0,
+    }
+    const studio = useStudioStore()
+    studio.agents = [{ id: 'codex', name: 'Codex', backend: 'codex', enabled: true }]
+    studio.sharedState.threads = [
+      {
+        id: 'th-shared-collab',
+        workspaceId: 'ws-1',
+        title: '头脑风暴',
+        kind: 'direct',
+        agentId: 'codex',
+        model: '',
+        thinkingEffort: '',
+        autoApprove: false,
+        pinned: false,
+        archived: false,
+        running: false,
+        queue: [],
+        createdAt: '',
+        updatedAt: '',
+        ownerUserId: 1,
+        ownerUsername: 'alice',
+        ownerName: 'Alice',
+        sharePermission: 'collaborate',
+        shareSource: 'workspace',
+        isShared: true,
+      },
+    ] as any
+    studio.activeThreadId = 'th-shared-collab'
+    const sendSpy = vi.spyOn(studio, 'sendMessage').mockResolvedValue()
+
+    const wrapper = mount(EventTurn, {
+      props: {
+        turn: {
+          id: 'a-ask',
+          threadId: 'th-shared-collab',
+          role: 'assistant',
+          actorId: 'codex',
+          status: 'done',
+          content: '',
+          tools: [
+            {
+              toolCallId: 'ask-1',
+              title: 'AskUserQuestion',
+              kind: 'ask_user_question',
+              status: 'completed',
+              rawInput: {
+                questions: [
+                  {
+                    question: '选哪个方案？',
+                    header: '方案',
+                    options: [{ label: '方案 A', description: '最快' }],
+                  },
+                ],
+              },
+            },
+          ],
+          createdAt: '',
+        },
+        isLast: true,
+      },
+      global: { stubs: { AgentIcon: true } },
+    })
+    try {
+      const optBtn = wrapper.findAll('.ask-opt')[0]
+      expect(optBtn).toBeTruthy()
+      await optBtn.trigger('click')
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1))
+      expect(sendSpy.mock.calls[0][0]).toMatch(/^@codex /)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

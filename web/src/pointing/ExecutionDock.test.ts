@@ -76,4 +76,48 @@ describe('ExecutionDock', () => {
       wrapper.unmount()
     }
   })
+
+  it('hides write actions (apply, accept, rollback) in readOnly mode while keeping diff toggle and pin inspection', () => {
+    const wrapper = mount(ExecutionDock, {
+      props: {
+        anchors: [
+          {
+            id: 'a1',
+            artifactId: 'file:demo.md',
+            kind: 'annotation',
+            status: 'open',
+            quote: 'hello',
+            messages: [],
+            updatedAt: '',
+          },
+          {
+            id: 'a2',
+            artifactId: 'file:demo.md',
+            kind: 'annotation',
+            status: 'resolved',
+            quote: 'world',
+            messages: [],
+            updatedAt: '',
+          },
+        ],
+        openCount: 1,
+        resolvedCount: 1,
+        focusedId: '',
+        pendingIds: [],
+        running: false,
+        hasInlineDiff: true,
+        showInlineDiff: false,
+        readOnly: true,
+      },
+    })
+    try {
+      expect(wrapper.findAll('.pin-dot')).toHaveLength(2)
+      expect(wrapper.find('.dock-icon-btn').exists()).toBe(true)
+      expect(wrapper.find('.dock-icon-btn.warn').exists()).toBe(false)
+      expect(wrapper.find('.dock-act.primary').exists()).toBe(false)
+      expect(wrapper.find('.dock-act.ok').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

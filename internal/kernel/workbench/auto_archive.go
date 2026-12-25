@@ -195,7 +195,7 @@ func (s *Service) startAutoArchiveLocked(interval time.Duration) {
 	}()
 }
 
-// CloseAutoArchive stops the background auto-archive sweeper and waits for it to exit.
+// CloseAutoArchive stops the background auto-archive sweeper and async share-summary workers.
 func (s *Service) CloseAutoArchive() {
 	s.archiveMu.Lock()
 	s.archiveStarted = false
@@ -211,4 +211,16 @@ func (s *Service) CloseAutoArchive() {
 	if doneCh != nil {
 		<-doneCh
 	}
+
+	s.summaryMu.Lock()
+	var sumStop chan struct{}
+	if !s.summaryStopped {
+		s.summaryStopped = true
+		sumStop = s.summaryStop
+	}
+	s.summaryMu.Unlock()
+	if sumStop != nil {
+		close(sumStop)
+	}
+	s.summaryWG.Wait()
 }
