@@ -723,7 +723,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 
           <div v-if="isSharedThread" class="shared-brainstorm-hint" role="note">
             <Users :size="12.5" class="sbh-ic" />
-            <span class="sbh-text">{{ tr('共享对话 · 直接发消息给家人，@代理 才会触发 AI') }}</span>
+            <span class="sbh-text">{{ tr('共享中 · @代理 触发 AI') }}</span>
             <button
               type="button"
               class="sbh-at-btn"
@@ -731,7 +731,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
               @click="triggerMentionFromMenu"
             >
               <AtSign :size="11.5" />
-              <span>{{ tr('提及代理') }}</span>
+              <span>{{ tr('代理') }}</span>
             </button>
           </div>
           <div v-if="!drawerOpen && slashInputHint" class="slash-input-hint" role="status">{{ slashInputHint }}</div>
@@ -740,7 +740,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
             v-model="draft"
             rows="1"
             class="composer-input" :class="{ 'has-room': isGroupThread && !studio.isMobile }"
-            :placeholder="isSharedThread ? tr('直接发消息给家人，输入 @代理 触发 AI…') : tr('输入指令或提问…')"
+            :placeholder="isSharedThread ? tr('发消息，或 @代理 触发 AI…') : tr('输入指令或提问…')"
             @input="onTextareaLiveInput"
             @compositionstart="onCompositionStart"
             @compositionupdate="onTextareaLiveInput"

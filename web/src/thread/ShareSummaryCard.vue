@@ -151,7 +151,7 @@ function reopen() {
         <span v-if="ownerName && !isOwner" class="summary-owner">{{ tr('由 {0} 共享', [ownerName]) }}</span>
         <span v-if="effectiveSummary?.status === 'generating'" class="summary-badge generating">
           <Loader2 :size="11" class="spin" />
-          <span>{{ tr('正在生成速览摘要…') }}</span>
+          <span>{{ tr('生成中…') }}</span>
         </span>
       </button>
 
@@ -206,13 +206,13 @@ function reopen() {
           v-model="draftText"
           rows="2"
           class="summary-input"
-          :placeholder="tr('用 1~2 句话介绍这个共享内容…')"
+          :placeholder="tr('摘要内容…')"
         />
         <textarea
           v-model="draftHighlights"
           rows="3"
           class="summary-input"
-          :placeholder="tr('关键要点（每行一条）…')"
+          :placeholder="tr('要点（每行一条）…')"
         />
         <div class="summary-edit-actions">
           <button type="button" class="btn btn-ghost btn-sm" :disabled="saving" @click="cancelEdit">
@@ -226,7 +226,7 @@ function reopen() {
           >
             <Loader2 v-if="saving" :size="12" class="spin" />
             <Check v-else :size="12" />
-            <span>{{ tr('保存摘要') }}</span>
+            <span>{{ tr('保存') }}</span>
           </button>
         </div>
       </div>
@@ -237,7 +237,7 @@ function reopen() {
       </div>
 
       <div v-else-if="effectiveSummary?.status === 'error'" class="summary-err">
-        <span>{{ tr('速览摘要暂不可用') }}</span>
+        <span>{{ tr('暂无摘要') }}</span>
         <button v-if="isOwner" type="button" class="btn btn-outline btn-sm" :disabled="regenerating" @click="regenerate">
           <RefreshCw :size="11.5" />
           <span>{{ tr('重试') }}</span>

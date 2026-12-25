@@ -159,7 +159,7 @@ function submitAll() {
         <span>{{ submitted ? tr("已提交选择") : tr("已回复此问题") }}</span>
       </div>
       <span v-if="triggeredByName" class="ask-trigger-pill">
-        {{ tr('由 {0} 触发的提问', [triggeredByName]) }}
+        {{ tr('{0} 触发', [triggeredByName]) }}
       </span>
       <span v-if="readOnly && !answered && !submitted" class="ask-readonly-pill">
         {{ tr('仅查看') }}

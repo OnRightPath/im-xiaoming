@@ -57,7 +57,7 @@ function openPrivateBtw() {
           <div class="ro-copy">
             <span class="ro-label">
               <Eye :size="13" class="ro-ic" />
-              <span>{{ tr('由 {0} 共享（仅查看）', [ownerName]) }}</span>
+              <span>{{ tr('{0} 共享 · 仅查看', [ownerName]) }}</span>
             </span>
           </div>
         </div>
@@ -66,11 +66,11 @@ function openPrivateBtw() {
           <button
             type="button"
             class="glass-pill-btn ro-btw-btn"
-            :title="tr('私密旁路提问（仅自己可见，不写入主对话）')"
+            :title="tr('私密提问，仅自己可见')"
             @click="openPrivateBtw"
           >
             <MessageCircleQuestion :size="14" />
-            <span>{{ tr('私密问 /btw') }}</span>
+            <span>/btw</span>
           </button>
 
           <button
@@ -81,7 +81,7 @@ function openPrivateBtw() {
           >
             <Loader2 v-if="forking" :size="14" class="spin" />
             <CopyPlus v-else :size="14" />
-            <span>{{ tr('复制到我的对话继续') }}</span>
+            <span>{{ tr('复制并继续') }}</span>
           </button>
         </div>
       </div>

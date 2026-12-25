@@ -35,7 +35,7 @@ describe('ShareNoticeToast', () => {
 
     const wrapper = mount(ShareNoticeToast)
     try {
-      expect(wrapper.text()).toContain('Alice 共享了「家庭账本」给你')
+      expect(wrapper.text()).toContain('Alice 共享了「家庭账本」')
       expect(wrapper.text()).toContain('本月家庭开支汇总。')
       await wrapper.get('.sn-view-btn').trigger('click')
       await flushPromises()
@@ -60,7 +60,7 @@ describe('ShareNoticeToast', () => {
     })
     const wrapper = mount(ShareNoticeToast)
     try {
-      expect(wrapper.text()).toContain('Alice 已取消「相册」的共享')
+      expect(wrapper.text()).toContain('Alice 取消了「相册」共享')
       expect(wrapper.find('.sn-view-btn').exists()).toBe(false)
     } finally {
       wrapper.unmount()
@@ -92,7 +92,7 @@ describe('ShareNoticeToast', () => {
 
     const wrapper = mount(ShareNoticeToast)
     try {
-      expect(wrapper.text()).toContain('Bob 申请成为协作联系人')
+      expect(wrapper.text()).toContain('Bob 申请添加联系人')
       expect(wrapper.text()).toContain('我是同事 Bob')
       expect(wrapper.find('.sn-view-btn').exists()).toBe(false)
 
@@ -143,7 +143,7 @@ describe('ShareNoticeToast', () => {
 
     const wrapper = mount(ShareNoticeToast)
     try {
-      expect(wrapper.text()).toContain('Bob 已同意你的联系人申请')
+      expect(wrapper.text()).toContain('Bob 已同意联系人申请')
       expect(wrapper.find('.sn-view-btn').exists()).toBe(false)
 
       studio.dismissShareNotice('ca-1')
@@ -158,7 +158,7 @@ describe('ShareNoticeToast', () => {
         createdAt: Date.now(),
       })
       await flushPromises()
-      expect(wrapper.text()).toContain('Bob 已解除协作联系人关系')
+      expect(wrapper.text()).toContain('Bob 已解除联系人')
       expect(wrapper.find('.sn-view-btn').exists()).toBe(false)
     } finally {
       wrapper.unmount()

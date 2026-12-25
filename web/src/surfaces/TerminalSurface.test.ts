@@ -87,7 +87,7 @@ it('refuses /api/pty connection and shows calm read-only empty state when canOpe
   try {
     expect(urls).toHaveLength(0)
     expect(wrapper.find('.term-shell').exists()).toBe(false)
-    expect(wrapper.get('.term-readonly-card').text()).toContain('仅查看权限不支持打开终端')
+    expect(wrapper.get('.term-readonly-card').text()).toContain('仅查看，无法使用终端')
   } finally {
     wrapper.unmount()
   }

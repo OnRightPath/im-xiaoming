@@ -65,17 +65,17 @@ async function submitRequest() {
     if (res?.autoAccepted) {
       feedback.value = {
         tone: 'success',
-        text: tr('对方也已向你发起申请，已自动成为联系人'),
+        text: tr('已自动成为联系人'),
       }
     } else if (res?.alreadyContact) {
       feedback.value = {
         tone: 'info',
-        text: tr('你们已是协作联系人'),
+        text: tr('已是联系人'),
       }
     } else {
       feedback.value = {
         tone: 'success',
-        text: tr('申请已发送，对方同意后即可互相共享'),
+        text: tr('申请已发送'),
       }
     }
   } catch (e: unknown) {
@@ -136,8 +136,8 @@ async function onClickRemove(userId: number) {
       tone: 'info',
       text:
         revokedCount > 0
-          ? tr('已解除联系人关系，并收回 {0} 项共享', [revokedCount])
-          : tr('已解除联系人关系'),
+          ? tr('已解除，收回 {0} 项共享', [revokedCount])
+          : tr('已解除'),
     }
   } catch (e: unknown) {
     feedback.value = {
@@ -163,20 +163,16 @@ onMounted(() => {
     class="cm-backdrop"
     role="dialog"
     aria-modal="true"
-    :aria-label="tr('联系人与共享关系')"
+    :aria-label="tr('联系人')"
     tabindex="-1"
     @mousedown.self="emit('close')"
   >
-    <div class="cm-stack">
-      <!-- Island 1: Floating Identity Header Capsule -->
-      <header class="crystal-island cm-header-island" data-kyant-glass="card">
+    <div class="crystal-island cm-sheet">
+      <header class="cm-head">
         <span class="cm-hero-badge" aria-hidden="true">
-          <Users :size="17" />
+          <Users :size="16" />
         </span>
-        <div class="cm-title-copy">
-          <h2 class="cm-title">{{ tr('联系人与共享关系') }}</h2>
-          <span class="cm-subtitle">{{ tr('双向同意后方可互相共享对话与项目') }}</span>
-        </div>
+        <h2 class="cm-title">{{ tr('联系人') }}</h2>
         <button
           type="button"
           class="icon-btn cm-close-btn"
@@ -188,9 +184,7 @@ onMounted(() => {
         </button>
       </header>
 
-      <!-- Island 2: Contacts & Requests Crystal Sheet -->
-      <div class="crystal-island cm-sheet" data-kyant-glass="card">
-        <div class="cm-body">
+      <div class="cm-body">
           <!-- Section 1: Add Contact by Exact Username -->
           <section class="cm-section">
             <div class="cm-sec-head">
@@ -204,8 +198,8 @@ onMounted(() => {
                   v-model="username"
                   type="text"
                   class="cm-input cm-username-input"
-                  :placeholder="tr('输入对方用户名，如 alice')"
-                  :aria-label="tr('对方用户名')"
+                  :placeholder="tr('用户名')"
+                  :aria-label="tr('用户名')"
                   autocomplete="off"
                   autocapitalize="none"
                   spellcheck="false"
@@ -219,7 +213,7 @@ onMounted(() => {
                 >
                   <Loader2 v-if="submitting" :size="13.5" class="cm-spin" />
                   <UserPlus v-else :size="13.5" />
-                  <span>{{ submitting ? tr('发送中…') : tr('发送申请') }}</span>
+                  <span>{{ submitting ? tr('发送中…') : tr('添加') }}</span>
                 </button>
               </div>
 
@@ -229,8 +223,8 @@ onMounted(() => {
                   type="text"
                   maxlength="120"
                   class="cm-input cm-note-input"
-                  :placeholder="tr('附言（可选，最多 120 字）')"
-                  :aria-label="tr('申请附言')"
+                  :placeholder="tr('附言（可选）')"
+                  :aria-label="tr('附言（可选）')"
                   autocomplete="off"
                   :disabled="submitting"
                   @keydown.enter="onInputEnter"
@@ -252,7 +246,7 @@ onMounted(() => {
           <!-- Section 2: Incoming Pending Requests -->
           <section v-if="incomingRequests.length > 0" class="cm-section">
             <div class="cm-sec-head">
-              <span class="cm-sec-title">{{ tr('待处理申请') }}</span>
+              <span class="cm-sec-title">{{ tr('待处理') }}</span>
               <span class="cm-count-pill accent mono">{{ incomingRequests.length }}</span>
             </div>
 
@@ -302,7 +296,7 @@ onMounted(() => {
           <!-- Section 3: Accepted Contacts -->
           <section class="cm-section">
             <div class="cm-sec-head">
-              <span class="cm-sec-title">{{ tr('已添加联系人') }}</span>
+              <span class="cm-sec-title">{{ tr('已添加') }}</span>
               <span class="cm-count-pill mono">{{ acceptedContacts.length }}</span>
             </div>
 
@@ -344,7 +338,7 @@ onMounted(() => {
                   >
                     <Loader2 v-if="busyRemoveIds.has(c.id)" :size="12" class="cm-spin" />
                     <UserMinus v-else :size="12" />
-                    <span>{{ confirmRemoveId === c.id ? tr('确认解除（将收回共享）') : tr('解除') }}</span>
+                    <span>{{ confirmRemoveId === c.id ? tr('确认解除') : tr('解除') }}</span>
                   </button>
                 </div>
               </div>
@@ -353,13 +347,11 @@ onMounted(() => {
             <div v-else class="cm-empty">
               <UserCheck :size="20" class="cm-empty-ic" />
               <div class="cm-empty-title">{{ tr('暂无联系人') }}</div>
-              <p class="cm-empty-desc">{{ tr('添加对方用户名并经对方同意后，即可互相共享对话与项目') }}</p>
             </div>
           </section>
         </div>
       </div>
     </div>
-  </div>
 </template>
 
 <style scoped>
@@ -372,6 +364,8 @@ onMounted(() => {
   justify-content: center;
   padding: 24px 18px;
   background: var(--glass-search-backdrop);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   animation: cmBackdropIn 160ms var(--ease-out);
 }
 
@@ -384,21 +378,21 @@ onMounted(() => {
   }
 }
 
-.cm-stack {
-  width: min(540px, 100%);
-  max-height: min(84dvh, 660px);
+.cm-sheet {
+  position: relative;
+  width: min(468px, 100%);
+  max-height: min(82dvh, 620px);
   display: flex;
   flex-direction: column;
-  gap: 10px;
   min-height: 0;
-}
-
-.crystal-island {
-  border: none;
-  background: var(--glass-search-island-bg);
-  box-shadow: var(--glass-search-island-shadow);
-  backdrop-filter: var(--glass-blur-md);
-  -webkit-backdrop-filter: var(--glass-blur-md);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  border: 1px solid var(--glass-rim-border-top);
+  box-shadow: var(--glass-popover-frosted-shadow);
+  backdrop-filter: var(--glass-blur-popover);
+  -webkit-backdrop-filter: var(--glass-blur-popover);
+  overflow: hidden;
+  animation: cmFloatIn 180ms var(--ease-liquid);
 }
 
 @keyframes cmFloatIn {
@@ -410,53 +404,36 @@ onMounted(() => {
   }
 }
 
-/* ── Island 1: Header Capsule ── */
-.cm-header-island {
+.cm-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 60px;
-  padding: 10px 12px 10px 16px;
-  border-radius: 20px;
+  gap: 10px;
+  padding: 13px 14px 12px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 54%, transparent);
   flex-shrink: 0;
-  animation: cmFloatIn 170ms var(--ease-liquid);
 }
 
 .cm-hero-badge {
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--accent-color);
-  background: color-mix(in srgb, var(--accent-color) 13%, var(--mon-subcard-bg));
-  border: 1px solid color-mix(in srgb, var(--accent-color) 24%, var(--mon-card-border));
-  box-shadow: inset 0 1px 0 var(--glass-light-diffuse);
-}
-
-.cm-title-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  background: color-mix(in srgb, var(--accent-color) 12%, var(--mon-subcard-bg));
+  border: 1px solid color-mix(in srgb, var(--accent-color) 22%, var(--mon-card-border));
 }
 
 .cm-title {
+  flex: 1;
   margin: 0;
-  font-size: 15.5px;
-  font-weight: 620;
+  font-size: 14.5px;
+  font-weight: 600;
   letter-spacing: -0.014em;
   color: var(--vibrancy-text-primary, var(--ink-primary));
   line-height: 1.28;
-}
-
-.cm-subtitle {
-  font-size: 11.5px;
-  color: var(--vibrancy-text-muted, var(--ink-muted));
-  line-height: 1.3;
 }
 
 .cm-close-btn {
@@ -464,17 +441,6 @@ onMounted(() => {
   height: 30px;
   border-radius: 50%;
   flex-shrink: 0;
-}
-
-/* ── Island 2: Main Sheet ── */
-.cm-sheet {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border-radius: 22px;
-  overflow: hidden;
-  animation: cmFloatIn 200ms var(--ease-liquid);
 }
 
 .cm-body {
@@ -739,16 +705,8 @@ onMounted(() => {
 
 .cm-empty-title {
   font-size: 13px;
-  font-weight: 600;
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-}
-
-.cm-empty-desc {
-  margin: 0;
-  max-width: 340px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--vibrancy-text-muted, var(--ink-muted));
+  font-weight: 560;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
 }
 
 .cm-spin {
@@ -765,7 +723,7 @@ onMounted(() => {
   .cm-backdrop {
     padding: max(14px, var(--safe-top, 0px)) 12px max(14px, var(--safe-bottom, 0px));
   }
-  .cm-stack {
+  .cm-sheet {
     max-height: min(90dvh, 720px);
   }
   .cm-body {

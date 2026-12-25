@@ -88,7 +88,7 @@ describe('SharedReadonlyBar', () => {
     const studio = useStudioStore()
     const wrapper = mount(SharedReadonlyBar)
     try {
-      expect(wrapper.text()).toContain('由 Alice 共享（仅查看）')
+      expect(wrapper.text()).toContain('Alice 共享 · 仅查看')
 
       await wrapper.get('.ro-btw-btn').trigger('click')
       expect(btw.isOpen).toBe(true)

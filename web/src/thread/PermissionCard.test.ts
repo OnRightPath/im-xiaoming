@@ -152,7 +152,7 @@ it('shows sharer attribution, passes ownerUserId on decide, and blocks decisions
     },
   })
   try {
-    expect(ro.text()).toContain('仅查看模式，无法审批')
+    expect(ro.text()).toContain('仅查看，无法审批')
     expect(ro.find('.perm-actions').exists()).toBe(false)
   } finally {
     ro.unmount()

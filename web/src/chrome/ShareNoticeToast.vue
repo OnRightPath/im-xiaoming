@@ -48,22 +48,22 @@ const headingText = computed(() => {
   const n = notice.value
   if (!n) return ''
   if (n.kind === 'contact_request') {
-    return tr('{0} 申请成为协作联系人', [n.ownerName])
+    return tr('{0} 申请添加联系人', [n.ownerName])
   }
   if (n.kind === 'contact_accepted') {
-    return tr('{0} 已同意你的联系人申请', [n.ownerName])
+    return tr('{0} 已同意联系人申请', [n.ownerName])
   }
   if (n.kind === 'contact_removed') {
-    return tr('{0} 已解除协作联系人关系', [n.ownerName])
+    return tr('{0} 已解除联系人', [n.ownerName])
   }
   if (n.kind === 'revoked') {
-    return tr('{0} 已取消「{1}」的共享', [n.ownerName, n.title])
+    return tr('{0} 取消了「{1}」共享', [n.ownerName, n.title])
   }
   if (n.kind === 'updated') {
     const perm = n.permission === 'collaborate' ? tr('可协作') : tr('仅查看')
-    return tr('{0} 已将「{1}」权限调整为{2}', [n.ownerName, n.title, perm])
+    return tr('{0} 将「{1}」设为{2}', [n.ownerName, n.title, perm])
   }
-  return tr('{0} 共享了「{1}」给你', [n.ownerName, n.title])
+  return tr('{0} 共享了「{1}」', [n.ownerName, n.title])
 })
 
 const snippetText = computed(() => {
@@ -76,7 +76,7 @@ const snippetText = computed(() => {
     return ''
   }
   if (n.summary?.summary?.trim()) return n.summary.summary.trim()
-  if (n.summary?.status === 'generating') return tr('正在生成速览摘要…')
+  if (n.summary?.status === 'generating') return tr('生成摘要中…')
   return ''
 })
 

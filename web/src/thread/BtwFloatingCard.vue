@@ -93,7 +93,7 @@ async function copyMessage(id: string, text: string) {
 async function saveToScratch(text: string) {
   if (!text.trim()) return
   await scratch.addScratch({
-    title: tr('私密旁路 · {0}', [contextLabel.value.slice(0, 24)]),
+    title: tr('私密问 · {0}', [contextLabel.value.slice(0, 24)]),
     content: text.trim(),
     sourceKind: 'thread',
     sourceRef: studio.activeThreadId || undefined,
@@ -125,11 +125,11 @@ onBeforeUnmount(() => {
       v-if="btw.isOpen && btw.minimized"
       type="button"
       class="btw-mini-pill"
-      :aria-label="tr('展开私密旁路')"
+      :aria-label="tr('展开私密问')"
       @click="btw.minimized = false"
     >
       <EyeOff :size="13.5" class="btw-ic" />
-      <span>{{ tr('私密旁路') }}</span>
+      <span>{{ tr('私密问') }}</span>
       <span class="mono btw-tag">/btw</span>
       <span v-if="btw.streaming" class="status-dot running" />
       <Maximize2 :size="12" class="btw-expand-ic" />
@@ -139,13 +139,13 @@ onBeforeUnmount(() => {
       v-else-if="btw.isOpen"
       class="btw-card"
       role="region"
-      :aria-label="tr('私密旁路')"
+      :aria-label="tr('私密问')"
       @keydown.esc.stop="btw.close()"
     >
       <header class="btw-head">
         <div class="btw-head-left">
           <EyeOff :size="14" class="btw-ic" />
-          <span class="btw-title">{{ tr('私密旁路') }}</span>
+          <span class="btw-title">{{ tr('私密问') }}</span>
           <span class="mono btw-tag">/btw</span>
         </div>
 
@@ -209,13 +209,13 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="btw-sub-bar">
-        <span class="btw-privacy-pill">{{ tr('仅自己可见 · 不写入对话') }}</span>
-        <span class="btw-ctx" :title="contextLabel">{{ tr('参考上下文：{0}', [contextLabel]) }}</span>
+        <span class="btw-privacy-pill">{{ tr('仅自己可见') }}</span>
+        <span class="btw-ctx" :title="contextLabel">{{ contextLabel }}</span>
       </div>
 
       <div ref="listEl" class="btw-body">
         <div v-if="!btw.messages.length" class="btw-empty">
-          {{ tr('在这里随时悄悄问 AI 一个问题，不会打扰他人，也不会污染当前主对话上下文。') }}
+          {{ tr('仅自己可见，不影响当前对话') }}
         </div>
 
         <div
@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
           v-model="btw.draft"
           rows="1"
           class="btw-input"
-          :placeholder="tr('仅问你自己关心的问题，不发给家人也不污染主对话…')"
+          :placeholder="tr('私密提问…')"
           :disabled="btw.streaming"
           @keydown="onKeydown"
         />

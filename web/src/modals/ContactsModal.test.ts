@@ -53,7 +53,7 @@ describe('ContactsModal', () => {
         username: 'bob',
         note: '一起协作项目',
       })
-      expect(wrapper.text()).toContain('申请已发送，对方同意后即可互相共享')
+      expect(wrapper.text()).toContain('申请已发送')
       expect((wrapper.get('.cm-username-input').element as HTMLInputElement).value).toBe('')
       expect((wrapper.get('.cm-note-input').element as HTMLInputElement).value).toBe('')
     } finally {
@@ -80,13 +80,13 @@ describe('ContactsModal', () => {
       await wrapper.get('.cm-username-input').setValue('bob')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(wrapper.text()).toContain('对方也已向你发起申请，已自动成为联系人')
+      expect(wrapper.text()).toContain('已自动成为联系人')
       expect(wrapper.text()).toContain('@bob')
 
       await wrapper.get('.cm-username-input').setValue('bob')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
-      expect(wrapper.text()).toContain('你们已是协作联系人')
+      expect(wrapper.text()).toContain('已是联系人')
     } finally {
       wrapper.unmount()
     }
@@ -115,7 +115,7 @@ describe('ContactsModal', () => {
     const wrapper = mount(ContactsModal)
     try {
       await flushPromises()
-      expect(wrapper.text()).toContain('待处理申请')
+      expect(wrapper.text()).toContain('待处理')
       expect(wrapper.text()).toContain('我是 Bob')
 
       await wrapper.findAll('.cm-accept-btn')[0].trigger('click')
@@ -149,14 +149,14 @@ describe('ContactsModal', () => {
       // First click arms confirmation without calling backend
       await removeBtn.trigger('click')
       expect(dispatchCommandMock).not.toHaveBeenCalled()
-      expect(wrapper.get('.cm-remove-btn').text()).toContain('确认解除（将收回共享）')
+      expect(wrapper.get('.cm-remove-btn').text()).toContain('确认解除')
 
       // Second click executes contact.remove
       await wrapper.get('.cm-remove-btn').trigger('click')
       await flushPromises()
       expect(dispatchCommandMock).toHaveBeenCalledWith('contact.remove', { userId: 2 })
       expect(studio.familyMembers).toHaveLength(0)
-      expect(wrapper.text()).toContain('已解除联系人关系，并收回 3 项共享')
+      expect(wrapper.text()).toContain('已解除，收回 3 项共享')
 
       // Escape closes modal cleanly
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))

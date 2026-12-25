@@ -174,7 +174,7 @@ async function decide(optionId: string) {
     <p v-if="pending && permission.status === 'pending'" role="status">{{ tr("正在提交…") }}</p>
     <pre v-if="showInput && formattedInput" class="perm-raw mono">{{ formattedInput }}</pre>
     <div v-if="permission.status === 'pending' && readOnly" class="perm-readonly-note">
-      {{ tr('仅查看模式，无法审批') }}
+      {{ tr('仅查看，无法审批') }}
     </div>
     <div v-else-if="permission.status === 'pending'" class="perm-actions">
       <button

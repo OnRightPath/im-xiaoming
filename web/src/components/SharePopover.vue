@@ -132,7 +132,7 @@ async function toggleMember(userId: number, enabled: boolean) {
           targetUserId: userId,
         })
         if (res?.stillViaWorkspace) {
-          inlineNote.value = tr('该成员仍通过所属项目拥有访问权限')
+          inlineNote.value = tr('仍可通过项目访问')
         }
       }
     } else {
@@ -233,7 +233,7 @@ function updatePosition() {
   const anchor = props.anchorEl
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const desiredWidth = !props.readonly && candidateMembers.value.length === 0 ? 304 : 340
+  const desiredWidth = !props.readonly && candidateMembers.value.length === 0 ? 268 : 332
   const width = Math.min(desiredWidth, vw - 24)
   if (!anchor) {
     posStyle.value = {
@@ -382,7 +382,7 @@ onBeforeUnmount(() => {
         <div v-if="targetType === 'thread' && myPermission === 'view'" class="sp-readonly-foot">
           <button type="button" class="btn btn-primary btn-sm sp-fork-btn" @click="emit('fork'); emit('close')">
             <CopyPlus :size="13" />
-            <span>{{ tr('复制到我的对话继续') }}</span>
+            <span>{{ tr('复制并继续') }}</span>
           </button>
         </div>
       </template>
@@ -397,8 +397,7 @@ onBeforeUnmount(() => {
             <span class="sp-empty-halo" aria-hidden="true">
               <UserPlus :size="17" />
             </span>
-            <div class="sp-empty-title">{{ tr('暂无可分享的联系人') }}</div>
-            <p class="sp-empty-desc">{{ tr('添加对方用户名并经对方同意后，即可一键共享') }}</p>
+            <div class="sp-empty-title">{{ tr('暂无联系人') }}</div>
             <button type="button" class="sp-add-contact-btn" @click="openContactsModal">
               <UserPlus :size="13.5" />
               <span>{{ tr('添加联系人') }}</span>
@@ -410,7 +409,7 @@ onBeforeUnmount(() => {
               @click="openContactsModal"
             >
               <span class="sp-pending-dot" aria-hidden="true" />
-              <span>{{ tr('有 {0} 条联系人申请待处理', [studio.pendingContactCount]) }}</span>
+              <span>{{ tr('{0} 条待处理', [studio.pendingContactCount]) }}</span>
             </button>
           </div>
           <div
@@ -424,7 +423,7 @@ onBeforeUnmount(() => {
               <div class="sp-member-top">
                 <span class="sp-member-name">{{ m.displayName || m.username }}</span>
                 <span v-if="recipientByUserId.get(m.id)?.viaWorkspace" class="sp-via-tag">
-                  {{ tr('来自项目共享') }}
+                  {{ tr('项目共享') }}
                 </span>
               </div>
               <span class="sp-member-handle mono">@{{ m.username }}</span>
@@ -482,14 +481,14 @@ onBeforeUnmount(() => {
           >
             <Folder :size="13.5" class="sp-opt-ic" />
             <span class="sp-opt-copy">
-              <span class="sp-opt-label">{{ tr('同时共享所属项目目录') }}</span>
+              <span class="sp-opt-label">{{ tr('同时共享目录') }}</span>
               <span v-if="workspaceName" class="sp-opt-sub">{{ workspaceName }}</span>
             </span>
             <span class="sp-opt-switch-wrap" @click.stop>
               <GlassSwitch
                 v-model="includeWorkspace"
                 class="sp-opt-switch"
-                :label="tr('同时共享所属项目目录')"
+                :label="tr('同时共享目录')"
               />
             </span>
           </div>
@@ -502,14 +501,13 @@ onBeforeUnmount(() => {
           >
             <MessageSquare :size="13.5" class="sp-opt-ic" />
             <span class="sp-opt-copy">
-              <span class="sp-opt-label">{{ tr('包含已有历史对话') }}</span>
-              <span class="sp-opt-sub">{{ tr('关闭时仅共享目录与之后新建的协作对话') }}</span>
+              <span class="sp-opt-label">{{ tr('含历史对话') }}</span>
             </span>
             <span class="sp-opt-switch-wrap" @click.stop>
               <GlassSwitch
                 v-model="includeExistingThreads"
                 class="sp-opt-switch"
-                :label="tr('包含已有历史对话')"
+                :label="tr('含历史对话')"
               />
             </span>
           </div>
@@ -554,13 +552,13 @@ onBeforeUnmount(() => {
               >
                 <Loader2 v-if="savingSummary" :size="11.5" class="spin" />
                 <Check v-else :size="11.5" />
-                <span>{{ tr('保存摘要') }}</span>
+                <span>{{ tr('保存') }}</span>
               </button>
             </div>
           </div>
           <div v-else-if="currentSummary.status === 'generating'" class="sp-summary-gen">
             <Loader2 :size="11.5" class="spin" />
-            <span>{{ tr('正在生成速览摘要…') }}</span>
+            <span>{{ tr('生成摘要中…') }}</span>
           </div>
           <p v-else-if="currentSummary.summary" class="sp-summary-preview">
             {{ currentSummary.summary }}
@@ -570,11 +568,11 @@ onBeforeUnmount(() => {
         <div v-if="candidateMembers.length > 0" class="sp-contacts-foot">
           <button type="button" class="sp-manage-contacts-btn" @click="openContactsModal">
             <UserPlus :size="12.5" />
-            <span>{{ tr('管理联系人 / 添加') }}</span>
+            <span>{{ tr('联系人') }}</span>
             <span
               v-if="studio.pendingContactCount > 0"
               class="sp-manage-badge mono"
-              :title="tr('有 {0} 条联系人申请待处理', [studio.pendingContactCount])"
+              :title="tr('{0} 条待处理', [studio.pendingContactCount])"
             >
               {{ studio.pendingContactCount }}
             </span>

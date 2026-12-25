@@ -186,7 +186,7 @@ onBeforeUnmount(() => {
         <span class="term-readonly-ic" aria-hidden="true">
           <Lock :size="18" />
         </span>
-        <div class="term-readonly-title">{{ tr("仅查看权限不支持打开终端") }}</div>
+        <div class="term-readonly-title">{{ tr("仅查看，无法使用终端") }}</div>
       </div>
     </div>
     <div v-else class="term-shell">

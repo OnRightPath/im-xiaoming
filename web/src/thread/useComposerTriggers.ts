@@ -55,7 +55,7 @@ export function useComposerTriggers(options: {
   const builtinSlashCommands = computed<SlashCommand[]>(() => [
     {
       name: 'btw',
-      description: tr('私密旁路提问（仅自己可见，不写入主对话）'),
+      description: tr('私密提问，仅自己可见'),
       inputHint: tr('问题'),
     },
   ])
@@ -78,7 +78,7 @@ export function useComposerTriggers(options: {
     }
   })
   const slashInputHint = computed(() => {
-    if (btwCommand.value !== undefined) return tr('回车打开私密旁路提问（不写入对话）')
+    if (btwCommand.value !== undefined) return tr('回车私密提问')
     if (agendaCommand.value !== undefined) return tr('回车交给小明安排')
     if (slashOpen.value && draft.value === '/' && !slashCommands.value.length) {
       return studio.probingAgent ? tr('正在获取命令…') : tr('未获取到命令列表，仍可直接输入 /命令')

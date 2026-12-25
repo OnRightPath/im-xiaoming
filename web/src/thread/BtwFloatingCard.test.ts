@@ -41,7 +41,7 @@ describe('BtwFloatingCard', () => {
 
     const wrapper = mount(BtwFloatingCard)
     try {
-      expect(wrapper.text()).toContain('仅自己可见 · 不写入对话')
+      expect(wrapper.text()).toContain('仅自己可见')
       await wrapper.get('textarea').setValue('这个术语啥意思？')
       await wrapper.get('.btw-send-btn').trigger('click')
       expect(askSpy).toHaveBeenCalledTimes(1)
