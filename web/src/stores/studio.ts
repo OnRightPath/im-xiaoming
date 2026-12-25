@@ -94,6 +94,18 @@ export const useStudioStore = defineStore('studio', () => {
     return unread
   })
 
+  const waitingAgendaItemIds = computed(() => new Set(
+    Object.entries(projected.agenda?.runs || {})
+      .filter(([id, history]) => !projected.agenda?.items?.[id]?.deleted && (history || []).some(run =>
+        run.status === 'uncertain' || (run.status === 'running' && Object.keys(run.approvals || {}).length)))
+      .map(([id]) => id),
+  ))
+  const agendaBadgeCount = computed(() => {
+    const ids = new Set(waitingAgendaItemIds.value)
+    for (const id of unreadAgendaItemIds.value) ids.add(id)
+    return ids.size
+  })
+
   const draftAgentId = ref('')
   const draftModel = ref('')
   const draftMode = ref('')
@@ -638,6 +650,8 @@ export const useStudioStore = defineStore('studio', () => {
     lastTurnCompleted,
     agendaNotice,
     unreadAgendaItemIds,
+    waitingAgendaItemIds,
+    agendaBadgeCount,
     markAgendaReviewed,
     dismissAgendaNotice,
     probingAgent,

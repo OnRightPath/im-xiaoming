@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import PersonalTools from './PersonalTools.vue'
 import { t as tr } from '@/i18n'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { Activity, ArchiveRestore, BookmarkPlus, Check, ChevronDown, FileCode2, Folder, FolderPlus, MessageSquare, MoreHorizontal, PanelLeft, Pencil, Search, Square, TerminalSquare, Wand2 } from 'lucide-vue-next'
@@ -29,11 +28,11 @@ let wsMovedTimer: ReturnType<typeof setTimeout> | null = null
 
 const monAnchorEl = ref<HTMLElement | null>(null)
 const monitorOpen = ref(false)
+const desktopToolsAnchorEl = ref<HTMLElement | null>(null)
+const desktopToolsOpen = ref(false)
 const mobileMoreAnchorEl = ref<HTMLElement | null>(null)
 const mobileMoreOpen = ref(false)
 const mobileWsExpanded = ref(false)
-const segSheen = ref(false)
-let segSheenTimer: ReturnType<typeof setTimeout> | null = null
 const cancellingRun = ref(false)
 
 const showThreadContext = computed(() => stage.activeSpoke !== 'schedule' || stage.companionOpen)
@@ -84,6 +83,7 @@ function toggleWsPop() {
   wsPopOpen.value = !wsPopOpen.value
   if (wsPopOpen.value) {
     monitorOpen.value = false
+    desktopToolsOpen.value = false
     wsSearch.value = ''
     updateWsMenuPos()
     void nextTick(() => wsSearchEl.value?.focus())
@@ -91,18 +91,40 @@ function toggleWsPop() {
 }
 
 watch(() => stage.activeSpoke, spoke => {
-  if (spoke === 'canvas') monitorOpen.value = false
+  if (spoke === 'canvas') {
+    monitorOpen.value = false
+    desktopToolsOpen.value = false
+  }
 })
 
 function toggleMonitor() {
   monitorOpen.value = !monitorOpen.value
   if (monitorOpen.value) {
     wsPopOpen.value = false
+    desktopToolsOpen.value = false
   }
+}
+
+function toggleDesktopTools() {
+  desktopToolsOpen.value = !desktopToolsOpen.value
+  if (desktopToolsOpen.value) {
+    wsPopOpen.value = false
+    monitorOpen.value = false
+  }
+}
+
+function desktopOpenLens(id: CanvasLens) {
+  desktopToolsOpen.value = false
+  toggleLens(id)
+}
+
+function lensShortcut(id: CanvasLens) {
+  return keyLabel(id === 'files' ? 'canvas.files' : 'canvas.terminal')
 }
 
 function openMonitorDetail() {
   monitorOpen.value = false
+  desktopToolsOpen.value = false
   mobileMoreOpen.value = false
   studio.openCanvas('monitor')
 }
@@ -112,6 +134,7 @@ function toggleMobileMore() {
   if (mobileMoreOpen.value) {
     wsPopOpen.value = false
     monitorOpen.value = false
+    desktopToolsOpen.value = false
     mobileWsExpanded.value = false
   }
 }
@@ -188,6 +211,9 @@ function onDocPointerDown(e: Event) {
   if (monitorOpen.value && monAnchorEl.value && !monAnchorEl.value.contains(target)) {
     monitorOpen.value = false
   }
+  if (desktopToolsOpen.value && desktopToolsAnchorEl.value && !desktopToolsAnchorEl.value.contains(target)) {
+    desktopToolsOpen.value = false
+  }
   if (mobileMoreOpen.value && mobileMoreAnchorEl.value && !mobileMoreAnchorEl.value.contains(target)) {
     mobileMoreOpen.value = false
   }
@@ -197,6 +223,7 @@ function onDocKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (wsPopOpen.value) wsPopOpen.value = false
     if (monitorOpen.value) monitorOpen.value = false
+    if (desktopToolsOpen.value) desktopToolsOpen.value = false
     if (mobileMoreOpen.value) mobileMoreOpen.value = false
   }
 }
@@ -218,7 +245,7 @@ function setDismissListeners(active: boolean) {
 }
 
 watch(
-  () => wsPopOpen.value || monitorOpen.value || mobileMoreOpen.value,
+  () => wsPopOpen.value || monitorOpen.value || desktopToolsOpen.value || mobileMoreOpen.value,
   (anyOpen) => {
     setDismissListeners(anyOpen)
   },
@@ -228,6 +255,10 @@ onMounted(() => {
   unregisterTopOverlayCloser = registerNativeOverlayCloser(() => {
     if (mobileMoreOpen.value) {
       mobileMoreOpen.value = false
+      return true
+    }
+    if (desktopToolsOpen.value) {
+      desktopToolsOpen.value = false
       return true
     }
     if (wsPopOpen.value) {
@@ -252,7 +283,6 @@ onBeforeUnmount(() => {
     unregisterTopOverlayCloser = null
   }
   if (wsMovedTimer) clearTimeout(wsMovedTimer)
-  if (segSheenTimer) clearTimeout(segSheenTimer)
 })
 
 const editingTitle = ref(false)
@@ -297,31 +327,13 @@ async function regenerateTitle() {
 
 function toggleLens(id: CanvasLens) {
   monitorOpen.value = false
+  desktopToolsOpen.value = false
   if (studio.canvasOpen && studio.activeLens === id) {
     studio.canvasOpen = false
   } else {
     studio.openCanvas(id)
   }
 }
-
-const activeQuickLensIdx = computed(() => {
-  if (!studio.canvasOpen) return -1
-  return quickLenses.value.findIndex((l) => l.id === studio.activeLens)
-})
-
-watch(activeQuickLensIdx, (next, prev) => {
-  if (next >= 0 && next !== prev) {
-    segSheen.value = false
-    if (segSheenTimer) clearTimeout(segSheenTimer)
-    void nextTick(() => {
-      segSheen.value = true
-      segSheenTimer = setTimeout(() => {
-        segSheen.value = false
-        segSheenTimer = null
-      }, 400)
-    })
-  }
-})
 </script>
 
 <template>
@@ -329,12 +341,18 @@ watch(activeQuickLensIdx, (next, prev) => {
   <header v-if="studio.isMobile" ref="mobileMoreAnchorEl" class="top-bar mobile-top-bar" data-native-drag="true">
     <button
       type="button"
-      class="bar-pill-icon top-glass-orb mobile-bar-btn"
+      class="bar-pill-icon top-glass-orb mobile-bar-btn rail-toggle-btn"
       data-native-no-drag="true"
       :title="shortcutTitle('rail.toggle', tr('切换侧边栏'))"
       @click="studio.railOpen = !studio.railOpen"
     >
       <PanelLeft :size="17" />
+      <span
+        v-if="!studio.railOpen && studio.agendaBadgeCount > 0"
+        class="rail-badge-dot"
+        :class="{ warn: studio.waitingAgendaItemIds.size > 0 }"
+        aria-hidden="true"
+      />
     </button>
 
     <div class="mobile-title-wrap">
@@ -400,7 +418,6 @@ watch(activeQuickLensIdx, (next, prev) => {
 
     <!-- Sleek Frosted Glass Mobile Action Sheet (zero lost features, 1 tap away) -->
     <div v-if="mobileMoreOpen" class="popover-menu mobile-more-menu" role="menu">
-      <PersonalTools @open="mobileMoreOpen = false" />
       <div class="mobile-tool-grid">
         <button
           type="button"
@@ -500,7 +517,7 @@ watch(activeQuickLensIdx, (next, prev) => {
   <header
     v-else
     class="top-bar desktop-top-bar"
-    :class="{ 'tools-open': wsPopOpen || monitorOpen || editingTitle }"
+    :class="{ 'tools-open': wsPopOpen || monitorOpen || desktopToolsOpen || editingTitle }"
     data-native-drag="true"
   >
     <div class="bar-left">
@@ -510,8 +527,19 @@ watch(activeQuickLensIdx, (next, prev) => {
         :class="{ expanded: !studio.railOpen }"
         data-native-no-drag="true"
       >
-        <button type="button" class="bar-pill-icon" :title="shortcutTitle('rail.toggle', tr('切换侧边栏'))" @click="studio.railOpen = !studio.railOpen">
+        <button
+          type="button"
+          class="bar-pill-icon rail-toggle-btn"
+          :title="shortcutTitle('rail.toggle', tr('切换侧边栏'))"
+          @click="studio.railOpen = !studio.railOpen"
+        >
           <PanelLeft :size="15" />
+          <span
+            v-if="!studio.railOpen && studio.agendaBadgeCount > 0"
+            class="rail-badge-dot"
+            :class="{ warn: studio.waitingAgendaItemIds.size > 0 }"
+            aria-hidden="true"
+          />
         </button>
 
         <template v-if="!studio.railOpen">
@@ -684,7 +712,6 @@ watch(activeQuickLensIdx, (next, prev) => {
 
     <!-- Island 3: Unified 32px Liquid Glass Workbench Tools Cluster -->
     <div v-if="stage.activeSpoke !== 'canvas'" class="bar-right" data-native-no-drag="true">
-      <PersonalTools />
       <button
         type="button"
         v-if="stage.spokeOpen && !stage.companionOpen && stage.activeSpoke !== 'scratch'"
@@ -696,31 +723,6 @@ watch(activeQuickLensIdx, (next, prev) => {
         <BookmarkPlus :size="13.5" />
         <span v-if="scratch.openCount > 0" class="scratch-cnt mono">{{ scratch.openCount }}</span>
       </button>
-
-      <div class="lens-seg" :class="{ 'has-active': activeQuickLensIdx >= 0 }">
-        <span
-          class="seg-slider"
-          :class="{ 'sheen-sweep': segSheen }"
-          aria-hidden="true"
-          :style="{
-            width: `calc((100% - 6px) / ${quickLenses.length})`,
-            transform: `translateX(${Math.max(0, activeQuickLensIdx) * 100}%)`,
-            opacity: activeQuickLensIdx >= 0 ? 1 : 0,
-          }"
-        />
-        <button
-          v-for="l in quickLenses"
-          :key="l.id"
-          type="button"
-          class="seg-btn"
-          :title="shortcutTitle(l.id === 'files' ? 'canvas.files' : 'canvas.terminal', l.label)"
-          :class="{ active: studio.canvasOpen && studio.activeLens === l.id }"
-          @click="toggleLens(l.id)"
-        >
-          <component :is="l.icon" :size="13" />
-          <span>{{ l.label }}</span>
-        </button>
-      </div>
 
       <div ref="monAnchorEl" class="mon-anchor">
         <button
@@ -738,6 +740,36 @@ watch(activeQuickLensIdx, (next, prev) => {
           v-if="monitorOpen"
           @open-detail="openMonitorDetail"
         />
+      </div>
+
+      <div ref="desktopToolsAnchorEl" class="tools-anchor">
+        <button
+          type="button"
+          class="bar-pill-icon top-glass-orb tools-trigger"
+          :class="{ active: desktopToolsOpen || (studio.canvasOpen && (studio.activeLens === 'files' || studio.activeLens === 'terminal')) }"
+          :title="tr('文件与终端')"
+          :aria-label="tr('文件与终端')"
+          aria-haspopup="menu"
+          :aria-expanded="desktopToolsOpen"
+          @click="toggleDesktopTools"
+        >
+          <MoreHorizontal :size="15" />
+        </button>
+        <div v-if="desktopToolsOpen" class="popover-menu desktop-tools-menu" role="menu">
+          <button
+            v-for="l in quickLenses"
+            :key="l.id"
+            type="button"
+            class="popover-item desktop-tool-item"
+            :class="{ selected: studio.canvasOpen && studio.activeLens === l.id }"
+            role="menuitem"
+            @click="desktopOpenLens(l.id)"
+          >
+            <component :is="l.icon" :size="14" class="tool-item-ic" />
+            <span class="tool-item-label">{{ l.label }}</span>
+            <kbd v-if="lensShortcut(l.id)" class="tool-item-kbd mono">{{ lensShortcut(l.id) }}</kbd>
+          </button>
+        </div>
       </div>
     </div>
   </header>
@@ -882,6 +914,24 @@ watch(activeQuickLensIdx, (next, prev) => {
   color: var(--accent-color);
   box-shadow: var(--glass-refract-rim), var(--glass-refract-glow);
   transition-duration: 80ms;
+}
+
+.rail-toggle-btn {
+  position: relative;
+}
+.rail-badge-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-solid);
+  box-shadow: 0 0 0 1.5px var(--glass-topbar-island-bg);
+  pointer-events: none;
+}
+.rail-badge-dot.warn {
+  background: var(--warn);
 }
 
 .ws-pill-anchor {
@@ -1210,105 +1260,49 @@ watch(activeQuickLensIdx, (next, prev) => {
   flex-shrink: 0;
 }
 
-.mon-anchor {
+.mon-anchor,
+.tools-anchor {
   position: relative;
   flex-shrink: 0;
 }
 
-/* Kyant LiquidBottomTabs Refractive Segmented Capsule (unified island height) */
-.lens-seg {
-  position: relative;
-  display: inline-grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: center;
-  height: var(--ui-control-h);
-  padding: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--glass-topbar-island-bg);
-  border: none;
-  box-shadow: var(--glass-seg-track-shadow);
-  backdrop-filter: var(--glass-blur-pill);
-  -webkit-backdrop-filter: var(--glass-blur-pill);
+.desktop-tools-menu {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  min-width: calc(196px * var(--ui-scale));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+
+.desktop-tool-item {
+  gap: 8px;
+}
+
+.tool-item-ic {
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
   flex-shrink: 0;
 }
 
-.seg-slider {
-  position: absolute;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  border-radius: var(--radius-pill);
-  background: var(--glass-seg-active-bg);
-  box-shadow: var(--glass-seg-active-shadow);
-  pointer-events: none;
-  overflow: hidden;
-  z-index: 0;
-  transition:
-    transform 260ms cubic-bezier(0.22, 1.16, 0.36, 1),
-    opacity 150ms var(--ease-out);
-  will-change: transform, opacity;
-}
-.seg-slider::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(
-    circle 120% at 50% 35%,
-    var(--kyant-glow-color) 0%,
-    transparent 74%
-  );
-  mix-blend-mode: plus-lighter;
-  opacity: 0;
-  pointer-events: none;
-}
-.seg-slider.sheen-sweep::after {
-  animation: segSliderLiquidPulse 380ms var(--ease-liquid);
-}
-@keyframes segSliderLiquidPulse {
-  0% {
-    opacity: 0.95;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-
-.seg-btn {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: calc(var(--ui-control-h) - 6px);
-  padding: 0 13px;
-  border-radius: var(--radius-pill);
-  font-size: var(--ui-font-control);
-  font-weight: 500;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-  white-space: nowrap;
-  transition:
-    background 140ms var(--ease-out),
-    color 140ms var(--ease-out),
-    filter 140ms var(--ease-out);
-}
-.seg-btn:hover:not(.active) {
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-  background: var(--glass-seg-item-hover);
-}
-.seg-btn:active,
-.seg-btn[data-pressed='true'] {
-  filter: brightness(1.06);
-  color: var(--vibrancy-text-primary, var(--ink-primary));
-  transition-duration: 75ms;
-}
-.seg-btn.active {
+.desktop-tool-item:hover .tool-item-ic,
+.desktop-tool-item.selected .tool-item-ic {
   color: var(--accent-color);
-  font-weight: 600;
+}
+
+.tool-item-label {
+  flex: 1;
+  text-align: left;
+}
+
+.tool-item-kbd {
+  font-size: var(--ui-font-meta);
+  color: var(--vibrancy-text-muted, var(--ink-muted));
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--glass-tint) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--glass-border) 72%, transparent);
 }
 
 .scratch-entry-pill {
@@ -1547,15 +1541,6 @@ watch(activeQuickLensIdx, (next, prev) => {
     font-size: var(--ui-font-meta);
     padding: 2px 7px;
   }
-  .seg-btn {
-    width: calc(var(--ui-control-h) - 2px);
-    height: calc(var(--ui-control-h) - 6px);
-    padding: 0;
-    justify-content: center;
-  }
-  .seg-btn span {
-    display: none;
-  }
   .title-edit-input {
     min-width: 0;
     flex: 1;
@@ -1576,8 +1561,7 @@ watch(activeQuickLensIdx, (next, prev) => {
     margin-left: 2px;
     pointer-events: auto;
   }
-  .bar-pill-icon:hover,
-  .seg-btn:hover {
+  .bar-pill-icon:hover {
     transform: none;
   }
 }

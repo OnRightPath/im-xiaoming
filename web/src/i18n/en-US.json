@@ -2213,5 +2213,6 @@
   "获取服务器指标失败": "Failed to load host metrics",
   "打开 {0}": "Open {0}",
   "打开 {0} 第 {1} 行": "Open {0} line {1}",
-  "操作失败": "Operation failed"
+  "操作失败": "Operation failed",
+  "文件与终端": "Files & terminal"
 }

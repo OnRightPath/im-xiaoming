@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
+import PersonalTools from './PersonalTools.vue'
 import { useI18n } from '@/i18n'
 import { turnStopLabel } from '@/kernel/turnStatus'
 import type { ThreadView } from '@/kernel/types'
@@ -544,6 +545,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <!-- Layer 1.5: Compact Personal Hub (Learning & Agenda) -->
+    <PersonalTools @open="closeRailOnMobile" />
 
     <!-- Layer 2: Conditional Cross-Directory Alert (ONLY when single-dir filtered & other dirs need attention) -->
     <button

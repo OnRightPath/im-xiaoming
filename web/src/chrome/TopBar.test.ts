@@ -140,4 +140,84 @@ describe('TopBar conversation controls', () => {
 
     wrapper.unmount()
   })
+
+  it('folds files and terminal into the desktop overflow orb while keeping monitor visible and omitting personal tools', async () => {
+    const studio = seedRunningThread()
+    studio.isMobile = false
+    const stage = useStageStore()
+    const wrapper = mount(TopBar)
+    try {
+      expect(wrapper.find('.personal-tools').exists()).toBe(false)
+      expect(wrapper.find('.lens-seg').exists()).toBe(false)
+      expect(wrapper.find('.mon-trigger').exists()).toBe(true)
+      expect(wrapper.find('.desktop-tools-menu').exists()).toBe(false)
+
+      await wrapper.get('.tools-trigger').trigger('click')
+      const menu = wrapper.get('.desktop-tools-menu')
+      const items = menu.findAll('.desktop-tool-item')
+      expect(items.map(i => i.find('.tool-item-label').text())).toEqual(['文件', '终端'])
+
+      await items[1].trigger('click')
+      expect(stage.activeSpoke).toBe('canvas')
+      expect(stage.canvasLens).toBe('terminal')
+      expect(wrapper.find('.desktop-tools-menu').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('omits personal tools from mobile more menu and shows rail badge dot when rail is collapsed with agenda updates', async () => {
+    const studio = seedRunningThread()
+    studio.railOpen = false
+    studio.projected.agenda.items['ag-1'] = {
+      id: 'ag-1',
+      version: 1,
+      title: '提醒',
+      owner: 'assistant',
+      position: 0,
+      done: false,
+      updatedAt: new Date().toISOString(),
+      schedule: { slot: {}, timezone: 'Asia/Shanghai', every: 1 },
+      actions: [],
+    }
+    studio.projected.agenda.runs['ag-1'] = [{
+      id: 'run-1',
+      itemId: 'ag-1',
+      actionId: 'a1',
+      name: '提醒',
+      version: 1,
+      revision: 1,
+      trigger: 'scheduled',
+      key: 'k1',
+      attempt: 1,
+      position: -1,
+      startedAt: new Date().toISOString(),
+      expiresAt: new Date().toISOString(),
+      status: 'uncertain',
+    } as any]
+
+    studio.isMobile = false
+    const desktop = mount(TopBar)
+    try {
+      const dot = desktop.find('.rail-badge-dot')
+      expect(dot.exists()).toBe(true)
+      expect(dot.classes()).toContain('warn')
+      studio.railOpen = true
+      await flushPromises()
+      expect(desktop.find('.rail-badge-dot').exists()).toBe(false)
+    } finally {
+      desktop.unmount()
+    }
+
+    studio.isMobile = true
+    studio.railOpen = false
+    const mobile = mount(TopBar)
+    try {
+      expect(mobile.find('.rail-badge-dot').exists()).toBe(true)
+      await mobile.get('.mobile-more-btn').trigger('click')
+      expect(mobile.find('.mobile-more-menu .personal-tools').exists()).toBe(false)
+    } finally {
+      mobile.unmount()
+    }
+  })
 })
