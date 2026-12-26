@@ -10,12 +10,24 @@ vi.mock('@/kernel/protocol', () => ({
   apiGet: (...args: any[]) => apiGetMock(...args),
 }))
 
-function makeMetrics(pct: number) {
+function makeMetrics(pct: number, tempC?: number) {
   return {
     cpu: { totalPct: pct, perCore: [pct], model: 'Test CPU', cores: 1 },
     memory: { usedPct: 40, usedBytes: 1000, totalBytes: 2500 },
     network: { rxBps: 100, txBps: 50, interfaces: [] },
     disk: [],
+    thermal:
+      typeof tempC === 'number'
+        ? {
+            available: true,
+            primaryC: tempC,
+            primary: 'Tctl',
+            cpuC: tempC,
+            maxC: tempC,
+            maxSensor: 'Tctl',
+            sensors: [{ id: 'hwmon5:temp1', name: 'Tctl', chip: 'k10temp', category: 'cpu', tempC }],
+          }
+        : { available: false, sensors: [] },
     uptimeSec: 120,
   }
 }
@@ -47,7 +59,7 @@ describe('useHostMetrics shared poller', () => {
     const callsAfterMount = apiGetMock.mock.calls.length
     expect(callsAfterMount).toBeLessThanOrEqual(2)
 
-    apiGetMock.mockResolvedValue(makeMetrics(42))
+    apiGetMock.mockResolvedValue(makeMetrics(42, 76.5))
     await vi.advanceTimersByTimeAsync(2000)
     await flushPromises()
     // Exactly ONE interval tick fires for BOTH mounted components

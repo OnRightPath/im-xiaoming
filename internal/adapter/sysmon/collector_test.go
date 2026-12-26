@@ -177,4 +177,18 @@ func TestCollectorLive_AndConcurrent(t *testing.T) {
 	if len(m.CPU.Cores) == 0 {
 		t.Fatalf("expected per-core stats on Linux")
 	}
+	if m.Thermal.Sensors == nil {
+		t.Fatalf("expected non-nil thermal sensors slice")
+	}
+	if m.Thermal.Available {
+		if m.Thermal.PrimaryC == nil || m.Thermal.MaxC == nil || len(m.Thermal.Sensors) == 0 {
+			t.Fatalf("incomplete thermal snapshot when available: %+v", m.Thermal)
+		}
+		t.Logf("live thermal: primary=%s %.1fC max=%s %.1fC sensors=%d",
+			m.Thermal.Primary, *m.Thermal.PrimaryC, m.Thermal.MaxSensor, *m.Thermal.MaxC, len(m.Thermal.Sensors))
+		for _, s := range m.Thermal.Sensors {
+			t.Logf("  sensor id=%s cat=%s name=%q chip=%q temp=%.1fC high=%v crit=%v",
+				s.ID, s.Category, s.Name, s.Chip, s.TempC, s.HighC, s.CritC)
+		}
+	}
 }

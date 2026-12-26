@@ -21,6 +21,7 @@ const sharedCpuHistory = shallowRef<number[]>([])
 const sharedMemHistory = shallowRef<number[]>([])
 const sharedNetRxHistory = shallowRef<number[]>([])
 const sharedNetTxHistory = shallowRef<number[]>([])
+const sharedTempHistory = shallowRef<number[]>([])
 const sharedErrorMsg = ref('')
 
 const subscribers = new Set<MetricsSubscriber>()
@@ -38,6 +39,7 @@ function hydrateFromCacheIfNeeded() {
     sharedMemHistory.value = hostMetricsCache.mem
     sharedNetRxHistory.value = hostMetricsCache.netRx
     sharedNetTxHistory.value = hostMetricsCache.netTx
+    sharedTempHistory.value = hostMetricsCache.temp
   }
 }
 
@@ -68,11 +70,13 @@ async function pollOnce(): Promise<void> {
       sharedMemHistory.value,
       sharedNetRxHistory.value,
       sharedNetTxHistory.value,
+      sharedTempHistory.value,
     )
     sharedCpuHistory.value = next.cpu
     sharedMemHistory.value = next.mem
     sharedNetRxHistory.value = next.netRx
     sharedNetTxHistory.value = next.netTx
+    sharedTempHistory.value = next.temp
   } catch (err: unknown) {
     if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') return
     if (subscribers.size > 0) {
@@ -178,6 +182,7 @@ export function useHostMetrics() {
     memHistory: sharedMemHistory,
     netRxHistory: sharedNetRxHistory,
     netTxHistory: sharedNetTxHistory,
+    tempHistory: sharedTempHistory,
     errorMsg: sharedErrorMsg,
     loading,
     refreshing,

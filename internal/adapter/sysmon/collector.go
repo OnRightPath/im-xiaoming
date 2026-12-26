@@ -25,6 +25,7 @@ type HostMetrics struct {
 	Memory       MemoryMetrics  `json:"memory"`
 	Network      NetworkMetrics `json:"network"`
 	Disk         DiskMetrics    `json:"disk"`
+	Thermal      ThermalMetrics `json:"thermal"`
 	Process      ProcessMetrics `json:"process"`
 }
 
@@ -183,6 +184,7 @@ func (c *Collector) Collect(ctx context.Context) (*HostMetrics, error) {
 			Memory:    readMemoryMetrics(),
 			Network:   computeNetworkDeltas(*prev, curr, dt),
 			Disk:      computeDiskMetrics(*prev, curr, dt),
+			Thermal:   readThermalMetrics(),
 			Process:   readProcessMetrics(),
 		}
 		m.UptimeSec = readUptimeSec()
@@ -213,6 +215,7 @@ func cloneMetrics(m *HostMetrics) *HostMetrics {
 	cp.CPU.Cores = append([]float64(nil), m.CPU.Cores...)
 	cp.Network.Interfaces = append([]NetIfaceMetric(nil), m.Network.Interfaces...)
 	cp.Disk.Mounts = append([]DiskMountMetric(nil), m.Disk.Mounts...)
+	cp.Thermal = cloneThermalMetrics(m.Thermal)
 	return &cp
 }
 

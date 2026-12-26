@@ -1,5 +1,5 @@
 import { t as tr } from '@/i18n'
-import type { HostMetrics } from '@/kernel/types'
+import type { HostMetrics, HostTempSensorMetric } from '@/kernel/types'
 import { formatUnitScale } from './formatters'
 
 export const MONITOR_POLL_MS = 2000
@@ -15,6 +15,7 @@ export const hostMetricsCache = {
   mem: [] as number[],
   netRx: [] as number[],
   netTx: [] as number[],
+  temp: [] as number[],
 }
 
 export function isHostMetricsCacheFresh(): boolean {
@@ -35,11 +36,17 @@ export function recordHostMetricsSampleImmutable(
   mem: number[],
   netRx: number[],
   netTx: number[],
-): { cpu: number[]; mem: number[]; netRx: number[]; netTx: number[] } {
+  temp: number[] = [],
+): { cpu: number[]; mem: number[]; netRx: number[]; netTx: number[]; temp: number[] } {
   const nextCpu = appendMetricSample(cpu, data.cpu?.totalPct ?? 0)
   const nextMem = appendMetricSample(mem, data.memory?.usedPct ?? 0)
   const nextNetRx = appendMetricSample(netRx, data.network?.rxBytesPerSec ?? 0)
   const nextNetTx = appendMetricSample(netTx, data.network?.txBytesPerSec ?? 0)
+  const primaryTemp = data.thermal?.available ? data.thermal.primaryC : undefined
+  const nextTemp =
+    typeof primaryTemp === 'number' && Number.isFinite(primaryTemp)
+      ? appendMetricSample(temp, primaryTemp)
+      : temp
 
   hostMetricsCache.updatedAt = Date.now()
   hostMetricsCache.metrics = data
@@ -47,8 +54,9 @@ export function recordHostMetricsSampleImmutable(
   hostMetricsCache.mem = nextMem
   hostMetricsCache.netRx = nextNetRx
   hostMetricsCache.netTx = nextNetTx
+  hostMetricsCache.temp = nextTemp
 
-  return { cpu: nextCpu, mem: nextMem, netRx: nextNetRx, netTx: nextNetTx }
+  return { cpu: nextCpu, mem: nextMem, netRx: nextNetRx, netTx: nextNetTx, temp: nextTemp }
 }
 
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const
@@ -84,6 +92,127 @@ export function metricLevelClass(pct: number): '' | 'warn' | 'danger' {
   if (pct >= 88) return 'danger'
   if (pct >= 70) return 'warn'
   return ''
+}
+
+export function formatTemp(tempC: number | null | undefined, digits = 1): string {
+  if (typeof tempC !== 'number' || !Number.isFinite(tempC)) return '--'
+  return `${tempC.toFixed(digits)}°C`
+}
+
+function defaultThermalThresholds(category?: string): { warn: number; danger: number } {
+  switch (category) {
+    case 'cpu':
+      return { warn: 80, danger: 90 }
+    case 'gpu':
+      return { warn: 78, danger: 88 }
+    case 'disk':
+      return { warn: 60, danger: 72 }
+    case 'memory':
+      return { warn: 55, danger: 70 }
+    default:
+      return { warn: 70, danger: 85 }
+  }
+}
+
+export function tempLevelClass(
+  tempC: number | null | undefined,
+  category?: string,
+  highC?: number,
+  critC?: number,
+): '' | 'warn' | 'danger' {
+  if (typeof tempC !== 'number' || !Number.isFinite(tempC)) return ''
+  const defaults = defaultThermalThresholds(category)
+  const hasCrit = typeof critC === 'number' && Number.isFinite(critC) && critC > 0
+  const hasHigh = typeof highC === 'number' && Number.isFinite(highC) && highC > 0
+  const danger = hasCrit ? critC! : defaults.danger
+  const warn =
+    hasHigh && highC! < danger
+      ? highC!
+      : hasCrit
+        ? Math.min(defaults.warn, Math.max(40, critC! - 10))
+        : defaults.warn
+  if (tempC >= danger) return 'danger'
+  if (tempC >= warn) return 'warn'
+  return ''
+}
+
+export function thermalBarPct(
+  tempC: number,
+  category?: string,
+  highC?: number,
+  critC?: number,
+): number {
+  if (!Number.isFinite(tempC)) return 0
+  const hasCrit = typeof critC === 'number' && Number.isFinite(critC) && critC > 0
+  const hasHigh = typeof highC === 'number' && Number.isFinite(highC) && highC > 0
+  const fallbackCeil = category === 'disk' || category === 'memory' ? 90 : 100
+  const ceil = hasCrit ? critC! : hasHigh ? Math.max(highC!, 80) : fallbackCeil
+  return Math.max(4, Math.min(100, (tempC / Math.max(ceil, 1)) * 100))
+}
+
+export function thermalCategoryLabel(category: string): string {
+  switch (category) {
+    case 'cpu':
+      return 'CPU'
+    case 'gpu':
+      return 'GPU'
+    case 'disk':
+      return tr('硬盘')
+    case 'memory':
+      return tr('内存')
+    case 'network':
+      return tr('网络')
+    case 'system':
+      return tr('系统')
+    default:
+      return tr('其他')
+  }
+}
+
+export function selectSummaryThermalSensors(
+  sensors: HostTempSensorMetric[],
+  maxItems = 6,
+): HostTempSensorMetric[] {
+  if (sensors.length <= maxItems) return sensors
+  const picked = new Set<string>()
+  const seenCategories = new Set<string>()
+
+  // 1. First sensor per distinct hardware category (order already prioritized by backend).
+  for (const s of sensors) {
+    if (!seenCategories.has(s.category)) {
+      seenCategories.add(s.category)
+      picked.add(s.id)
+    }
+  }
+  // 2. Always surface any warning or critical sensor regardless of slot limit.
+  for (const s of sensors) {
+    if (tempLevelClass(s.tempC, s.category, s.highC, s.critC) !== '') {
+      picked.add(s.id)
+    }
+  }
+  // 3. Fill remaining slots up to maxItems in original order.
+  for (const s of sensors) {
+    if (picked.size >= maxItems) break
+    picked.add(s.id)
+  }
+  return sensors.filter((s) => picked.has(s.id))
+}
+
+export function selectPopoverThermalChips(
+  sensors: HostTempSensorMetric[],
+  primaryCategory?: string,
+  maxItems = 3,
+): HostTempSensorMetric[] {
+  const seen = new Set<string>()
+  if (primaryCategory) seen.add(primaryCategory)
+  const out: HostTempSensorMetric[] = []
+  for (const s of sensors) {
+    if (seen.has(s.category)) continue
+    seen.add(s.category)
+    out.push(s)
+    if (out.length >= maxItems) break
+  }
+  return out
 }
 
 export interface SparkGeom {

@@ -685,6 +685,26 @@ export interface HostDiskMetrics {
   mounts: HostDiskMountMetric[]
 }
 
+export interface HostTempSensorMetric {
+  id: string
+  name: string
+  chip: string
+  category: string
+  tempC: number
+  highC?: number
+  critC?: number
+}
+
+export interface HostThermalMetrics {
+  available: boolean
+  primaryC?: number
+  primary?: string
+  cpuC?: number
+  maxC?: number
+  maxSensor?: string
+  sensors: HostTempSensorMetric[]
+}
+
 export interface HostProcessMetrics {
   goRoutines: number
   memAllocBytes: number
@@ -709,6 +729,7 @@ export interface HostMetrics {
   memory: HostMemoryMetrics
   network: HostNetworkMetrics
   disk: HostDiskMetrics
+  thermal?: HostThermalMetrics
   process: HostProcessMetrics
 }
 

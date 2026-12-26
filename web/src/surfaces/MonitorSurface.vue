@@ -14,14 +14,20 @@ import {
   Play,
   RefreshCw,
   Server,
+  Thermometer,
 } from 'lucide-vue-next'
 import {
   buildSparkGeom as buildSharedSparkGeom,
   formatBitsRate,
   formatBytes,
   formatRate,
+  formatTemp,
   formatUptime,
   metricLevelClass,
+  selectSummaryThermalSensors,
+  tempLevelClass,
+  thermalBarPct,
+  thermalCategoryLabel,
 } from '@/utils/hostMetrics'
 import { useHostMetrics } from '@/utils/useHostMetrics'
 
@@ -34,6 +40,7 @@ const {
   memHistory,
   netRxHistory,
   netTxHistory,
+  tempHistory,
   loading,
   refreshing,
   paused,
@@ -42,6 +49,7 @@ const {
   togglePause,
 } = useHostMetrics()
 const showIfaces = ref(false)
+const showAllSensors = ref(false)
 
 const levelClass = metricLevelClass
 
@@ -91,6 +99,33 @@ const memCacheBarPct = computed(() => {
 const cpuTone = computed(() => levelClass(metrics.value?.cpu?.totalPct ?? 0))
 const memTone = computed(() => levelClass(metrics.value?.memory?.usedPct ?? 0))
 const diskTone = computed(() => levelClass(metrics.value?.disk?.usedPct ?? 0))
+
+const thermal = computed(() => metrics.value?.thermal)
+const thermalSensors = computed(() => thermal.value?.sensors || [])
+const primaryTempSensor = computed(() => {
+  if (!thermal.value?.available || thermalSensors.value.length === 0) return null
+  return thermalSensors.value.find((s) => s.name === thermal.value?.primary) || thermalSensors.value[0] || null
+})
+const tempTone = computed(() => {
+  const s = primaryTempSensor.value
+  return tempLevelClass(thermal.value?.primaryC, s?.category, s?.highC, s?.critC)
+})
+const tempPeakScale = computed(() => {
+  let maxVal = 100
+  for (const v of tempHistory.value) if (v > maxVal) maxVal = v
+  if (typeof thermal.value?.maxC === 'number' && thermal.value.maxC > maxVal) {
+    maxVal = thermal.value.maxC
+  }
+  return Math.ceil(maxVal / 5) * 5
+})
+const tempSpark = computed(() => buildSparkGeom(tempHistory.value, tempPeakScale.value))
+const summaryThermalSensors = computed(() => selectSummaryThermalSensors(thermalSensors.value, 6))
+const hasExtraThermalSensors = computed(
+  () => thermalSensors.value.length > summaryThermalSensors.value.length,
+)
+const visibleThermalSensors = computed(() =>
+  showAllSensors.value ? thermalSensors.value : summaryThermalSensors.value,
+)
 </script>
 
 <template>
@@ -403,6 +438,96 @@ const diskTone = computed(() => levelClass(metrics.value?.disk?.usedPct ?? 0))
               <div v-if="metrics.disk.mounts.length === 0" class="empty-mounts"> {{ tr("未检测到可统计的挂载分区") }} </div>
             </div>
           </section>
+
+          <!-- 5. Hardware Thermal Card -->
+          <section class="mon-card mon-card-wide">
+            <div class="card-head">
+              <div class="card-title-wrap">
+                <div class="card-title">
+                  <Thermometer :size="14" class="title-ic accent" />
+                  <span>{{ tr("硬件温度") }}</span>
+                  <span v-if="primaryTempSensor" class="nic-pill mono">
+                    {{ thermalCategoryLabel(primaryTempSensor.category) }} · {{ primaryTempSensor.name }}
+                  </span>
+                </div>
+                <div class="card-sub mono">
+                  <template v-if="thermal?.available">
+                    {{ tr("最高") }} {{ formatTemp(thermal.maxC) }}<template v-if="thermal.maxSensor"> · {{ thermal.maxSensor }}</template> · {{ tr("{0} 个传感器", [thermalSensors.length]) }}
+                  </template>
+                  <template v-else>{{ tr("未检测到硬件温度传感器") }}</template>
+                </div>
+              </div>
+              <div v-if="thermal?.available && typeof thermal.primaryC === 'number'" class="card-hero mono" :class="tempTone">
+                {{ thermal.primaryC.toFixed(1) }}<span class="hero-unit">°C</span>
+              </div>
+            </div>
+
+            <template v-if="thermal?.available && thermalSensors.length > 0">
+              <div class="spark-stage" :title="`0–${tempPeakScale}°C`">
+                <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" preserveAspectRatio="none" class="spark-svg">
+                  <defs>
+                    <linearGradient id="mon-temp-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" class="grad-stop-top" :class="tempTone || 'accent'" />
+                      <stop offset="100%" class="grad-stop-bot" :class="tempTone || 'accent'" />
+                    </linearGradient>
+                  </defs>
+                  <line x1="0" :y1="SVG_H * 0.5" :x2="SVG_W" :y2="SVG_H * 0.5" class="spark-grid" />
+                  <path :d="tempSpark.area" fill="url(#mon-temp-grad)" />
+                  <path :d="tempSpark.line" class="spark-line" :class="tempTone || 'accent'" vector-effect="non-scaling-stroke" />
+                </svg>
+                <span
+                  class="spark-dot"
+                  :class="tempTone || 'accent'"
+                  :style="{ top: `${tempSpark.lastYPct}%` }"
+                />
+              </div>
+
+              <div class="thermal-grid">
+                <div v-for="s in visibleThermalSensors" :key="s.id" class="thermal-item">
+                  <div class="thermal-top">
+                    <div class="thermal-left">
+                      <span class="fs-badge">{{ thermalCategoryLabel(s.category) }}</span>
+                      <span class="thermal-name mono" :title="`${s.chip} · ${s.name}`">{{ s.name }}</span>
+                    </div>
+                    <span
+                      class="mount-pct mono"
+                      :class="tempLevelClass(s.tempC, s.category, s.highC, s.critC)"
+                    >
+                      {{ formatTemp(s.tempC) }}
+                    </span>
+                  </div>
+                  <div class="slim-track">
+                    <div
+                      class="slim-fill"
+                      :class="tempLevelClass(s.tempC, s.category, s.highC, s.critC)"
+                      :style="{ width: `${thermalBarPct(s.tempC, s.category, s.highC, s.critC)}%` }"
+                    />
+                  </div>
+                  <div class="thermal-foot mono">
+                    <span class="thermal-chip">{{ s.chip }}</span>
+                    <span v-if="typeof s.highC === 'number' || typeof s.critC === 'number'" class="thermal-thresh">
+                      <template v-if="typeof s.highC === 'number'">{{ tr("高") }} {{ s.highC.toFixed(0) }}°C</template>
+                      <template v-if="typeof s.highC === 'number' && typeof s.critC === 'number'"> · </template>
+                      <template v-if="typeof s.critC === 'number'">{{ tr("临界") }} {{ s.critC.toFixed(0) }}°C</template>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="hasExtraThermalSensors" class="iface-section">
+                <button
+                  type="button"
+                  class="iface-toggle"
+                  :class="{ open: showAllSensors }"
+                  @click="showAllSensors = !showAllSensors"
+                >
+                  <span>{{ showAllSensors ? tr("收起次要传感器") : tr("全部传感器 ({0})", [thermalSensors.length]) }}</span>
+                  <ChevronDown :size="12.5" class="iface-chev" />
+                </button>
+              </div>
+            </template>
+            <div v-else class="empty-mounts">{{ tr("当前宿主机未提供可读温度传感器") }}</div>
+          </section>
         </div>
 
         <!-- Quiet Footer Telemetry -->
@@ -609,6 +734,9 @@ const diskTone = computed(() => levelClass(metrics.value?.disk?.usedPct ?? 0))
 @container (min-width: 680px) {
   .mon-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mon-card-wide {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1096,6 +1224,79 @@ const diskTone = computed(() => levelClass(metrics.value?.disk?.usedPct ?? 0))
   color: var(--ink-muted);
   padding: 10px 0;
   text-align: center;
+}
+
+/* Thermal Sensors */
+.thermal-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@container (min-width: 480px) {
+  .thermal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 720px) {
+  .thermal-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.thermal-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--mon-subcard-bg);
+  min-width: 0;
+}
+
+.thermal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.thermal-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.thermal-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thermal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-chip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thermal-thresh {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Footer */

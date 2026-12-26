@@ -11,13 +11,18 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Thermometer,
 } from 'lucide-vue-next'
 import {
   buildSparkGeom,
   formatBytes,
   formatRate,
+  formatTemp,
   formatUptime,
   metricLevelClass,
+  selectPopoverThermalChips,
+  tempLevelClass,
+  thermalCategoryLabel,
 } from '@/utils/hostMetrics'
 import { useHostMetrics } from '@/utils/useHostMetrics'
 
@@ -26,6 +31,7 @@ const emit = defineEmits<{
 }>()
 
 const SPARK_W = 120
+const SPARK_W_WIDE = 280
 const SPARK_H = 26
 
 const {
@@ -34,6 +40,7 @@ const {
   memHistory,
   netRxHistory,
   netTxHistory,
+  tempHistory,
   loading,
   refreshing,
   paused,
@@ -63,6 +70,30 @@ const primaryMount = computed(() => {
   const list = metrics.value?.disk?.mounts || []
   return list.find((m) => m.mount === '/') || list[0] || null
 })
+
+const thermal = computed(() => metrics.value?.thermal)
+const thermalPrimarySensor = computed(() => {
+  const list = thermal.value?.sensors || []
+  if (!thermal.value?.available || list.length === 0) return null
+  return list.find((s) => s.name === thermal.value?.primary) || list[0] || null
+})
+const tempTone = computed(() => {
+  const s = thermalPrimarySensor.value
+  const val = thermal.value?.primaryC
+  return tempLevelClass(val, s?.category, s?.highC, s?.critC)
+})
+const tempPeakScale = computed(() => {
+  let maxVal = 100
+  for (const v of tempHistory.value) if (v > maxVal) maxVal = v
+  if (typeof thermal.value?.primaryC === 'number' && thermal.value.primaryC > maxVal) {
+    maxVal = thermal.value.primaryC
+  }
+  return Math.ceil(maxVal / 5) * 5
+})
+const tempSpark = computed(() => buildSparkGeom(tempHistory.value, tempPeakScale.value, SPARK_W_WIDE, SPARK_H))
+const thermalChips = computed(() =>
+  selectPopoverThermalChips(thermal.value?.sensors || [], thermalPrimarySensor.value?.category, 3),
+)
 </script>
 
 <template>
@@ -168,6 +199,36 @@ const primaryMount = computed(() => {
           <div class="mp-sub mono">
             <template v-if="primaryMount">{{ tr("可用") }} {{ formatBytes(primaryMount.freeBytes) }}</template>
             <template v-else>{{ tr("读") }} {{ formatRate(metrics.disk.readBytesPerSec) }}</template>
+          </div>
+        </div>
+
+        <!-- Thermal -->
+        <div v-if="thermal?.available && thermalPrimarySensor" class="mp-cell mp-cell-wide">
+          <div class="mp-cell-top">
+            <span class="mp-lbl">
+              <Thermometer :size="11.5" />{{ tr("温度") }}
+              <span class="mp-temp-src mono">{{ thermalCategoryLabel(thermalPrimarySensor.category) }}</span>
+            </span>
+            <span class="mp-val mono" :class="tempTone">{{ formatTemp(thermal.primaryC) }}</span>
+          </div>
+          <svg :viewBox="`0 0 ${SPARK_W_WIDE} ${SPARK_H}`" preserveAspectRatio="none" class="mp-spark">
+            <path :d="tempSpark.area" class="mp-area" :class="tempTone || 'accent'" />
+            <path :d="tempSpark.line" class="mp-line" :class="tempTone || 'accent'" vector-effect="non-scaling-stroke" />
+          </svg>
+          <div class="mp-sub mono mp-temp-chips">
+            <template v-if="thermalChips.length > 0">
+              <span
+                v-for="s in thermalChips"
+                :key="s.id"
+                class="mp-temp-chip"
+                :class="tempLevelClass(s.tempC, s.category, s.highC, s.critC)"
+              >
+                {{ thermalCategoryLabel(s.category) }} {{ formatTemp(s.tempC, 0) }}
+              </span>
+            </template>
+            <template v-else>
+              {{ thermalPrimarySensor.name }} · {{ tr("{0} 个传感器", [thermal.sensors.length]) }}
+            </template>
           </div>
         </div>
       </div>
@@ -303,6 +364,24 @@ const primaryMount = computed(() => {
   border: 1px solid color-mix(in srgb, var(--glass-border) 66%, transparent);
   min-width: 0;
 }
+.mp-cell-wide {
+  grid-column: 1 / -1;
+}
+.mp-temp-src {
+  font-size: var(--ui-font-meta);
+  color: var(--vibrancy-text-muted, var(--ink-muted));
+}
+.mp-temp-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.mp-temp-chip {
+  white-space: nowrap;
+}
+.mp-temp-chip.warn { color: var(--warn); }
+.mp-temp-chip.danger { color: var(--danger); }
 .mp-cell-top {
   display: flex;
   align-items: baseline;
