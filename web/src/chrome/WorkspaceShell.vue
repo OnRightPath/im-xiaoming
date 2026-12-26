@@ -228,6 +228,7 @@ onBeforeUnmount(() => {
           v-show="!stage.spokeOpen || stage.companionOpen"
           class="dialogue-pane"
           :class="{
+            'file-preview': stage.dialoguePreview,
             companion: stage.spokeOpen && stage.companionOpen,
             'approval-slide': stage.autoSlideApproval,
           }"
@@ -340,6 +341,12 @@ onBeforeUnmount(() => {
   background-image: var(--glass-stage-reflection);
 }
 @media (min-width: 961px) {
+  .main-col.has-canvas:has(.dialogue-pane.companion.file-preview) :deep(.desktop-top-bar) {
+    width: 52%;
+  }
+  .dual-core .dialogue-pane.companion.file-preview {
+    flex-basis: 52%;
+  }
   .main-col.has-canvas :deep(.desktop-top-bar) {
     width: min(410px, 38%);
   }

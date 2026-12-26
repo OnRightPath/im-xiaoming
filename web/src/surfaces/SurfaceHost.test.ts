@@ -151,6 +151,81 @@ describe('SurfaceHost safety & concurrency guards', () => {
     wrapper.unmount()
   })
 
+  it('retries a failed child directory without losing the parent listing', async () => {
+    apiGetMock.mockResolvedValueOnce({ entries: [{ name: 'docs', path: 'docs', isDir: true }] })
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ entries: [] })
+    const { wrapper } = mountHost()
+    await nextTick()
+    expect(wrapper.find('.drawer-entries [role="status"]').exists()).toBe(true)
+    await flushPromises()
+    await wrapper.get('.entry-row').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.entry-row').text()).toContain('docs')
+    await wrapper.get('.drawer-entries [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(apiGetMock.mock.calls.at(-1)?.[0]).toContain('path=docs')
+    expect(wrapper.get('.drawer-entries').text()).toContain('目录为空')
+    wrapper.unmount()
+  })
+
+  it('keeps dialogue visible for a desktop file link and returns on close', async () => {
+    apiGetMock.mockResolvedValue({ kind: 'text', content: 'draft' })
+    const { studio, stage, wrapper } = mountHost()
+    stage.closeSpoke()
+    studio.openFile('note.txt')
+    await flushPromises()
+    expect(stage.companionOpen).toBe(true)
+    expect(stage.dialoguePreview).toBe(true)
+    vi.stubGlobal('innerWidth', 390)
+    window.dispatchEvent(new Event('resize'))
+    expect(stage.companionOpen).toBe(false)
+    vi.unstubAllGlobals()
+    window.dispatchEvent(new Event('resize'))
+    expect(stage.companionOpen).toBe(true)
+    await wrapper.get('[title="关闭画布"]').trigger('click')
+    expect(stage.activeSpoke).toBe('none')
+    expect(studio.activeFilePath).toBe('')
+    wrapper.unmount()
+  })
+
+  it.each([390, 1280])('returns to the directory before exiting at %i px', async width => {
+    vi.stubGlobal('innerWidth', width)
+    apiGetMock.mockResolvedValueOnce({ entries: [{ name: 'one', path: 'one', isDir: false }] })
+      .mockResolvedValueOnce({ kind: 'text', content: 'one' })
+    const { studio, stage, wrapper } = mountHost()
+    try {
+      await flushPromises()
+      await wrapper.get('.entry-row').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.file-drawer').exists()).toBe(width > 960)
+      await wrapper.get('[title="关闭画布"]').trigger('click')
+      expect(stage.activeSpoke).toBe('canvas')
+      expect(studio.activeFilePath).toBe('')
+      expect(wrapper.get('.entry-row').text()).toContain('one')
+      await wrapper.get('[title="关闭画布"]').trigger('click')
+      expect(stage.activeSpoke).toBe('none')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('ignores a late file response after returning to the directory', async () => {
+    let finish!: (value: unknown) => void
+    apiGetMock.mockResolvedValueOnce({ entries: [{ name: 'one', path: 'one', isDir: false }] })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { studio, stage, wrapper } = mountHost()
+    await flushPromises()
+    await wrapper.get('.entry-row').trigger('click')
+    await wrapper.get('[title="关闭画布"]').trigger('click')
+    finish({ kind: 'text', content: 'late' })
+    await flushPromises()
+    expect(studio.activeFilePath).toBe('')
+    expect(stage.activeSpoke).toBe('canvas')
+    expect(wrapper.get('.entry-row').text()).toContain('one')
+    wrapper.unmount()
+  })
+
   it('offers direct downloads from the file drawer without opening a preview', async () => {
     apiGetMock.mockResolvedValue({
       entries: [{ name: 'bundle.zip', path: 'archives/bundle.zip', isDir: false, size: 12, modified: 0 }],
@@ -210,6 +285,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     expect(wrapper.getComponent(DocStub).vm).toBe(editor)
     await wrapper.get('.drawer-toggle-btn').trigger('click')
     expect(wrapper.get('.entry-row').text()).toContain('one')
+    apiGetMock.mockResolvedValueOnce({ entries: [] })
     studio.activeWorkspaceId = 'ws-2'
     await nextTick()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
@@ -521,8 +597,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     expect(wrapper.find('.view-source').exists()).toBe(false)
     await wrapper.get('.canvas-more-trigger').trigger('click')
 
-    // Open drawer and switch to small.csv (has inline content)
-    await wrapper.find('.drawer-toggle-btn').trigger('click')
+    // The directory stays visible while previewing on desktop.
     await wrapper.findAll('.entry-row')[1].trigger('click')
     await flushPromises()
     expect(wrapper.find('.spreadsheet-stub').attributes('data-allow-source')).toBe('true')

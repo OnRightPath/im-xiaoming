@@ -246,7 +246,7 @@ function onCodeWrapClick(e: MouseEvent) {
 
 onMounted(() => {
   unregisterSaveShortcut = registerCommand('file.save', () => {
-    if (editMode.value && dirty.value && !isReadOnly.value) void saveFile()
+    if (dirty.value && !isReadOnly.value) void saveFile()
   }, pageEl.value)
   void loadPath(currentPath.value, targetLine.value)
 })
@@ -315,10 +315,10 @@ onBeforeUnmount(() => {
         </button>
 
         <button
-          v-if="(kind === 'text' || isTextSpreadsheet) && editMode && !isReadOnly"
+          v-if="(kind === 'text' || isTextSpreadsheet) && (editMode || dirty || saving) && !isReadOnly"
           type="button"
           class="btn btn-primary btn-sm"
-          :disabled="!dirty || saving"
+          :disabled="!dirty || saving || loading"
           @click="saveFile"
         >
           <Save :size="13" />
@@ -360,8 +360,8 @@ onBeforeUnmount(() => {
           role="button"
           tabindex="0"
           @click="openDirItem(item)"
-          @keydown.enter.prevent="openDirItem(item)"
-          @keydown.space.prevent="openDirItem(item)"
+          @keydown.enter.self.prevent="openDirItem(item)"
+          @keydown.space.self.prevent="openDirItem(item)"
         >
           <Folder v-if="item.isDir" :size="15" class="ff-ic" />
           <FileText v-else :size="15" class="ff-ic" />

@@ -58,9 +58,28 @@ describe('FileFullView guards', () => {
     const wrapper = mount(FileFullView)
     await flushPromises()
 
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    await wrapper.get('.ff-dir-download').trigger('keydown.enter')
+    expect(open).not.toHaveBeenCalled()
+    open.mockRestore()
     expect(wrapper.get('.ff-dir-download').attributes('href')).toBe(
       '/api/query/file/raw?workspaceId=ws-1&path=archives%2Fbundle.zip&download=1',
     )
+    wrapper.unmount()
+  })
+
+  it('can save a draft after leaving edit mode', async () => {
+    window.history.replaceState(null, '', '/?view=file&workspaceId=ws-1&path=test.txt')
+    apiGetMock.mockResolvedValue({ kind: 'text', content: 'start' })
+    const wrapper = mount(FileFullView)
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '编辑')!.trigger('click')
+    await wrapper.get('textarea').setValue('draft')
+    await wrapper.findAll('button').find(b => b.text() === '退出编辑')!.trigger('click')
+    await wrapper.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', expect.objectContaining({ content: 'draft' }))
+    expect(wrapper.find('.btn-primary').exists()).toBe(false)
     wrapper.unmount()
   })
 

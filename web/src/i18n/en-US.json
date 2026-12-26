@@ -1011,6 +1011,7 @@
   "正在推理": "Reasoning",
   "推理过程": "Reasoning trace",
   "正在加载推理过程…": "Loading reasoning…",
+  "无法加载目录 {0}": "Could not load directory {0}",
   "重试": "Retry",
   "直达最顶端": "Go to top",
   "回到底部查看最新输出": "Go to latest output",

@@ -72,13 +72,29 @@ export const useStageStore = defineStore('stage', () => {
     }
   }
 
-  function openCanvas(lens: CanvasLens = 'files') {
+  const previewOrigin = ref<{ spoke: ActiveSpoke; lens: CanvasLens } | null>(null)
+  const dialoguePreview = computed(() => activeSpoke.value === 'canvas' && canvasLens.value === 'files'
+    && previewOrigin.value?.spoke === 'none')
+
+  function closePreview() {
+    const origin = previewOrigin.value
+    closeSpoke()
+    if (origin && origin.spoke !== 'none') {
+      canvasLens.value = origin.lens
+      activeSpoke.value = origin.spoke
+    }
+  }
+
+  function openCanvas(lens: CanvasLens = 'files', preview = false) {
+    if (!preview) previewOrigin.value = null
+    else if (activeSpoke.value !== 'canvas' || canvasLens.value !== 'files') {
+      previewOrigin.value = { spoke: activeSpoke.value, lens: canvasLens.value }
+    }
     collapseCompanionIfCompact()
     canvasLens.value = lens
     activeSpoke.value = 'canvas'
-    // When opening a file/canvas directly, keep canvas generous unless user pinned dialogue.
     if (!dialoguePinned.value) {
-      dialogueExpanded.value = false
+      dialogueExpanded.value = dialoguePreview.value && !isCompactViewport()
     }
   }
 
@@ -146,6 +162,7 @@ export const useStageStore = defineStore('stage', () => {
   }
 
   function closeSpoke() {
+    previewOrigin.value = null
     activeSpoke.value = 'none'
     autoSlideApproval.value = false
     dialogueExpanded.value = false
@@ -182,6 +199,7 @@ export const useStageStore = defineStore('stage', () => {
   }
 
   function reset() {
+    previewOrigin.value = null
     activeSpoke.value = 'none'
     canvasLens.value = 'files'
     dialogueExpanded.value = false
@@ -206,6 +224,8 @@ export const useStageStore = defineStore('stage', () => {
     whiteboardSeed,
     pendingApprovalCount,
     openCanvas,
+    closePreview,
+    dialoguePreview,
     openWhiteboard,
     openScratch,
     toggleScratch,

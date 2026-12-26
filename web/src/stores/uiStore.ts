@@ -174,8 +174,8 @@ export const useUiStore = defineStore('ui', () => {
     contactsModalOpen.value = false
   }
 
-  function openCanvas(lens: CanvasLens) {
-    stage.openCanvas(lens)
+  function openCanvas(lens: CanvasLens, preview = false) {
+    stage.openCanvas(lens, preview)
     if (isMobile.value) {
       railOpen.value = false
     }

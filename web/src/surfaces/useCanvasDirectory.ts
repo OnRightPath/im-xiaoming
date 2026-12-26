@@ -10,6 +10,8 @@ export function useCanvasDirectory() {
   const studio = useStudioStore()
   const stage = useStageStore()
   const currentDir = ref('')
+  const dirLoading = ref(false)
+  const failedDir = ref<string | null>(null)
   const entries = ref<FileNode[]>([])
   const dirOpen = ref(!studio.activeFilePath)
   const dirReadOnly = ref(false)
@@ -32,6 +34,8 @@ export function useCanvasDirectory() {
     const ownerUserId = currentOwnerUserId()
     loadDirAbortCtrl?.abort()
     const reqSeq = ++loadDirSeq
+    failedDir.value = null
+    dirLoading.value = false
     if (!wsId || studio.activeWorkspace?.threadOnlyShare) {
       loadDirAbortCtrl = null
       currentDir.value = ''
@@ -40,6 +44,7 @@ export function useCanvasDirectory() {
       return
     }
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    dirLoading.value = true
     loadDirAbortCtrl = ctrl
     try {
       const params = new URLSearchParams({ workspaceId: wsId, path: dir })
@@ -54,8 +59,10 @@ export function useCanvasDirectory() {
       dirReadOnly.value = Boolean(res.readOnly)
     } catch (e: unknown) {
       if (isAbortError(e) || reqSeq !== loadDirSeq) return
+      failedDir.value = dir
       throw e
     } finally {
+      if (reqSeq === loadDirSeq) dirLoading.value = false
       if (loadDirAbortCtrl === ctrl) loadDirAbortCtrl = null
     }
   }
@@ -119,6 +126,8 @@ export function useCanvasDirectory() {
   function resetDirectory() {
     loadDirAbortCtrl?.abort()
     loadDirSeq++
+    failedDir.value = null
+    dirLoading.value = false
     uploadAbortCtrl?.abort()
     uploadAbortCtrl = null
     if (uploadInputEl.value) uploadInputEl.value.value = ''
@@ -143,7 +152,7 @@ export function useCanvasDirectory() {
   onBeforeUnmount(resetDirectory)
 
   return {
-    currentDir, entries, dirOpen, dirReadOnly, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
+    currentDir, dirLoading, failedDir, entries, dirOpen, dirReadOnly, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
     uploadProgress, uploadingMeta, uploadFiles, cancelUpload: () => uploadAbortCtrl?.abort(),
   }
 }

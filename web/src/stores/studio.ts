@@ -239,7 +239,7 @@ export const useStudioStore = defineStore('studio', () => {
     activeThreadId: activeThreadIdRef,
     activeFilePath: uiRefs.activeFilePath,
     fileOpenRequest: uiRefs.fileOpenRequest,
-    openCanvas: ui.openCanvas,
+    openCanvas: lens => ui.openCanvas(lens, true),
     closeSpoke: () => stage.closeSpoke(),
     setError: ui.setError,
     clearError: ui.clearError,

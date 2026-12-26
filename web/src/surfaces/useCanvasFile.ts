@@ -3,12 +3,13 @@ import { t as tr } from '@/i18n'
 import { dispatchCommand, isAbortError } from '@/kernel/protocol'
 import { lastFileChange } from '@/kernel/workspaceEvents'
 import { useCanvasDrafts } from '@/stores/canvasDrafts'
-import { useStageStore } from '@/stores/stageStore'
+import { COMPACT_SPOKE_BREAKPOINT, useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import type { useCanvasDirectory } from './useCanvasDirectory'
 import { queryFile, useFilePreview } from './useFilePreview'
 
 interface OpenOptions {
+  fromDirectory?: boolean
   refresh?: boolean
   workspaceId?: string
   ownerUserId?: number
@@ -81,7 +82,10 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     openFileSeq++
   }
 
+  const fromDirectory = ref(false)
+
   function clearFile() {
+    fromDirectory.value = false
     cancelRead()
     fileVersion++
     fileWorkspaceId.value = ''
@@ -108,6 +112,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     if (refresh) cancelRead()
     else {
       clearFile()
+      fromDirectory.value = !!options.fromDirectory
       loadingFile.value = true
     }
     const reqSeq = openFileSeq
@@ -142,7 +147,7 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
       }
       if (!hasInlineContent.value) preferSource.value = false
       if (!refresh) {
-        dirOpen.value = false
+        dirOpen.value = fromDirectory.value && window.innerWidth > COMPACT_SPOKE_BREAKPOINT
         if (!saving.value && currentDraft.value?.text === fileContent.value) drafts.delete(fileKey.value)
         draftDirty.value = !!currentDraft.value
         preferSource.value = draftDirty.value
@@ -281,6 +286,6 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
   return {
     ...preview, isReadOnly, fileWorkspaceId, fileOwnerUserId, fileThreadId, targetLine, positionWarning, fileError, loadingFile, saving,
     preferSource, aiUpdatedBadge, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
-    openFileInternal, handleDirectEdit, clearFile, fileGeneration: () => fileVersion,
+    fromDirectory, openFileInternal, handleDirectEdit, clearFile, fileGeneration: () => fileVersion,
   }
 }

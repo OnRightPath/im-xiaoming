@@ -35,7 +35,7 @@ import SymbolActionBar from '@/pointing/SymbolActionBar.vue'
 import { describeAnchorTarget, type PointIntent, type PointPick } from '@/pointing/types'
 import { usePointing } from '@/pointing/usePointing'
 import { useScratchStore } from '@/stores/scratchStore'
-import { useStageStore } from '@/stores/stageStore'
+import { COMPACT_SPOKE_BREAKPOINT, useStageStore } from '@/stores/stageStore'
 import { useStudioStore } from '@/stores/studio'
 import { handleEnterKey } from '@/utils/imeGuard'
 import { registerCommand, runLocalShortcut } from '@/shortcuts/registry'
@@ -69,7 +69,7 @@ const scratch = useScratchStore()
 
 const directory = useCanvasDirectory()
 const {
-  currentDir, entries, dirOpen, dirReadOnly, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
+  currentDir, dirLoading, failedDir, entries, dirOpen, dirReadOnly, loadDir, goUp, dragOver, uploadInputEl, uploading, uploadWarning,
   uploadProgress, uploadingMeta, uploadFiles, cancelUpload,
 } = directory
 const {
@@ -77,7 +77,7 @@ const {
   fileSize, fileFormat, docxDoc, archiveListing, fileWorkspaceId, fileOwnerUserId, targetLine, positionWarning,
   fileError, loadingFile, saving, baseVersion, preferSource, aiUpdatedBadge,
   isWebArtifact, isTextSpreadsheet, isReadOnly, openFileInternal, handleDirectEdit,
-  clearFile, fileGeneration, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
+  fromDirectory, clearFile, fileGeneration, draftDirty, currentDraft, draftConflict, updateDraft, acceptBaseVersion,
 } = useCanvasFile(directory)
 const drawerMenuOpen = ref(false)
 const drawerMenuAnchorEl = ref<HTMLElement | null>(null)
@@ -264,7 +264,7 @@ async function submitCreate() {
       if (!current()) return
       await loadDir(dir)
       if (!current()) return
-      await openFileInternal(target)
+      await openFileInternal(target, { fromDirectory: true })
       if (workspaceVersion !== version) return
     }
     createMode.value = null
@@ -337,6 +337,24 @@ function triggerUploadFromMenu() {
   uploadInputEl.value?.click()
 }
 
+function closeSurface() {
+  if (stage.canvasLens !== 'files') return stage.closeSpoke()
+  const backToDirectory = fromDirectory.value
+  clearFile()
+  if (backToDirectory) dirOpen.value = true
+  else stage.closePreview()
+}
+
+function openEntry(item: FileNode) {
+  if (item.isDir) browseDir(item.path)
+  else void openFileInternal(item.path, { fromDirectory: true })
+}
+
+function browseDir(path: string) {
+  // loadDir records the failed path for the inline retry action.
+  void loadDir(path).catch(() => {})
+}
+
 function refreshDirFromMenu() {
   drawerMenuOpen.value = false
   void loadDir(currentDir.value).catch(() => {})
@@ -345,7 +363,17 @@ function refreshDirFromMenu() {
 let unregisterSurfaceCloser: (() => void) | null = null
 let unregisterApplyShortcut: (() => void) | null = null
 
+let compact = window.innerWidth <= COMPACT_SPOKE_BREAKPOINT
+function resizePreview() {
+  const next = window.innerWidth <= COMPACT_SPOKE_BREAKPOINT
+  if (next === compact) return
+  compact = next
+  if (stage.dialoguePreview && !stage.dialoguePinned) stage.dialogueExpanded = !compact
+  if (fromDirectory.value && studio.activeFilePath) dirOpen.value = !compact
+}
+
 onMounted(() => {
+  window.addEventListener('resize', resizePreview)
   unregisterApplyShortcut = registerCommand('canvas.apply', () => {
     if (!isCanvasReadOnly.value && stage.activeSpoke === 'canvas' && stage.canvasLens === 'files'
       && pointing.openAnchors.value.length && !pointing.activePick.value) {
@@ -365,11 +393,22 @@ onMounted(() => {
       pointing.focusedAnchorId.value = ''
       return true
     }
+    if (document.querySelector('[role="dialog"], [data-native-overlay="true"]')) return false
+    if (stage.canvasLens !== 'files' || stage.autoSlideApproval) return false
+    if (compact && dirOpen.value && studio.activeFilePath) {
+      dirOpen.value = false
+      return true
+    }
+    if (fromDirectory.value || studio.activeFilePath || loadingFile.value || fileError.value) {
+      closeSurface()
+      return true
+    }
     return false
   })
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizePreview)
   unregisterSurfaceDirtyGuard()
   workspaceVersion++
   unregisterApplyShortcut?.()
@@ -430,7 +469,7 @@ onBeforeUnmount(() => {
           @files="stage.canvasLens === 'files' ? dirOpen = true : stage.canvasLens = 'files'"
           @source="preferSource = !preferSource" @compare="compareWeb" @reload="webPreview?.reloadPreview()"
           @external="studio.openFileInNewTab(studio.activeFilePath, targetLine || undefined)" />
-        <button type="button" class="icon-btn" :title="tr('关闭画布')" @click="stage.closeSpoke()">
+        <button type="button" class="icon-btn" :title="tr('关闭画布')" @click="closeSurface">
           <X :size="15" />
         </button>
       </div>
@@ -543,9 +582,9 @@ onBeforeUnmount(() => {
               :class="{ active: item.path === studio.activeFilePath }"
               role="button"
               tabindex="0"
-              @click="item.isDir ? loadDir(item.path) : openFileInternal(item.path)"
-              @keydown.enter.self.prevent="item.isDir ? loadDir(item.path) : openFileInternal(item.path)"
-              @keydown.space.self.prevent="item.isDir ? loadDir(item.path) : openFileInternal(item.path)"
+              @click="openEntry(item)"
+              @keydown.enter.self.prevent="openEntry(item)"
+              @keydown.space.self.prevent="openEntry(item)"
             >
               <Folder v-if="item.isDir" :size="13.5" class="ic-dir" />
               <FileText v-else :size="13.5" class="ic-file" />
@@ -565,7 +604,12 @@ onBeforeUnmount(() => {
                 <Trash2 :size="11.5" />
               </button>
             </div>
-            <div v-if="!entries.length" class="empty-tip">{{ tr("目录为空") }}</div>
+            <div v-if="dirLoading" class="empty-tip" role="status">{{ tr("正在加载…") }}</div>
+            <div v-else-if="failedDir !== null" class="empty-tip" role="alert">
+              {{ tr("无法加载目录 {0}", [failedDir || '/']) }}
+              <button type="button" class="btn btn-sm" @click="browseDir(failedDir)">{{ tr("重试") }}</button>
+            </div>
+            <div v-else-if="!entries.length" class="empty-tip">{{ tr("目录为空") }}</div>
           </div>
         </aside>
 
@@ -613,7 +657,7 @@ onBeforeUnmount(() => {
                 :key="f.path"
                 type="button"
                 class="quick-file-chip"
-                @click="openFileInternal(f.path)"
+                @click="openEntry(f)"
               >
                 <FileText :size="12.5" class="qf-ic" />
                 <span class="qf-name">{{ f.name }}</span>
