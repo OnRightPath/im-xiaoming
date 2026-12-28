@@ -46,7 +46,7 @@ type Adapter struct {
 	guestRuns    map[*guestRun]struct{}
 	agentAuth    *AgentAuth
 	refreshHost  func(context.Context, string, *store.AgentRecord)
-	renewRetry   sync.Map // host source -> earliest retry after an unchanged credential
+	renewRetry   sync.Map // credential source -> renewalFailure
 	authChanging map[string]bool
 	authEpoch    map[string]uint64
 	lastErrors   map[string]string

@@ -193,6 +193,7 @@ func TestCodexPlanFreshAndResumed(t *testing.T) {
 	defer adapter.CloseAll()
 	tc := testAdminTenant(t)
 	ag := helperAgentRecord("secondary-account", "codex-progress")
+	ag.Env["CODEX_HOME"] = t.TempDir()
 	ag.Backend = "codex"
 	req := actor.RunRequest{
 		Tenant: tc, ThreadID: "th", Agent: ag, CWD: tc.WorkspaceRoot, Profile: actor.ProfileChat,

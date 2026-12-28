@@ -17,6 +17,7 @@ import (
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
+	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -43,6 +44,8 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	identity := *tc
 	identity.WorkspaceRoot = dir
+	identity.ScopedWorkspaceRoot = ""
+	identity.ScopedWorkspaceReadOnly = false
 	env := make(map[string]string)
 	isCodex := isCodexAgent(ag)
 	if !isCodex {
@@ -70,8 +73,8 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 		delete(env, "CODEX_SQLITE_HOME")
 	}
 	policy := s.adapter.NonAdminAuthPolicy()
-	// Admin Codex auth operations own the host credential and already hold account.Lock.
-	if !tc.IsAdmin() || !isCodex {
+	// Codex owner operations already hold the account lock.
+	if !isCodex {
 		if _, err := s.adapter.syncSharedAuth(ctx, tc, ag, policy); err != nil {
 			cleanup()
 			return nil, nil, err
@@ -81,6 +84,15 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 	cmdEnv := identity.SubprocessEnv(env)
 	if s.adapter.sandbox != nil {
 		mounts := buildAgentSandboxMounts(tc, ag, policy)
+		if isCodex && !tc.IsAdmin() {
+			home, err := s.validateCodexHome(tc, ag)
+			if err != nil || policy != AuthPolicyIsolated || env["CODEX_HOME"] != home {
+				cleanup()
+				return nil, nil, ErrAuthUnsupported
+			}
+			// Expose only this user's private login to the sandboxed auth CLI.
+			mounts = append(mounts, sandbox.MountSpec{Src: home, Dst: home, Override: true})
+		}
 		var specBin string
 		if tty {
 			spec, err := s.adapter.sandbox.WrapInteractivePTYWithMounts(&identity, dir, bin, args, env, mounts)

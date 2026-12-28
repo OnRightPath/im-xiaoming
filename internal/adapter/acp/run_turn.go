@@ -134,10 +134,10 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 		a.release(key, c, ctx.Err() == nil && (clean || c.pinned))
 	}()
 
-	if sharedProvider(req.Tenant, req.Agent, a.NonAdminAuthPolicy()) != nil {
+	if l.revision != "" {
 		watchCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		go a.maintainSharedAuth(watchCtx, req.Tenant, req.Agent)
+		go a.maintainSharedAuth(watchCtx, req.Tenant, req.Agent, l, c)
 	}
 
 	refreshMetaCache := func() *actor.AgentMeta {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,18 +25,18 @@ import (
 
 const (
 	codexRefreshAge = 7 * 24 * time.Hour // Renew proactively before Codex CLI's 8-day threshold.
-	codexExpiryLead = 15 * time.Minute   // Widen lead beyond 1m for pooled 1h codex-acp processes.
+	codexExpiryLead = maxProcessAge + 5*time.Minute
 )
 
 var opaqueRefresh = regexp.MustCompile(`(?im)(?:^|[^a-z0-9])refresh(?:[-_]?token)?["' ]*[:=]`)
 
 var (
-	errSharedLogin = errors.New("共享账号的访问凭据不可用，请管理员检查宿主机登录状态")
+	errSharedLogin = errors.New("共享账号的访问凭据不可用，请管理员检查登录状态")
 	errCodexLogin  = errors.New("Codex 账号的访问凭据不可用或已过期，请检查登录状态后重试")
 )
 
-func loginUnavailableErr(tc *tenant.Context, ag *store.AgentRecord, d *ProviderDescriptor) error {
-	if d != nil && d.ID == "codex" && ((tc != nil && tc.IsAdmin()) || (ag != nil && ag.AdminOnly)) {
+func loginUnavailableErr(tc *tenant.Context, source codexAccount) error {
+	if source.personal || (source.home != "" && tc.IsAdmin()) {
 		return errCodexLogin
 	}
 	return errSharedLogin
@@ -54,7 +55,7 @@ func sharedProvider(tc *tenant.Context, ag *store.AgentRecord, policy string) *P
 	if d == nil {
 		return nil
 	}
-	if d.ID == "codex" && tc.IsAdmin() {
+	if d.ID == "codex" {
 		return d
 	}
 	if tc.IsAdmin() || ag.AdminOnly || policy != AuthPolicySharedRO {
@@ -67,14 +68,18 @@ func sharedProvider(tc *tenant.Context, ag *store.AgentRecord, policy string) *P
 func sharedDir(d *ProviderDescriptor, ag *store.AgentRecord) string {
 	dir := filepath.Join("shared", d.ID)
 	if d.ID == "codex" {
-		home := codexAuthHome(&tenant.Context{Role: tenant.RoleAdmin}, ag)
-		dir = filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(canonicalAuthPath(home)))))
+		key := configuredCodexHome(ag)
+		if codexEnvKey(ag.Env) != "" {
+			key += "\x00env" // A key override must not erase an OAuth alias's projection.
+		}
+		dir = filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
 	}
 	return dir
 }
 
 type authSnapshot struct {
 	files                   map[string][]byte
+	version                 [sha256.Size]byte
 	renew, expired, current bool
 }
 
@@ -166,6 +171,15 @@ func (s *authSnapshot) projectCodex(root map[string]any, now time.Time) {
 	deadline := codexTokenDeadline(root)
 	s.project(root, now, "codex")
 	lastRefresh, hasLastRefresh := parseCodexLastRefresh(root)
+	if hasRefresh && !deadline.IsZero() {
+		// Cover a full pool lease. For short-lived credentials do not immediately
+		// refresh a token just issued by the server.
+		lead := codexExpiryLead
+		if hasLastRefresh {
+			lead = min(lead, deadline.Sub(lastRefresh)/2)
+		}
+		s.renew = s.renew || deadline.Sub(now) <= lead
+	}
 	if !hasLastRefresh || now.Sub(lastRefresh) < codexRefreshAge {
 		return
 	}
@@ -270,6 +284,25 @@ func codexConfigSkipsOpenAIAuth(rawCfg []byte) bool {
 	return false
 }
 
+// The owner uses an explicit file-store CLI override. Projected ACP clients
+// must also use the projected file when the original config selected a keyring.
+func codexFileStoreConfig(raw []byte) []byte {
+	if !bytes.Contains(raw, []byte("cli_auth_credentials_store")) {
+		return raw
+	}
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			break
+		}
+		if m := tomlKVRe.FindStringSubmatch(line); len(m) == 3 && m[1] == "cli_auth_credentials_store" {
+			lines[i] = `cli_auth_credentials_store = "file"`
+			return []byte(strings.Join(lines, "\n"))
+		}
+	}
+	return raw
+}
+
 // Keep required string fields for native clients, but never give a projected
 // CLI a usable refresh token. Only the host credential owner may rotate it.
 func (s *authSnapshot) project(v any, now time.Time, provider string) {
@@ -310,7 +343,7 @@ func (s *authSnapshot) project(v any, now time.Time, provider string) {
 			lead = max(5*time.Minute, time.Duration(n)*time.Second/2)
 			obj["expires_in"] = 0
 		case "codex":
-			lead = codexExpiryLead
+			lead = 0 // projectCodex also considers the original lifetime.
 		}
 		s.renew = s.renew || (canRenew && deadline.Sub(now) < lead)
 		s.current = s.current || deadline.After(now)
@@ -363,10 +396,15 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 				}
 			}
 			if d.ID == "codex" && name == "auth.json" {
-				if parseCodexAuthKey(raw) != "" {
+				s.version = sha256.Sum256(raw)
+				if key := parseCodexAuthKey(raw); key != "" || codexEnvKey(ag.Env) != "" {
+					// Old OAuth fields must not select a second auth mode in the CLI.
 					s.current = true
-				}
-				if root, ok := doc.(map[string]any); ok {
+					if codexEnvKey(ag.Env) != "" {
+						return nil // supplied via the process environment only
+					}
+					doc = map[string]string{"auth_mode": "apikey", "OPENAI_API_KEY": key}
+				} else if root, ok := doc.(map[string]any); ok {
 					s.projectCodex(root, now)
 				} else {
 					s.project(doc, now, d.ID)
@@ -393,9 +431,14 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 				return err
 			}
 		} else {
-			if d.ID == "codex" && name == "config.toml" && codexConfigSkipsOpenAIAuth(raw) {
-				s.current = true
-				s.renew = false
+			if d.ID == "codex" && name == "config.toml" {
+				if codexConfigSkipsOpenAIAuth(raw) {
+					s.current, s.renew = true, false
+					if parseCodexAuthKey(s.files["home/.codex/auth.json"]) == "" {
+						s.files["home/.codex/auth.json"] = nil
+					}
+				}
+				raw = codexFileStoreConfig(raw)
 			}
 			if opaqueRefresh.Match(stripHashComments(raw)) {
 				// Unsupported credential syntax must never fall back to raw copying.
@@ -406,7 +449,7 @@ func hostSnapshot(d *ProviderDescriptor, ag *store.AgentRecord, now time.Time) (
 		return nil
 	}
 	if d.ID == "codex" {
-		dir := canonicalAuthPath(codexAuthHome(&tenant.Context{Role: tenant.RoleAdmin}, ag))
+		dir := configuredCodexHome(ag)
 		for _, name := range []string{"auth.json", "config.toml"} {
 			if err := add(filepath.Join(dir, name), filepath.Join("home", ".codex", name)); err != nil {
 				return nil, err
@@ -440,6 +483,11 @@ func (s *authSnapshot) publishToRoot(rootDir, base string) (string, error) {
 	defer root.Close()
 	for _, dir := range []string{"home", "xdg-config", "xdg-data", "xdg-cache"} {
 		if err := root.MkdirAll(filepath.Join(base, dir), 0700); err != nil {
+			return "", err
+		}
+	}
+	if _, codex := s.files["home/.codex/auth.json"]; codex {
+		if err := root.MkdirAll(filepath.Join(base, "home", ".codex"), 0700); err != nil {
 			return "", err
 		}
 	}
@@ -587,12 +635,21 @@ func linkCodexAdminState(host, projected string) error {
 	return nil
 }
 
-func (a *Adapter) syncProviderToRoot(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, d *ProviderDescriptor, rootDir, key string, linkAdminState bool) (string, error) {
-	lockEnv := ag.Env
+func (a *Adapter) syncProviderToRoot(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, d *ProviderDescriptor, source codexAccount, rootDir, key string, forQuota bool) (string, error) {
+	var unlock func()
+	var err error
+	owner := &tenant.Context{Role: tenant.RoleAdmin}
+	retryKey := key
 	if d.ID == "codex" {
-		lockEnv = map[string]string{"CODEX_HOME": codexAuthHome(&tenant.Context{Role: tenant.RoleAdmin}, ag)}
+		if source.personal {
+			owner = tc
+		}
+		retryKey = source.binding()
+		ag = source.agent(ag)
+		unlock, err = source.lock(ctx, tc)
+	} else {
+		unlock, err = account.Lock(ctx, d.ID, ag.Env)
 	}
-	unlock, err := account.Lock(ctx, d.ID, lockEnv)
 	if err != nil {
 		return "", err
 	}
@@ -603,50 +660,73 @@ func (a *Adapter) syncProviderToRoot(ctx context.Context, tc *tenant.Context, ag
 	s, err := hostSnapshot(d, ag, time.Now())
 	if err != nil {
 		if errors.Is(err, errSharedLogin) {
-			return "", loginUnavailableErr(tc, ag, d)
+			return "", loginUnavailableErr(tc, source)
 		}
 		return "", err
 	}
-	retry, _ := a.renewRetry.Load(key)
-	next, _ := retry.(time.Time)
-	if s.renew && !time.Now().Before(next) {
-		// A turn can end during token rotation. Let the host CLI persist
-		// the replacement before releasing the account to the next caller.
+	failure := a.renewalFailure(retryKey)
+	if d.ID == "codex" && failure.cause != nil && s.version == failure.version && !s.current && len(s.files["home/.codex/auth.json"]) == 0 {
+		// The CLI may have deleted a rejected login. Preserve the diagnostic
+		// until an explicit logout or a new login changes the source.
+		s.expired = true
+	}
+	if s.renew && (failure.version != s.version || !failure.blocked()) {
+		// Once a rotation starts let the CLI finish persisting its result,
+		// even if the caller disconnects. A later RPC error can follow a
+		// successful token write, so the fresh snapshot is authoritative.
 		renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		a.renewHost(renewCtx, d, ag)
+		cause := a.renewHost(renewCtx, owner, d, ag)
 		cancel()
 		s, err = hostSnapshot(d, ag, time.Now())
 		if err != nil {
 			if errors.Is(err, errSharedLogin) {
-				return "", loginUnavailableErr(tc, ag, d)
+				return "", loginUnavailableErr(tc, source)
 			}
 			return "", err
 		}
-		// On failure, all waiting members share the same short backoff.
-		// The next request still reads the host first, including new logins.
-		if s.renew {
-			a.renewRetry.Store(key, time.Now().Add(30*time.Second))
+		if d.ID == "codex" && len(s.files["home/.codex/auth.json"]) == 0 && !s.current {
+			// A rejected login may have been removed by the CLI.
+			s.expired = true
+			if cause == nil {
+				cause = errRenewRejected
+			}
 		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if s.renew || (d.ID == "codex" && s.expired && !s.current) {
+			if cause == nil {
+				cause = errRenewUnchanged
+			}
+			failure = renewalFailure{version: s.version, cause: cause, retry: time.Now().Add(30 * time.Second)}
+			a.renewRetry.Store(retryKey, failure)
+			slog.Warn("account renewal failed", "provider", d.ID, "agent", ag.ID, "cause", cause, "accessValid", s.current)
 		}
 	}
-	if !s.renew {
-		a.renewRetry.Delete(key)
+	if !s.renew && !s.expired && codexEnvKey(ag.Env) == "" {
+		a.renewRetry.Delete(retryKey)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if forQuota && source.personal {
+		// A member's CLI configuration must never run in the host quota process.
+		s.files["home/.codex/config.toml"] = nil
 	}
 	hash, err := s.publishToRoot(rootDir, key)
 	if err != nil {
 		return "", err
 	}
-	if linkAdminState {
-		host := codexAuthHome(&tenant.Context{Role: tenant.RoleAdmin}, ag)
+	if !forQuota && d.ID == "codex" && tc.IsAdmin() {
+		host := source.state
 		projected := filepath.Join(rootDir, key, "home", ".codex")
 		if err := linkCodexAdminState(host, projected); err != nil {
 			return "", err
 		}
 	}
 	if s.expired && !s.current && !hasAuthEnv(ag.Env) {
-		return "", loginUnavailableErr(tc, ag, d)
+		loginErr := loginUnavailableErr(tc, source)
+		if loginErr == errCodexLogin && failure.version == s.version && failure.cause != nil {
+			return "", fmt.Errorf("%w。%w", loginErr, failure.cause)
+		}
+		return "", loginErr
 	}
 	return hash, nil
 }
@@ -662,14 +742,23 @@ func (a *Adapter) syncSharedAuth(ctx context.Context, tc *tenant.Context, ag *st
 	if (!tc.IsAdmin() || d.ID != "codex") && (ag.Env["IM_XIAOMING_ISOLATED_HOME"] != "" || isManagedAccountPath(ag.Env["HOME"])) {
 		return "", ErrAuthUnsupported
 	}
-	if !tc.IsAdmin() && d.ID == "codex" {
-		host := codexAuthHome(&tenant.Context{Role: tenant.RoleAdmin}, ag)
-		if isManagedAccountPath(host) || isManagedAccountPath(canonicalAuthPath(host)) {
-			return "", ErrAuthUnsupported
+	var source codexAccount
+	var err error
+	key := sharedDir(d, ag)
+	if d.ID == "codex" {
+		source, err = a.agentAuth.codexAccount(tc, ag, policy)
+		if err != nil {
+			return "", err
+		}
+		if source.personal {
+			key = "" // Preserve the member's session and SQLite paths.
 		}
 	}
 	if a.agentAuth != nil {
-		binding := a.agentAuth.binding(tc, ag)
+		binding := source.binding()
+		if d.ID != "codex" {
+			binding = a.agentAuth.binding(tc, ag)
+		}
 		a.mu.Lock()
 		busy := a.authChanging[binding]
 		a.mu.Unlock()
@@ -680,60 +769,47 @@ func (a *Adapter) syncSharedAuth(ctx context.Context, tc *tenant.Context, ag *st
 	if err := tc.EnsureDirs(); err != nil {
 		return "", err
 	}
-	key := sharedDir(d, ag)
-	return a.syncProviderToRoot(ctx, tc, ag, d, tc.RuntimeRoot, key, d.ID == "codex" && tc.IsAdmin())
+	return a.syncProviderToRoot(ctx, tc, ag, d, source, tc.RuntimeRoot, key, false)
 }
 
-func (a *Adapter) renewHost(ctx context.Context, d *ProviderDescriptor, ag *store.AgentRecord) {
+func (a *Adapter) renewHost(ctx context.Context, owner *tenant.Context, d *ProviderDescriptor, ag *store.AgentRecord) error {
 	if a.refreshHost != nil {
 		a.refreshHost(ctx, d.ID, ag)
-		return
+		return nil
 	}
 	if d.ID == "kimi" || d.ID == "antigravity" {
 		quota.RefreshHostLogin(ctx, d.ID)
-		return
+		return nil
 	}
 	if a.agentAuth == nil {
-		return
+		return nil
 	}
-	admin := &tenant.Context{Role: tenant.RoleAdmin}
 	if d.ID == "codex" {
-		id := ag.ID
-		if id == "" {
-			id = d.ID
+		peer, err := a.agentAuth.openCodex(ctx, owner, ag)
+		if err != nil {
+			if ctx.Err() != nil {
+				return errRenewNetwork
+			}
+			return errCodexAuth
 		}
-		env := map[string]string{"CODEX_HOME": codexAuthHome(admin, ag)}
-		if p := strings.TrimSpace(ag.Env["CODEX_PATH"]); p != "" {
-			env["CODEX_PATH"] = p
-		}
-		native := &store.AgentRecord{
-			ID:        id,
-			Backend:   d.ID,
-			AdminOnly: ag.AdminOnly,
-			Env:       env,
-		}
-		peer, err := a.agentAuth.openCodex(ctx, admin, native)
-		if err == nil {
-			defer peer.close()
-			_ = peer.call("account/read", map[string]bool{"refreshToken": true}, nil)
-		}
-		return
+		return peer.refresh(ctx)
 	}
 	// Only use a known host-installed CLI here. Never elevate a member command.
 	home, err := os.UserHomeDir()
 	if err != nil || d.ResolveLaunch == nil {
-		return
+		return nil
 	}
 	bin, args, env, ok := d.ResolveLaunch(home, false)
 	if !ok || filepath.Base(bin) == "npx" {
-		return
+		return nil
 	}
 	native := &store.AgentRecord{ID: d.ID, Backend: d.ID, Command: bin, Args: args, Env: env}
-	peer, err := a.agentAuth.openACP(ctx, admin, native, nil, nil)
+	peer, err := a.agentAuth.openACP(ctx, owner, native, nil, nil)
 	if err == nil {
 		defer peer.close()
 		_, _ = acpSessionStatus(ctx, peer)
 	}
+	return nil
 }
 
 func (s *AgentAuth) quotaStagingRoot() (string, error) {
@@ -747,7 +823,30 @@ func (s *AgentAuth) quotaStagingRoot() (string, error) {
 	return root, nil
 }
 
+// CodexQuota pins the policy used for the cache key and the deferred probe.
+// Keep the agent ID suffix so Reader.Invalidate also drops personal entries.
+func (s *AgentAuth) CodexQuota(tc *tenant.Context, ag *store.AgentRecord) (string, func(context.Context) (map[string]string, error)) {
+	policy := s.adapter.NonAdminAuthPolicy()
+	id := ag.ID
+	if personalCodex(tc, policy) {
+		id = fmt.Sprintf("\x00user-%d:%s", tc.UserID, id)
+	}
+	return id, func(ctx context.Context) (map[string]string, error) {
+		if policy != s.adapter.NonAdminAuthPolicy() {
+			return nil, ErrAuthBusy
+		}
+		return s.quotaEnv(ctx, tc, ag, policy)
+	}
+}
+
 func (s *AgentAuth) QuotaEnv(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord) (map[string]string, error) {
+	if s == nil {
+		return nil, ErrAuthUnsupported
+	}
+	return s.quotaEnv(ctx, tc, ag, s.adapter.NonAdminAuthPolicy())
+}
+
+func (s *AgentAuth) quotaEnv(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, policy string) (map[string]string, error) {
 	if s == nil || s.adapter == nil || tc == nil || ag == nil {
 		return nil, ErrAuthUnsupported
 	}
@@ -761,39 +860,31 @@ func (s *AgentAuth) QuotaEnv(ctx context.Context, tc *tenant.Context, ag *store.
 	if d == nil || d.ID != "codex" {
 		return env, nil
 	}
-	if !tc.IsAdmin() {
-		delete(env, "CODEX_SQLITE_HOME")
-		if ag.AdminOnly {
-			return nil, ErrAuthUnsupported
-		}
-		if ag.Env["IM_XIAOMING_ISOLATED_HOME"] != "" || isManagedAccountPath(ag.Env["HOME"]) {
-			return nil, ErrAuthUnsupported
-		}
-		host := codexAuthHome(&tenant.Context{Role: tenant.RoleAdmin}, ag)
-		if isManagedAccountPath(host) || isManagedAccountPath(canonicalAuthPath(host)) {
-			return nil, ErrAuthUnsupported
-		}
+	source, err := s.codexAccount(tc, ag, policy)
+	if err != nil {
+		return nil, err
 	}
+	if source.personal {
+		env = map[string]string{}
+	}
+	delete(env, "CODEX_SQLITE_HOME")
 	quotaRoot, err := s.quotaStagingRoot()
 	if err != nil {
 		return nil, err
 	}
-	admin := *tc
-	admin.Role = tenant.RoleAdmin
-	binding := s.binding(&admin, ag)
+	binding := source.binding()
 	s.adapter.mu.Lock()
 	busy := s.adapter.authChanging[binding]
 	s.adapter.mu.Unlock()
 	if busy {
 		return nil, ErrAuthBusy
 	}
-	key := sharedDir(d, ag)
-	if _, err := s.adapter.syncProviderToRoot(ctx, tc, ag, d, quotaRoot, key, false); err != nil {
+	key := sharedDir(d, source.agent(ag))
+	if _, err := s.adapter.syncProviderToRoot(ctx, tc, ag, d, source, quotaRoot, key, true); err != nil {
 		return nil, err
 	}
-	host := canonicalAuthPath(codexAuthHome(&admin, ag))
 	env["CODEX_HOME"] = filepath.Join(quotaRoot, key, "home", ".codex")
-	env[account.HostCodexHomeEnv] = host
+	env[account.HostCodexHomeEnv] = source.home
 	env[account.CodexProjectedEnv] = "1"
 	return env, nil
 }
@@ -804,9 +895,16 @@ func sharedEnv(tc *tenant.Context, ag *store.AgentRecord, policy string, env map
 	if d == nil {
 		return
 	}
+	if d.ID == "codex" && personalCodex(tc, policy) {
+		delete(env, "CODEX_SQLITE_HOME")
+		delete(env, "OPENAI_API_KEY")
+		delete(env, "CODEX_API_KEY")
+		env["CODEX_HOME"] = nonAdminCodexHome(tc)
+		return
+	}
 	base := filepath.Join(tc.RuntimeRoot, sharedDir(d, ag))
 	if d.ID == "codex" && tc.IsAdmin() {
-		host := canonicalAuthPath(codexAuthHome(tc, ag))
+		host := configuredCodexHome(ag)
 		env["CODEX_HOME"] = filepath.Join(base, "home", ".codex")
 		if strings.TrimSpace(env["CODEX_SQLITE_HOME"]) == "" {
 			env["CODEX_SQLITE_HOME"] = host
@@ -852,9 +950,10 @@ func kimiLoginState(home string) string {
 	return "connected"
 }
 
-// Re-publish while a turn is live (including waits for user approvals). A
-// transient host error must never terminate or replay an in-flight prompt.
-func (a *Adapter) maintainSharedAuth(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord) {
+// Re-publish during long turns, including waits for approval. A running CLI
+// can reload the file. Never assume it did: retire its lease after this turn,
+// without killing the process or replaying a potentially billable prompt.
+func (a *Adapter) maintainSharedAuth(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, l launch, c *connClient) {
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
@@ -862,10 +961,29 @@ func (a *Adapter) maintainSharedAuth(ctx context.Context, tc *tenant.Context, ag
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if sharedProvider(tc, ag, a.NonAdminAuthPolicy()) == nil {
+			if !a.maintainAuthOnce(ctx, tc, ag, l, c) {
 				return
 			}
-			_, _ = a.syncSharedAuth(ctx, tc, ag, a.NonAdminAuthPolicy())
 		}
 	}
+}
+
+func (a *Adapter) maintainAuthOnce(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord, l launch, c *connClient) bool {
+	if !tc.IsAdmin() && l.policy != a.NonAdminAuthPolicy() {
+		return false // Never switch an in-flight turn to another credential source.
+	}
+	revision, err := a.syncSharedAuth(ctx, tc, ag, l.policy)
+	if ctx.Err() != nil || errors.Is(err, ErrAuthBusy) {
+		return false
+	}
+	if err != nil || revision != l.revision {
+		a.mu.Lock()
+		first := !c.retired
+		c.retired = true
+		a.mu.Unlock()
+		if first && err != nil {
+			slog.Warn("could not update active credentials", "agent", ag.ID, "user", tc.UserID)
+		}
+	}
+	return true
 }

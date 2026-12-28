@@ -29,9 +29,9 @@ func (c *connClient) expired() bool     { return !c.born.IsZero() && time.Since(
 // A launch is valid only for this tenant, environment, credential revision
 // and agent configuration. A thread owns an exclusive lease, not a process.
 type launch struct {
-	key                          poolKey
-	dir, policy, config, binding string
-	authEpoch, agentEpoch        uint64
+	key                                    poolKey
+	dir, policy, config, binding, revision string
+	authEpoch, agentEpoch                  uint64
 }
 
 func (a *Adapter) prepareLaunch(ctx context.Context, req actor.RunRequest) (launch, error) {
@@ -57,12 +57,12 @@ func (a *Adapter) prepareLaunch(ctx context.Context, req actor.RunRequest) (laun
 	if err != nil {
 		return l, err
 	}
-	revision, err := a.syncSharedAuth(ctx, tc, ag, l.policy)
+	l.revision, err = a.syncSharedAuth(ctx, tc, ag, l.policy)
 	if err != nil {
 		return l, err
 	}
 	l.config = strings.Join([]string{
-		a.computeConnConfigHash(ag), l.policy, revision, tc.Role, tc.Username,
+		a.computeConnConfigHash(ag), l.policy, l.revision, tc.Role, tc.Username,
 		tc.RuntimeRoot, tc.WorkspaceRoot, tc.SkillsRoot,
 		tc.ScopedWorkspaceRoot, strconv.FormatBool(tc.ScopedWorkspaceReadOnly), strconv.FormatInt(effOwner, 10),
 	}, "\x00")

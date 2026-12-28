@@ -358,7 +358,7 @@ func TestCodexAdminUsesAccessOnlyProjection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	host := filepath.Join(home, "agent-homes", "gmail")
-	writeLogin(t, host, "auth.json", fakeCodexLogin("admin-access", time.Hour))
+	writeLogin(t, host, "auth.json", fakeCodexLogin("admin-access", 2*time.Hour))
 	writeLogin(t, host, "config.toml", "model = \"gpt-5\"\n")
 	writeLogin(t, host, "sessions/2026/rollout.jsonl", "existing-session")
 	writeLogin(t, host, "AGENTS.md", "# host instructions\n")
@@ -472,23 +472,32 @@ func TestCodexQuotaEnvIsolationAndProviderConsistency(t *testing.T) {
 	member := sharedMember(t)
 	sharedCodex := &store.AgentRecord{ID: "codex-shared", Backend: "codex", Enabled: true}
 
-	// Non-admin in isolated mode calling QuotaEnv must NEVER write into member.RuntimeRoot.
+	// A member's quota and chat use the same private source. Neither
+	// the terminal nor the default administrator account may be used.
+	private, err := auth.validateCodexHome(member, sharedCodex)
+	require.NoError(t, err)
+	writeLogin(t, private, "auth.json", fakeCodexLogin("member-access", 2*time.Hour))
+	writeLogin(t, private, "config.toml", "model = \"member-only\"\n")
 	qEnv, err := auth.QuotaEnv(context.Background(), member, sharedCodex)
 	require.NoError(t, err)
 	require.True(t, account.IsProjectedCodex(qEnv))
-	require.Equal(t, canonicalAuthPath(host), qEnv[account.HostCodexHomeEnv])
+	require.Equal(t, private, qEnv[account.HostCodexHomeEnv])
 	require.Contains(t, qEnv["CODEX_HOME"], filepath.Join(dataDir, "agent-auth", "quota"))
 	require.NoDirExists(t, filepath.Join(member.RuntimeRoot, "shared"))
 	require.NoFileExists(t, filepath.Join(member.RuntimeRoot, "home", ".codex", "auth.json"))
+	require.NoFileExists(t, filepath.Join(qEnv["CODEX_HOME"], "config.toml"))
 	qRaw, err := os.ReadFile(filepath.Join(qEnv["CODEX_HOME"], "auth.json"))
 	require.NoError(t, err)
 	require.NotContains(t, string(qRaw), "host-only")
-	require.Contains(t, string(qRaw), "host-access")
+	require.NotContains(t, string(qRaw), "host-access")
+	require.Contains(t, string(qRaw), "member-access")
 
-	// Chat/sandbox syncSharedAuth in isolated mode still never writes into member.RuntimeRoot.
 	rev, err := a.syncSharedAuth(context.Background(), member, sharedCodex, AuthPolicyIsolated)
 	require.NoError(t, err)
-	require.Empty(t, rev)
+	require.NotEmpty(t, rev)
+	raw, err := os.ReadFile(filepath.Join(nonAdminCodexHome(member), "auth.json"))
+	require.NoError(t, err)
+	require.JSONEq(t, string(qRaw), string(raw))
 	require.NoDirExists(t, filepath.Join(member.RuntimeRoot, "shared"))
 
 	// Non-admin cannot obtain QuotaEnv for AdminOnly or managed-account Codex agents.
@@ -521,13 +530,13 @@ func TestCodexQuotaEnvIsolationAndProviderConsistency(t *testing.T) {
 func TestCodexProactiveLastRefreshAndDeterministicClamp(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	host := filepath.Join(home, ".codex")
+	host := filepath.Join(home, "dedicated")
 	d := LookupProviderByID("codex")
 	ag := &store.AgentRecord{ID: "codex", Backend: "codex", Env: map[string]string{"CODEX_HOME": host}}
 
 	baseNow := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 
-	// 1. Widened 15-minute JWT exp lead: 10m left triggers renew; 30m left does not.
+	// 1. Cover an entire pooled process lease, without renewing fresh short-lived tokens.
 	writeLogin(t, host, "auth.json", fakeCodexLoginWithRefresh("a", baseNow.Add(10*time.Minute), baseNow.Add(-time.Hour)))
 	s, err := hostSnapshot(d, ag, baseNow)
 	require.NoError(t, err)
@@ -535,7 +544,17 @@ func TestCodexProactiveLastRefreshAndDeterministicClamp(t *testing.T) {
 	require.True(t, s.current)
 	require.False(t, s.expired)
 
-	writeLogin(t, host, "auth.json", fakeCodexLoginWithRefresh("a", baseNow.Add(30*time.Minute), baseNow.Add(-time.Hour)))
+	writeLogin(t, host, "auth.json", fakeCodexLoginWithRefresh("a", baseNow.Add(55*time.Minute), baseNow.Add(-3*time.Hour)))
+	s, err = hostSnapshot(d, ag, baseNow)
+	require.NoError(t, err)
+	require.True(t, s.renew)
+
+	writeLogin(t, host, "auth.json", fakeCodexLoginWithRefresh("a", baseNow.Add(30*time.Minute), baseNow))
+	s, err = hostSnapshot(d, ag, baseNow)
+	require.NoError(t, err)
+	require.False(t, s.renew)
+
+	writeLogin(t, host, "auth.json", fakeCodexLoginWithRefresh("a", baseNow.Add(2*time.Hour), baseNow.Add(-time.Hour)))
 	s, err = hostSnapshot(d, ag, baseNow)
 	require.NoError(t, err)
 	require.False(t, s.renew)
@@ -607,7 +626,7 @@ func TestCodexSymlinkedHostCanonicalLinks(t *testing.T) {
 	t.Setenv("HOME", home)
 	realHost := filepath.Join(home, "real-codex")
 	linkHost := filepath.Join(home, "link-codex")
-	writeLogin(t, realHost, "auth.json", fakeCodexLogin("symlink-access", time.Hour))
+	writeLogin(t, realHost, "auth.json", fakeCodexLogin("symlink-access", 2*time.Hour))
 	writeLogin(t, realHost, "AGENTS.md", "# canonical agents\n")
 	require.NoError(t, os.Symlink(realHost, linkHost))
 
@@ -648,17 +667,42 @@ func TestCodexAPIKeyCustomProviderCommentsAndErrors(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	a := NewAdapter(nil, nil)
-	a.refreshHost = func(context.Context, string, *store.AgentRecord) {}
+	var renewCalled atomic.Int32
+	a.refreshHost = func(context.Context, string, *store.AgentRecord) { renewCalled.Add(1) }
 	tc := testAdminTenant(t)
 
 	// 1. Valid API key in auth.json alongside expired OAuth tokens must NOT fail.
 	keyHost := filepath.Join(home, "codex-apikey")
 	expiredJWT := "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":1234567890}`)) + ".fake"
 	writeLogin(t, keyHost, "auth.json", fmt.Sprintf(`{"OPENAI_API_KEY":"sk-live","tokens":{"access_token":%q,"refresh_token":"host-only"}}`, expiredJWT))
-	writeLogin(t, keyHost, "config.toml", "# refresh_token = \"comment-must-not-trigger\"\nmodel = \"gpt-5\" # auto refresh: ok\n")
+	cfg := "cli_auth_credentials_store = \"keyring\"\n# refresh_token = \"comment-must-not-trigger\"\nmodel = \"gpt-5\" # auto refresh: ok\n"
+	writeLogin(t, keyHost, "config.toml", cfg)
 	agKey := &store.AgentRecord{ID: "codex-key", Backend: "codex", Env: map[string]string{"CODEX_HOME": keyHost}}
 	_, err := a.syncSharedAuth(context.Background(), tc, agKey, AuthPolicyIsolated)
 	require.NoError(t, err)
+	require.Zero(t, renewCalled.Load())
+	env := map[string]string{}
+	sharedEnv(tc, agKey, AuthPolicyIsolated, env)
+	projected := env["CODEX_HOME"]
+	raw, err := os.ReadFile(filepath.Join(projected, "auth.json"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-live"}`, string(raw))
+	raw, err = os.ReadFile(filepath.Join(projected, "config.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `cli_auth_credentials_store = "file"`)
+	raw, err = os.ReadFile(filepath.Join(keyHost, "config.toml"))
+	require.NoError(t, err)
+	require.Equal(t, cfg, string(raw))
+
+	writeLogin(t, keyHost, "auth.json", fakeCodexLogin("expired", -time.Hour))
+	agKey.Env["OPENAI_API_KEY"] = "env-key"
+	_, err = a.syncSharedAuth(context.Background(), tc, agKey, AuthPolicyIsolated)
+	require.NoError(t, err)
+	require.Zero(t, renewCalled.Load())
+	sharedEnv(tc, agKey, AuthPolicyIsolated, env)
+	require.NotEqual(t, projected, env["CODEX_HOME"])
+	require.NoFileExists(t, filepath.Join(env["CODEX_HOME"], "auth.json"))
+	require.FileExists(t, filepath.Join(projected, "auth.json"))
 
 	// 2. Uncommented refresh_token in config.toml MUST still be rejected.
 	badCfgHost := filepath.Join(home, "codex-badcfg")
@@ -670,12 +714,12 @@ func TestCodexAPIKeyCustomProviderCommentsAndErrors(t *testing.T) {
 	customHost := filepath.Join(home, "codex-custom")
 	writeLogin(t, customHost, "auth.json", fakeCodexLogin("expired", -time.Hour))
 	writeLogin(t, customHost, "config.toml", "model_provider = \"local_vllm\"\n\n[model_providers.local_vllm]\nbase_url = \"http://127.0.0.1:8000/v1\"\nrequires_openai_auth = false\n")
-	var renewCalled atomic.Int32
-	aNoRenew := NewAdapter(nil, nil)
-	aNoRenew.refreshHost = func(context.Context, string, *store.AgentRecord) { renewCalled.Add(1) }
-	_, err = aNoRenew.syncSharedAuth(context.Background(), tc, &store.AgentRecord{ID: "custom", Backend: "codex", Env: map[string]string{"CODEX_HOME": customHost}}, AuthPolicyIsolated)
+	custom := &store.AgentRecord{ID: "custom", Backend: "codex", Env: map[string]string{"CODEX_HOME": customHost}}
+	_, err = a.syncSharedAuth(context.Background(), tc, custom, AuthPolicyIsolated)
 	require.NoError(t, err)
 	require.Zero(t, renewCalled.Load())
+	sharedEnv(tc, custom, AuthPolicyIsolated, env)
+	require.NoFileExists(t, filepath.Join(env["CODEX_HOME"], "auth.json"))
 
 	// 4. Expired admin / AdminOnly Codex account returns errCodexLogin (not "共享账号").
 	expHost := filepath.Join(home, "codex-expired")
@@ -700,7 +744,7 @@ func TestCodexRenewHostPreservesCodexPathAdminOnlyAndFileStore(t *testing.T) {
 	writeLogin(t, teamHome, "auth.json", fakeCodexLogin("expired", -time.Hour))
 
 	argsLog := filepath.Join(home, "codex-args.txt")
-	freshAuth := fakeCodexLogin("renewed", time.Hour)
+	freshAuth := fakeCodexLogin("renewed", 2*time.Hour)
 	fakeCodex := filepath.Join(home, "fake-codex")
 	script := fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$@" > %q
@@ -765,7 +809,7 @@ func TestCodexAdminConcurrentRotationHasSingleOwner(t *testing.T) {
 	var calls atomic.Int32
 	a.refreshHost = func(context.Context, string, *store.AgentRecord) {
 		calls.Add(1)
-		writeLogin(t, host, "auth.json", fakeCodexLogin("new", time.Hour))
+		writeLogin(t, host, "auth.json", fakeCodexLogin("new", 2*time.Hour))
 	}
 	tc := testAdminTenant(t)
 	var wg sync.WaitGroup
@@ -827,19 +871,22 @@ func TestCodexAdminAuthCommandKeepsHostCredential(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	host := filepath.Join(home, ".codex")
-	writeLogin(t, host, "auth.json", fakeCodexLogin("access", time.Hour))
+	writeLogin(t, host, "auth.json", fakeCodexLogin("access", 2*time.Hour))
 	a := NewAdapter(nil, nil)
 	auth := NewAgentAuth(a, "", t.TempDir(), nil)
 	defer auth.Close()
 	tc := testAdminTenant(t)
 	ag := &store.AgentRecord{ID: "codex", Backend: "codex", Env: map[string]string{"CODEX_HOME": host}}
-	unlock, err := account.Lock(context.Background(), "codex", ag.Env)
+	private, err := auth.validateCodexHome(tc, ag)
+	require.NoError(t, err)
+	require.NotEqual(t, host, private)
+	unlock, err := auth.lockAuth(context.Background(), tc, ag)
 	require.NoError(t, err)
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	cmd, cleanup, err := auth.authCommand(ctx, tc, ag, "/bin/true", nil, map[string]string{"CODEX_HOME": host}, false)
+	cmd, cleanup, err := auth.authCommand(ctx, tc, ag, "/bin/true", nil, map[string]string{"CODEX_HOME": private}, false)
 	require.NoError(t, err)
 	defer cleanup()
-	require.Contains(t, cmd.Env, "CODEX_HOME="+host)
+	require.Contains(t, cmd.Env, "CODEX_HOME="+private)
 }

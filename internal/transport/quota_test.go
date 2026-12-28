@@ -3,6 +3,7 @@ package transport_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,15 @@ import (
 	"im-xiaoming/internal/config"
 	"im-xiaoming/internal/store"
 )
+
+func seedQuotaAccount(t *testing.T, cfg config.Config, id, access string) string {
+	t.Helper()
+	dir := filepath.Join(cfg.DataDir, "agent-auth", "codex", id)
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "auth.json"),
+		[]byte(fmt.Sprintf(`{"tokens":{"access_token":%q,"refresh_token":"host-only"}}`, access)), 0600))
+	return dir
+}
 
 func TestTransportQuotaResetCardConsumeAuthorization(t *testing.T) {
 	root := t.TempDir()
@@ -54,10 +64,12 @@ done
 	cfg := config.Default()
 	cfg.DataDir = filepath.Join(root, "data")
 	cfg.WorkspaceBaseDir = filepath.Join(root, "workspaces")
+	cfg.NonAdminAuthPolicy = "shared-ro"
 	cfg.BootstrapPass = "test-admin-quota"
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
+	seedQuotaAccount(t, cfg, "default", "admin-access")
 	c, err := app.Build(cfg)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -199,7 +211,7 @@ func TestTransportQuotaIsolatedModeNeverWritesHostCredsToMemberRuntimeRoot(t *te
 	codexHomeLog := filepath.Join(root, "codex-home.log")
 	fakeCodex := filepath.Join(root, "fake-codex.sh")
 	script := `#!/bin/sh
-if [ -n "${IM_XIAOMING_HOST_CODEX_HOME:-}" ] || [ -n "${IM_XIAOMING_CODEX_PROJECTED:-}" ]; then
+if [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${IM_XIAOMING_HOST_CODEX_HOME:-}" ] || [ -n "${IM_XIAOMING_CODEX_PROJECTED:-}" ]; then
   exit 3
 fi
 while IFS= read -r line; do
@@ -217,6 +229,7 @@ done
 `
 	require.NoError(t, os.WriteFile(fakeCodex, []byte(script), 0o755))
 	t.Setenv("CODEX_PATH", fakeCodex)
+	t.Setenv("OPENAI_API_KEY", "ambient-test-key")
 	hostHome := filepath.Join(root, "host-home")
 	t.Setenv("HOME", hostHome)
 	hostCodex := filepath.Join(hostHome, ".codex")
@@ -232,28 +245,46 @@ done
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
+	seedQuotaAccount(t, cfg, "default", "admin-access")
 	c, err := app.Build(cfg)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 
 	member := &store.UserRecord{Username: "member-iso", PasswordHash: "unused", Role: "user", AllowedAgents: []string{"*"}}
 	require.NoError(t, c.Control.CreateUser(member))
+	seedQuotaAccount(t, cfg, fmt.Sprintf("user-%d", member.ID), "member-access")
 	require.NoError(t, c.Control.SaveToken("member-iso-tok", member.ID, time.Now().Add(time.Hour)))
 	require.NoError(t, c.Control.UpsertAgent(&store.AgentRecord{
 		ID: "codex-shared", Name: "Codex Shared", Backend: "codex", Enabled: true, Command: fakeCodex,
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/query/account-quota?provider=codex&agentId=codex-shared", nil)
-	req.AddCookie(&http.Cookie{Name: "imx_session", Value: "member-iso-tok"})
-	res := httptest.NewRecorder()
-	c.Handler().ServeHTTP(res, req)
-	require.Equal(t, 200, res.Code)
-	require.NotContains(t, res.Body.String(), "resetCards")
+	admin, err := c.Control.GetUserByUsername(cfg.BootstrapAdmin)
+	require.NoError(t, err)
+	require.NoError(t, c.Control.SaveToken("admin-iso-tok", admin.ID, time.Now().Add(time.Hour)))
+	for _, tok := range []string{"admin-iso-tok", "member-iso-tok", "member-iso-tok"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/query/account-quota?provider=codex&agentId=codex-shared", nil)
+		req.AddCookie(&http.Cookie{Name: "imx_session", Value: tok})
+		res := httptest.NewRecorder()
+		c.Handler().ServeHTTP(res, req)
+		require.Equal(t, 200, res.Code)
+		if tok == "member-iso-tok" {
+			require.NotContains(t, res.Body.String(), "resetCards")
+		}
+	}
 
 	// Verify Codex ran against a server-private projected directory, NEVER host ~/.codex or member.RuntimeRoot.
 	loggedHomes, err := os.ReadFile(codexHomeLog)
 	require.NoError(t, err)
-	usedCodexHome := strings.TrimSpace(string(loggedHomes))
+	homes := strings.Fields(string(loggedHomes))
+	require.Len(t, homes, 2, "one probe per account, subsequent reads use that account's cache")
+	require.NotEqual(t, homes[0], homes[1])
+	for i, access := range []string{"admin-access", "member-access"} {
+		raw, err := os.ReadFile(filepath.Join(homes[i], "auth.json"))
+		require.NoError(t, err)
+		require.Contains(t, string(raw), access)
+		require.NotContains(t, string(raw), "host-only")
+	}
+	usedCodexHome := homes[1]
 	require.NotEmpty(t, usedCodexHome)
 	require.NotEqual(t, hostCodex, usedCodexHome)
 
@@ -304,6 +335,7 @@ done
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
+	seedQuotaAccount(t, cfg, "default", "admin-access")
 	c, err := app.Build(cfg)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -408,10 +440,12 @@ done
 	cfg := config.Default()
 	cfg.DataDir = filepath.Join(root, "data")
 	cfg.WorkspaceBaseDir = filepath.Join(root, "workspaces")
+	cfg.NonAdminAuthPolicy = "shared-ro"
 	cfg.BootstrapPass = "test-admin-cache"
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
+	seedQuotaAccount(t, cfg, "default", "admin-access")
 	c, err := app.Build(cfg)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -446,7 +480,7 @@ done
 	require.Equal(t, 1, probeCount())
 
 	// Hold host account.Lock so any call to QuotaEnv / flock would block.
-	unlock, err := account.Lock(context.Background(), "codex", map[string]string{"CODEX_HOME": hostCodex})
+	unlock, err := account.Lock(context.Background(), "codex", map[string]string{"CODEX_HOME": filepath.Join(cfg.DataDir, "agent-auth", "codex", "default")})
 	require.NoError(t, err)
 	unlocked := false
 	defer func() {
@@ -514,6 +548,7 @@ done
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
+	seedQuotaAccount(t, cfg, "default", "admin-access")
 	c, err := app.Build(cfg)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -543,7 +578,7 @@ done
 	// Host account.Lock MUST be immediately acquirable while projected codex app-server RPC is in flight.
 	ctxLock, cancelLock := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancelLock()
-	unlock, err := account.Lock(ctxLock, "codex", map[string]string{"CODEX_HOME": hostCodex})
+	unlock, err := account.Lock(ctxLock, "codex", map[string]string{"CODEX_HOME": filepath.Join(cfg.DataDir, "agent-auth", "codex", "default")})
 	require.NoError(t, err, "host account.Lock must not be held during projected codex app-server RPC")
 	unlock()
 
@@ -602,10 +637,12 @@ done
 	cfg := config.Default()
 	cfg.DataDir = filepath.Join(root, "data")
 	cfg.WorkspaceBaseDir = filepath.Join(root, "workspaces")
+	cfg.NonAdminAuthPolicy = "shared-ro"
 	cfg.BootstrapPass = "test-admin-npx"
 	cfg.StudioAgentBin = filepath.Join(root, "unused-studio")
 	cfg.AdminProjectsDir = ""
 	cfg.ManagedCodexAccountsDir = ""
+	seedQuotaAccount(t, cfg, "default", "admin-access")
 	c, err := app.Build(cfg)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -642,7 +679,7 @@ done
 	// Host account.Lock must NOT be held during the projected custom-acp npx Codex RPC.
 	ctxLock, cancelLock := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancelLock()
-	unlock, err := account.Lock(ctxLock, "codex", map[string]string{"CODEX_HOME": hostCodex})
+	unlock, err := account.Lock(ctxLock, "codex", map[string]string{"CODEX_HOME": filepath.Join(cfg.DataDir, "agent-auth", "codex", "default")})
 	require.NoError(t, err, "host account.Lock must not be held during custom-acp npx Codex quota RPC")
 	unlock()
 

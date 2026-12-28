@@ -3,6 +3,7 @@ package acp
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,7 +20,28 @@ import (
 	"im-xiaoming/internal/store"
 )
 
-var errCodexAuth = errors.New("Codex 无法完成认证，请重试或检查服务器上的 Codex CLI")
+var (
+	errCodexAuth      = errors.New("Codex 无法完成认证，请重试或检查服务器上的 Codex CLI")
+	errRenewRejected  = errors.New("Codex 刷新凭证已失效或被撤销，请在小明内重新登录")
+	errRenewNetwork   = errors.New("Codex 续期连接失败或超时，稍后会自动重试")
+	errRenewUnchanged = errors.New("续期后未检测到新凭证，稍后会自动重试")
+)
+
+type renewalFailure struct {
+	version [sha256.Size]byte
+	cause   error
+	retry   time.Time
+}
+
+func (f renewalFailure) blocked() bool {
+	return errors.Is(f.cause, errRenewRejected) || time.Now().Before(f.retry)
+}
+
+func (a *Adapter) renewalFailure(key string) renewalFailure {
+	v, _ := a.renewRetry.Load(key)
+	f, _ := v.(renewalFailure)
+	return f
+}
 
 type codexMessage struct {
 	ID     int             `json:"id"`
@@ -47,6 +70,7 @@ type codexAuthPeer struct {
 	id          int
 	in          io.WriteCloser
 	out         *bufio.Scanner
+	stderr      *tailBuffer
 	completions map[string]codexCompletion
 	close       func()
 }
@@ -67,6 +91,17 @@ func (p *codexAuthPeer) read() (codexMessage, error) {
 
 func codexAuthError(detail string) error {
 	m := strings.ToLower(detail)
+	switch {
+	case strings.Contains(m, "refresh_token_revoked"), strings.Contains(m, "refresh_token_reused"),
+		strings.Contains(m, "refresh_token_expired"), strings.Contains(m, "invalid_grant"),
+		strings.Contains(m, "refresh token") && (strings.Contains(m, "revoked") || strings.Contains(m, "already used") ||
+			strings.Contains(m, "already been used") || strings.Contains(m, "expired")),
+		strings.Contains(m, "access token could not be refreshed") && strings.Contains(m, "log out and sign in again"):
+		return errRenewRejected
+	case strings.Contains(m, "timed out"), strings.Contains(m, "timeout"), strings.Contains(m, "connection refused"),
+		strings.Contains(m, "error sending request"), strings.Contains(m, "network error"), strings.Contains(m, "dns error"):
+		return errRenewNetwork
+	}
 	if strings.Contains(m, "device code") && (strings.Contains(m, "not enabled") || strings.Contains(m, "status 403") || strings.Contains(m, "status 404")) {
 		return errors.New("ChatGPT 未开放设备码登录，请在账号安全设置或工作区权限中启用")
 	}
@@ -130,20 +165,20 @@ func (s *AgentAuth) openCodex(ctx context.Context, tc *tenant.Context, ag *store
 	if bin == "" {
 		return nil, ErrAuthUnsupported
 	}
-	args := []string{"app-server", "--listen", "stdio://"}
-	if ag.AdminOnly || !tc.IsAdmin() || isManagedAccountPath(home) || !isDefaultCodexHome(home) {
-		args = append(args, "-c", `cli_auth_credentials_store="file"`)
-	}
+	args := []string{"app-server", "--listen", "stdio://", "-c", `cli_auth_credentials_store="file"`}
 	env := map[string]string{"CODEX_HOME": home}
 	cmd, cleanup, err := s.authCommand(ctx, tc, ag, bin, args, env, false)
 	if err != nil {
 		return nil, err
 	}
+	stderr := newTailBuffer(16 << 10)
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 2 * time.Second
 	stdin, stdout, closeCmd, err := startAuthPipes(cmd, cleanup)
 	if err != nil {
 		return nil, errCodexAuth
 	}
-	p := &codexAuthPeer{in: stdin, out: bufio.NewScanner(stdout), completions: make(map[string]codexCompletion), close: closeCmd}
+	p := &codexAuthPeer{stderr: stderr, in: stdin, out: bufio.NewScanner(stdout), completions: make(map[string]codexCompletion), close: closeCmd}
 	p.out.Buffer(make([]byte, 4096), 256<<10)
 	if p.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "im-xiaoming-auth", "version": "1.0.0"}}, nil) != nil ||
 		p.send("initialized", 0, nil) != nil {
@@ -151,6 +186,34 @@ func (s *AgentAuth) openCodex(ctx context.Context, tc *tenant.Context, ag *store
 		return nil, errCodexAuth
 	}
 	return p, nil
+}
+
+// Some CLI versions return a null account and only classify the failure on
+// stderr. Never forward the actual RPC text, stderr or tokens to users/logs.
+func (p *codexAuthPeer) refresh(ctx context.Context) error {
+	var result struct {
+		Account            json.RawMessage `json:"account"`
+		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
+	}
+	err := p.call("account/read", map[string]bool{"refreshToken": true}, &result)
+	p.close()
+	if ctx.Err() != nil {
+		return errRenewNetwork
+	}
+	if err == errRenewRejected || err == errRenewNetwork {
+		return err
+	}
+	detail := codexAuthError(p.stderr.String())
+	if detail == errRenewRejected || detail == errRenewNetwork {
+		return detail
+	}
+	if err != nil {
+		return errCodexAuth
+	}
+	if result.RequiresOpenAIAuth && (len(result.Account) == 0 || string(result.Account) == "null") {
+		return errCodexAuth
+	}
+	return nil
 }
 
 func (p *codexAuthPeer) account() (string, error) {

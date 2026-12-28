@@ -12,8 +12,8 @@ import (
 
 const (
 	// AuthPolicyIsolated (default) gives non-admin tenants zero access to host
-	// agent credential/config files. Tenants authenticate solely inside their
-	// own isolated RuntimeRoot/home directories.
+	// admin credentials. Personal Codex logins live outside RuntimeRoot,
+	// which receives only the member's own access-only projection.
 	AuthPolicyIsolated = "isolated"
 
 	// AuthPolicySharedRO publishes access-only snapshots under a separate
@@ -74,7 +74,7 @@ func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, authPoli
 	}
 
 	tenantHome := filepath.Join(tc.RuntimeRoot, "home")
-	if d := sharedProvider(tc, ag, authPolicy); d != nil {
+	if d := sharedProvider(tc, ag, authPolicy); d != nil && !(d.ID == "codex" && personalCodex(tc, authPolicy)) {
 		tenantHome = filepath.Join(tc.RuntimeRoot, sharedDir(d, ag), "home")
 	}
 

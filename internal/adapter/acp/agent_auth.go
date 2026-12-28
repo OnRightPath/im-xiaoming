@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -92,6 +91,9 @@ type AgentAuth struct {
 func NewAgentAuth(adapter *Adapter, managedRoot, dataDir string, onChange func(string)) *AgentAuth {
 	homesDir := ""
 	if strings.TrimSpace(dataDir) != "" {
+		if absolute, err := filepath.Abs(dataDir); err == nil {
+			dataDir = absolute
+		}
 		homesDir = filepath.Join(dataDir, "agent-homes")
 	}
 	s := &AgentAuth{
@@ -151,17 +153,6 @@ func (s *AgentAuth) writable(tc *tenant.Context) bool {
 	return tc.IsAdmin() || (s.adapter.NonAdminAuthPolicy() == AuthPolicyIsolated && s.adapter.sandbox != nil)
 }
 
-func codexAuthHome(tc *tenant.Context, ag *store.AgentRecord) string {
-	if !tc.IsAdmin() {
-		return nonAdminCodexHome(tc)
-	}
-	if path := strings.TrimSpace(ag.Env["CODEX_HOME"]); path != "" {
-		return path
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".codex")
-}
-
 func canonicalAuthPath(path string) string {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		return real
@@ -182,12 +173,10 @@ func (s *AgentAuth) binding(tc *tenant.Context, ag *store.AgentRecord) string {
 		return "relay:" + ag.ID + ":" + ag.RelayID
 	}
 	if isCodexAgent(ag) {
-		if !tc.IsAdmin() && s.adapter.NonAdminAuthPolicy() == AuthPolicySharedRO {
-			admin := *tc
-			admin.Role = tenant.RoleAdmin
-			return "codex:" + canonicalAuthPath(codexAuthHome(&admin, ag))
+		if c, err := s.codexAccount(tc, ag, s.adapter.NonAdminAuthPolicy()); err == nil {
+			return c.binding()
 		}
-		return "codex:" + canonicalAuthPath(codexAuthHome(tc, ag))
+		return ""
 	}
 	// Instances using one provider's default home may share its native account;
 	// custom ACP or isolated-home clones get per-instance bindings.
@@ -223,29 +212,12 @@ func matchesManagedAccountDir(rootDir, agentID, candidateDir string) bool {
 }
 
 func (s *AgentAuth) validateCodexHome(tc *tenant.Context, ag *store.AgentRecord) (string, error) {
-	dir := codexAuthHome(tc, ag)
-	if dir == "" || !filepath.IsAbs(dir) {
-		return "", ErrAuthUnsupported
+	c, err := s.codexAccount(tc, ag, AuthPolicyIsolated)
+	if err != nil {
+		return "", err
 	}
-	if !tc.IsAdmin() {
-		if tc.RuntimeRoot == "" {
-			return "", ErrAuthUnsupported
-		}
-		safeDir, err := tenant.ResolveInside(tc.RuntimeRoot, dir)
-		if err != nil {
-			return "", ErrAuthUnsupported
-		}
-		for _, checkDir := range []string{filepath.Join(tc.RuntimeRoot, "home"), safeDir} {
-			if info, err := os.Lstat(checkDir); err == nil && !info.IsDir() {
-				return "", ErrAuthUnsupported
-			}
-		}
-		dir = safeDir
-		if st, err := os.Lstat(filepath.Join(dir, "config.toml")); err == nil && !st.Mode().IsRegular() {
-			return "", ErrAuthUnsupported
-		}
-	}
-	if ag.AdminOnly {
+	dir := c.home
+	if ag.AdminOnly && dir != filepath.Join(s.secretsDir, "codex", "default") {
 		if !tc.IsAdmin() || filepath.Base(ag.ID) != ag.ID || ag.ID == "." || ag.ID == ".." {
 			return "", ErrAuthUnsupported
 		}
@@ -287,42 +259,49 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	isCodex := isCodexAgent(ag)
-	var codexHome string
-	codexHomeValid := false
-	if isCodex {
-		if home, err := s.validateCodexHome(tc, ag); err == nil {
-			codexHome = home
-			codexHomeValid = true
-		}
+	if isCodex && !tc.IsAdmin() && s.adapter.NonAdminAuthPolicy() == AuthPolicySharedRO {
+		status.State, _, _ = s.QuickState(tc, ag)
+		status.Hint = "此代理的凭据由服务器管理。"
+		return status
 	}
-	if d := LookupProvider(ag); tc.IsAdmin() && d != nil && (!isCodex || codexHomeValid) {
-		unlock, err := account.Lock(ctx, d.ID, ag.Env)
+	var codexHome string
+	if isCodex {
+		home, err := s.validateCodexHome(tc, ag)
 		if err != nil {
 			return status
 		}
-		defer unlock()
+		codexHome = home
 	}
+	unlock, err := s.lockAuth(ctx, tc, ag)
+	if err != nil {
+		return status
+	}
+	defer unlock()
 	if isCodex {
-		if codexHomeValid {
-			status.SupportsRelay = s.writable(tc)
-			if tc.IsAdmin() {
-				status.RelayProfiles = s.listAdminRelayViews(tc)
+		status.SupportsRelay = s.writable(tc)
+		if tc.IsAdmin() {
+			status.RelayProfiles = s.listAdminRelayViews(tc)
+		}
+		if relay := readCodexRelayConfig(codexHome); relay != nil {
+			s.matchRelayProfile(tc, relay)
+			status.ActiveRelay = relay
+			status.State = "configured"
+		} else {
+			source, err := s.codexAccount(tc, ag, AuthPolicyIsolated)
+			if err != nil {
+				return status
 			}
-			if relay := readCodexRelayConfig(codexHome); relay != nil {
-				s.matchRelayProfile(tc, relay)
-				status.ActiveRelay = relay
-				status.State = "configured"
-				if s.writable(tc) {
-					status.Methods = []AuthMethod{{Kind: "deviceCode", ID: "chatgptDeviceCode", Name: "ChatGPT 设备码"}, {Kind: "credentials", ID: "apiKey", Name: "OpenAI API 密钥"}}
-					status.CanLogout = true
-				}
-			} else {
-				status.State, _ = s.codexStatus(ctx, tc, ag)
-				if s.writable(tc) {
-					status.Methods = []AuthMethod{{Kind: "deviceCode", ID: "chatgptDeviceCode", Name: "ChatGPT 设备码"}, {Kind: "credentials", ID: "apiKey", Name: "OpenAI API 密钥"}}
-					status.CanLogout = status.State == "connected" || status.State == "configured"
+			status.State, status.Hint = s.codexState(tc, ag, source)
+			if status.State == "" {
+				status.State, err = s.codexStatus(ctx, tc, ag)
+				if err != nil {
+					status.Hint = errCodexAuth.Error()
 				}
 			}
+		}
+		if s.writable(tc) {
+			status.Methods = []AuthMethod{{Kind: "deviceCode", ID: "chatgptDeviceCode", Name: "ChatGPT 设备码"}, {Kind: "credentials", ID: "apiKey", Name: "OpenAI API 密钥"}}
+			status.CanLogout = status.State == "connected" || status.State == "configured"
 		}
 	} else {
 		status.State, status.Methods, status.CanLogout = s.acpStatus(ctx, tc, ag)
@@ -386,7 +365,10 @@ func (s *AgentAuth) Logout(tc *tenant.Context, ag *store.AgentRecord) (AuthFlowS
 	}
 	return s.run(tc, ag, func(ctx context.Context, f *authFlow) error {
 		if isCodex {
-			return s.codexLogout(ctx, tc, ag)
+			if err := s.codexLogout(ctx, tc, ag); err != nil {
+				return err
+			}
+			return s.clearCodexProjections(tc, ag)
 		}
 		return s.acpLogout(ctx, tc, ag)
 	})

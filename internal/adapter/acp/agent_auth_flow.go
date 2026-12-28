@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -182,16 +181,13 @@ func (s *AgentAuth) run(tc *tenant.Context, ag *store.AgentRecord, work func(con
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		var err error
-		if d := LookupProvider(ag); tc.IsAdmin() && d != nil {
-			var unlock func()
-			unlock, err = account.Lock(ctx, d.ID, ag.Env)
-			if err == nil {
-				err = work(ctx, f)
-				unlock()
-			}
-		} else {
+		unlock, err := s.lockAuth(ctx, tc, ag)
+		if err == nil {
 			err = work(ctx, f)
+			if err == nil {
+				s.adapter.renewRetry.Delete(binding)
+			}
+			unlock()
 		}
 		finish()
 		if s.onChange != nil {

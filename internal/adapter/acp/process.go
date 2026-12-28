@@ -84,12 +84,12 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authP
 		}
 	}
 
-	// Inject Codex environment cleanly while preserving strict non-admin isolation.
+	// Read static keys only from the prepared, access-only projection.
+	sharedEnv(req.Tenant, req.Agent, authPolicy, extraEnv)
 	if isCodexAgent(req.Agent) {
 		injectCodexEnv(req.Tenant, extraEnv, authPolicy)
 	}
 
-	sharedEnv(req.Tenant, req.Agent, authPolicy, extraEnv)
 	cmdBin := req.Agent.Command
 	cmdArgs := req.Agent.Args
 	cmdDir := cwd
@@ -163,11 +163,11 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authP
 		threadID:    req.ThreadID,
 		noHostTools: isNoHostToolsProfile(req.Profile),
 		cwd:         cwd,
-		cmd:       cmd,
-		stdin:     stdinW,
-		stdout:    stdoutR,
-		stderrBuf: stderrBuf,
-		waitDone:  make(chan struct{}),
+		cmd:         cmd,
+		stdin:       stdinW,
+		stdout:      stdoutR,
+		stderrBuf:   stderrBuf,
+		waitDone:    make(chan struct{}),
 
 		terminals: make(map[string]*acpTerm),
 		meta:      &actor.AgentMeta{AgentID: req.Agent.ID},
@@ -287,46 +287,39 @@ func injectCodexEnv(tc *tenant.Context, env map[string]string, authPolicy string
 		}
 	}
 
-	var authDir string
-	readIsolatedTenantAuth := false
-	if isAdmin {
-		codexHome := env["CODEX_HOME"]
-		if codexHome == "" {
-			codexHome = filepath.Join(home, ".codex")
-			env["CODEX_HOME"] = codexHome
-		}
-		authDir = codexHome
-	} else {
-		hostCodex := env["CODEX_HOME"]
+	authDir := env["CODEX_HOME"]
+	if !isAdmin {
 		delete(env, "CODEX_SQLITE_HOME")
-		tenantCodex := nonAdminCodexHome(tc)
-		safeTenantCodex := ""
-		if tenantCodex != "" && tc != nil && tc.RuntimeRoot != "" {
-			if resolved, err := tenant.ResolveInside(tc.RuntimeRoot, tenantCodex); err == nil {
-				safeTenantCodex = resolved
-				_ = os.MkdirAll(safeTenantCodex, 0o700)
-				env["CODEX_HOME"] = safeTenantCodex
-			} else {
-				delete(env, "CODEX_HOME")
-			}
-		} else {
+		if policy == AuthPolicyIsolated {
+			authDir = nonAdminCodexHome(tc)
+			delete(env, "OPENAI_API_KEY")
+			delete(env, "CODEX_API_KEY")
+		}
+		if authDir == "" || tc == nil {
 			delete(env, "CODEX_HOME")
+			return
 		}
-		if policy == AuthPolicySharedRO {
-			if hostCodex == "" {
-				hostCodex = filepath.Join(home, ".codex")
-			}
-			if !isManagedAccountPath(hostCodex) {
-				authDir = hostCodex
-			}
-		} else {
-			// Isolated mode: read ONLY the tenant's own CODEX_HOME/auth.json inside RuntimeRoot, never host secrets.
-			authDir = safeTenantCodex
-			readIsolatedTenantAuth = true
+		if _, err := tenant.ResolveInside(tc.RuntimeRoot, authDir); err != nil {
+			delete(env, "CODEX_HOME")
+			return
 		}
+		env["CODEX_HOME"] = authDir
 	}
 
-	if key := readCodexAuthKey(authDir, readIsolatedTenantAuth); key != "" {
+	key := codexEnvKey(env)
+	if key == "" {
+		if !isAdmin {
+			rel, err := filepath.Rel(tc.RuntimeRoot, authDir)
+			if err != nil {
+				return
+			}
+			raw, _, _ := tenant.ReadRegularFileInRoot(tc.RuntimeRoot, filepath.Join(rel, "auth.json"), 256<<10)
+			key = parseCodexAuthKey(raw)
+		} else {
+			key = readCodexAuthKey(authDir, true)
+		}
+	}
+	if key != "" {
 		env["OPENAI_API_KEY"] = key
 		env["CODEX_API_KEY"] = key
 	}

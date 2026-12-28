@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/adapter/isolated"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
@@ -292,23 +291,10 @@ func (s *AgentAuth) applyRelayWithWriter(
 	}
 	defer release()
 
-	var unlockAccount func()
-	if tc.IsAdmin() {
-		var lockErr error
-		unlockAccount, lockErr = account.Lock(ctx, "codex", ag.Env)
-		if lockErr != nil {
-			return AuthStatus{}, lockErr
-		}
+	unlockAccount, err := s.lockAuth(ctx, tc, ag)
+	if err != nil {
+		return AuthStatus{}, err
 	}
-	releaseAccount := func() {
-		if unlockAccount != nil {
-			u := unlockAccount
-			unlockAccount = nil
-			u()
-		}
-	}
-	defer releaseAccount()
-
 	providerID := "relay"
 	if profileID != "" {
 		providerID = sanitizeProviderID(profileID)
@@ -328,7 +314,7 @@ func (s *AgentAuth) applyRelayWithWriter(
 	}
 
 	writeErr := writeCodexRelayConfigTx(home, providerID, name, normURL, apiKey, writeFn, afterWrite)
-	releaseAccount()
+	unlockAccount()
 	release()
 	if writeErr != nil {
 		return AuthStatus{}, writeErr

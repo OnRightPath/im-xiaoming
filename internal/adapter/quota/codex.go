@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"im-xiaoming/internal/adapter/account"
+	"im-xiaoming/internal/kernel/tenant"
 )
 
 func codexAppServerRPC[T any](
@@ -24,8 +27,12 @@ func codexAppServerRPC[T any](
 ) (T, error) {
 	var zero T
 	bin := resolveBinary("CODEX_PATH", []string{"codex"})
-	cmd := exec.CommandContext(ctx, bin, "app-server")
-	if len(extraEnv) > 0 {
+	cmd := exec.CommandContext(ctx, bin, "app-server", "-c", `cli_auth_credentials_store="file"`)
+	if account.IsProjectedCodex(extraEnv) {
+		// Never let ambient host credentials or a project config override a projection.
+		cmd.Dir = extraEnv["CODEX_HOME"]
+		cmd.Env = mergeEnv((&tenant.Context{Role: tenant.RoleAdmin}).SubprocessEnv(nil), extraEnv)
+	} else if len(extraEnv) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), extraEnv)
 	}
 	stdin, err := cmd.StdinPipe()

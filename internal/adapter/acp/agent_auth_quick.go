@@ -1,21 +1,21 @@
 package acp
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
 
-var (
-	minimaxSecretLineRe = regexp.MustCompile(`(?im)^\s*(?:api_?key|access_?token|auth_?token|token)\s*:\s*['"]?([^\s'"#]+)`)
-	codexProviderRe     = regexp.MustCompile(`(?m)^\s*model_provider\s*=\s*["']([^"']+)["']`)
-	codexRequireOAIRe   = regexp.MustCompile(`(?m)^\s*requires_openai_auth\s*=\s*true\b`)
-)
+var minimaxSecretLineRe = regexp.MustCompile(`(?im)^\s*(?:api_?key|access_?token|auth_?token|token)\s*:\s*['"]?([^\s'"#]+)`)
 
 // QuickState inspects local credential artifacts and live ACP probe cache without
 // spawning subprocesses, returning the agent's auth state, optional display detail
@@ -79,29 +79,17 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 
 	desc := LookupProvider(ag)
 	if desc != nil && desc.ID == "codex" {
-		codexHome := ""
-		if tc.IsAdmin() {
-			codexHome = codexAuthHome(tc, ag)
-		} else if policy == AuthPolicySharedRO {
-			if p := strings.TrimSpace(ag.Env["CODEX_HOME"]); p != "" && !isManagedAccountPath(p) {
-				codexHome = p
-			} else if hostHome != "" {
-				codexHome = filepath.Join(hostHome, ".codex")
-			}
-		} else {
-			if safe, err := s.validateCodexHome(tc, ag); err == nil {
-				codexHome = safe
-			}
+		source, err := s.codexAccount(tc, ag, policy)
+		if err != nil {
+			return "signedOut", "", canManage
 		}
+		codexHome := source.home
 		if relay := readCodexRelayConfig(codexHome); relay != nil {
 			s.matchRelayProfile(tc, relay)
 			return "configured", relay.Name, canManage
 		}
-		if st := quickCodexState(codexHome, ag.Env); st != "" {
+		if st, _ := s.codexState(tc, ag, source); st != "" {
 			return st, "", canManage
-		}
-		if hasLiveMeta {
-			return "connected", "", canManage
 		}
 		return "signedOut", "", canManage
 	}
@@ -171,6 +159,15 @@ func (s *AgentAuth) QuickState(tc *tenant.Context, ag *store.AgentRecord) (strin
 	return "unknown", "", canManage
 }
 
+const codexDefaultHint = "请在小明内登录 Codex，默认账号与终端和 IDE 分开管理。"
+
+func codexEnvKey(env map[string]string) string {
+	if k := strings.TrimSpace(env["CODEX_API_KEY"]); k != "" {
+		return k
+	}
+	return strings.TrimSpace(env["OPENAI_API_KEY"])
+}
+
 func parseCodexAuthKey(raw []byte) string {
 	var auth struct {
 		CodexAPIKey  string `json:"CODEX_API_KEY"`
@@ -204,54 +201,68 @@ func readCodexAuthKey(codexHome string, confined bool) string {
 	return parseCodexAuthKey(raw)
 }
 
-func quickCodexState(codexHome string, env map[string]string) string {
-	hasCustomProvider := false
-	requiresOpenAI := false
-	if codexHome != "" {
-		if rawCfg, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil && len(rawCfg) <= 256<<10 {
-			if m := codexProviderRe.FindSubmatch(rawCfg); len(m) == 2 {
-				provider := strings.ToLower(strings.TrimSpace(string(m[1])))
-				if provider != "" && provider != "openai" {
-					hasCustomProvider = true
-					requiresOpenAI = codexRequireOAIRe.Match(rawCfg)
-				}
+// codexState only reads local files. Don't start a second CLI merely to
+// display status: even a status request may cause a CLI to renew a login.
+func (s *AgentAuth) codexState(tc *tenant.Context, ag *store.AgentRecord, c codexAccount) (string, string) {
+	if !c.personal && codexEnvKey(ag.Env) != "" {
+		return "configured", ""
+	}
+	rawCfg, _, _ := tenant.ReadRegularFileInRoot(c.home, "config.toml", 256<<10)
+	if codexConfigSkipsOpenAIAuth(rawCfg) {
+		return "noAuthRequired", ""
+	}
+	raw, _, err := tenant.ReadRegularFileInRoot(c.home, "auth.json", 4<<20)
+	if errors.Is(err, os.ErrNotExist) && c.home != c.state {
+		if _, markerErr := os.Lstat(filepath.Join(c.home, codexInitialized)); errors.Is(markerErr, os.ErrNotExist) {
+			if c.personal {
+				raw, _, err = tenant.ReadRegularFileInRoot(tc.RuntimeRoot, "home/.codex/auth.json", 4<<20)
+			} else if readCodexAuthKey(c.state, true) != "" {
+				return "configured", ""
 			}
 		}
 	}
-
-	hasChatGPTTokens := false
-	hasAPIKey := strings.TrimSpace(env["OPENAI_API_KEY"]) != "" || strings.TrimSpace(env["CODEX_API_KEY"]) != ""
-	if codexHome != "" {
-		if rawAuth, err := os.ReadFile(filepath.Join(codexHome, "auth.json")); err == nil && len(rawAuth) <= 256<<10 {
-			var auth struct {
-				AuthMode string `json:"auth_mode"`
-				Tokens   *struct {
-					AccessToken string `json:"access_token"`
-					IDToken     string `json:"id_token"`
-				} `json:"tokens"`
-			}
-			if json.Unmarshal(rawAuth, &auth) == nil {
-				if auth.AuthMode == "chatgpt" && auth.Tokens != nil &&
-					(strings.TrimSpace(auth.Tokens.AccessToken) != "" || strings.TrimSpace(auth.Tokens.IDToken) != "") {
-					hasChatGPTTokens = true
-				}
-			}
-			if parseCodexAuthKey(rawAuth) != "" {
-				hasAPIKey = true
-			}
+	if errors.Is(err, os.ErrNotExist) {
+		if f := s.adapter.renewalFailure(c.binding()); f.cause != nil && f.version == [sha256.Size]byte{} {
+			return "signedOut", f.cause.Error()
 		}
+		if tc.IsAdmin() && c.state != c.home {
+			return "signedOut", codexDefaultHint
+		}
+		return "signedOut", ""
 	}
-
-	if hasCustomProvider && !requiresOpenAI {
-		return "noAuthRequired"
+	if parseCodexAuthKey(raw) != "" {
+		return "configured", ""
 	}
-	if hasChatGPTTokens {
-		return "connected"
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if !json.Valid(raw) || decoder.Decode(&doc) != nil {
+		return "", ""
 	}
-	if hasAPIKey {
-		return "configured"
+	deadline := codexTokenDeadline(doc)
+	expired := !deadline.IsZero() && !deadline.After(time.Now())
+	if f := s.adapter.renewalFailure(c.binding()); f.cause != nil && f.version == sha256.Sum256(raw) {
+		if errors.Is(f.cause, errRenewRejected) {
+			return "signedOut", f.cause.Error()
+		}
+		if expired {
+			return "unknown", f.cause.Error()
+		}
+		return "connected", f.cause.Error()
 	}
-	return ""
+	if expired {
+		if !hasRefreshField(doc) {
+			return "signedOut", errCodexLogin.Error()
+		}
+		return "unknown", "Codex 访问令牌已过期，下次请求时会尝试续期。"
+	}
+	tokens, _ := doc["tokens"].(map[string]any)
+	access, _ := tokens["access_token"].(string)
+	id, _ := tokens["id_token"].(string)
+	if strings.TrimSpace(access) != "" || strings.TrimSpace(id) != "" {
+		return "connected", ""
+	}
+	return "signedOut", ""
 }
 
 func hasAuthEnv(env map[string]string) bool {

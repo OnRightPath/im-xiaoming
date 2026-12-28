@@ -10,6 +10,7 @@ import (
 	sdk "github.com/coder/acp-go-sdk"
 
 	"im-xiaoming/internal/adapter/account"
+	"im-xiaoming/internal/adapter/acp"
 	"im-xiaoming/internal/adapter/quota"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/tenant"
@@ -108,6 +109,9 @@ func (s *Server) resolveQuotaTarget(tc *tenant.Context, rawProvider, agentID str
 			return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
 		}
 		agentProvider := quota.InferProvider(found.Backend, found.ID, found.Name, found.Command)
+		if d := acp.LookupProvider(found); d != nil && d.ID == "codex" {
+			agentProvider = d.ID
+		}
 		if !quota.SupportedProvider(agentProvider) {
 			return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
 		}
@@ -177,11 +181,12 @@ func (s *Server) HandleQueryAccountQuota(w http.ResponseWriter, r *http.Request,
 	}
 	forceRefresh := r.URL.Query().Get("refresh") == "1"
 	var prepareEnv func(context.Context) (map[string]string, error)
-	if provider == "codex" && s.agentAuth != nil {
-		targetAgent := codexQuotaAgent(ag)
-		prepareEnv = func(ctx context.Context) (map[string]string, error) {
-			return s.agentAuth.QuotaEnv(ctx, tc, targetAgent)
+	if provider == "codex" {
+		if s.agentAuth == nil {
+			writeErr(w, http.StatusServiceUnavailable, "quota unavailable")
+			return
 		}
+		resolvedAgentID, prepareEnv = s.agentAuth.CodexQuota(tc, codexQuotaAgent(ag))
 	} else {
 		sanitized := stripInternalEnv(extraEnv)
 		prepareEnv = func(context.Context) (map[string]string, error) {
@@ -245,7 +250,11 @@ func (s *Server) HandleConsumeAccountQuotaResetCard(w http.ResponseWriter, r *ht
 		writeErr(w, http.StatusBadRequest, quota.ErrUnsupportedResetCards.Error())
 		return
 	}
-	if provider == "codex" && s.agentAuth != nil {
+	if provider == "codex" {
+		if s.agentAuth == nil {
+			writeErr(w, http.StatusServiceUnavailable, "quota unavailable")
+			return
+		}
 		var err error
 		extraEnv, err = s.agentAuth.QuotaEnv(r.Context(), tc, codexQuotaAgent(ag))
 		if err != nil {

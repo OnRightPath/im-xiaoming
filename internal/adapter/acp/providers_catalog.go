@@ -81,8 +81,9 @@ var providerDescriptors = []ProviderDescriptor{
 		SupportsRelay:        true,
 		SupportsQuota:        true,
 		SupportsIsolatedHome: true,
-		Match: func(backend, cmdBase, _ string, _ []string) bool {
-			return backend == "codex" || strings.Contains(cmdBase, "codex")
+		Match: func(backend, cmdBase, _ string, args []string) bool {
+			return backend == "codex" || strings.Contains(cmdBase, "codex") ||
+				(cmdBase == "npx" && hasArgContaining(args, "codex-acp"))
 		},
 		ResolveLaunch: func(home string, forBootSeed bool) (string, []string, map[string]string, bool) {
 			launchers, _ := filepath.Glob(filepath.Join(home, ".local", "share", "*", "codex-acp-bin", "npx"))
@@ -90,7 +91,7 @@ var providerDescriptors = []ProviderDescriptor{
 			for _, launcher := range launchers {
 				if st, err := os.Stat(launcher); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 					return launcher, []string{"-y", "@agentclientprotocol/codex-acp@latest"},
-						map[string]string{"CODEX_HOME": filepath.Join(home, ".codex")}, true
+						nil, true
 				}
 			}
 			if forBootSeed {
@@ -98,12 +99,12 @@ var providerDescriptors = []ProviderDescriptor{
 			}
 			localBin := filepath.Join(home, ".local", "bin")
 			if bin := findBin([]string{"codex-acp"}, []string{localBin}); bin != "" {
-				return bin, []string{}, map[string]string{"CODEX_HOME": filepath.Join(home, ".codex")}, true
+				return bin, []string{}, nil, true
 			}
 			if findBin([]string{"codex"}, []string{localBin}) != "" {
 				if npxBin, err := exec.LookPath("npx"); err == nil {
 					return npxBin, []string{"-y", "@agentclientprotocol/codex-acp@latest"},
-						map[string]string{"CODEX_HOME": filepath.Join(home, ".codex")}, true
+						nil, true
 				}
 			}
 			return "", nil, nil, false
