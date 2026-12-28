@@ -40,6 +40,7 @@ const constellations = buildConstellations(285)
 const isDarkTheme = ref(false)
 const reducedMotion = ref(false)
 const pageHidden = ref(typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false)
+const typingPaused = ref(false)
 const motionActive = ref(Boolean(props.running))
 const ignitionKey = ref(0)
 const ignitionActive = ref(false)
@@ -75,6 +76,8 @@ let ignitionTimer: number | null = null
 let finishTimer: number | null = null
 let switchTimer: number | null = null
 let settleTimer: number | null = null
+let typingTimer: number | null = null
+const TYPING_PAUSE_MS = 1000
 const cleanupTimers = new Set<number>()
 let cancelRamp: (() => void) | null = null
 let themeObserver: MutationObserver | null = null
@@ -412,6 +415,10 @@ function restEvent(wait: number) {
   if (!canPlay() || isRunning.value) return
   idleTimer = window.setTimeout(() => {
     if (!canPlay() || isRunning.value) return
+    if (typingPaused.value) {
+      restEvent(2400)
+      return
+    }
     if (isDarkTheme.value) {
       if (pass % 2 === 0) tracePattern(pass > 0)
       else streak()
@@ -535,11 +542,56 @@ function onReducedMotionChange(e: MediaQueryListEvent) {
   }
 }
 
+function isEditableTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  const tag = target.tagName
+  if (tag === 'TEXTAREA') return true
+  if (tag === 'INPUT') {
+    const type = (target as HTMLInputElement).type
+    return type !== 'checkbox' && type !== 'radio' && type !== 'range' && type !== 'button' && type !== 'submit' && type !== 'file'
+  }
+  return (target as HTMLElement).isContentEditable === true
+}
+
+function pauseForTyping() {
+  if (typeof window === 'undefined' || pageHidden.value || reducedMotion.value) return
+  if (!typingPaused.value) typingPaused.value = true
+  if (typingTimer !== null) window.clearTimeout(typingTimer)
+  typingTimer = window.setTimeout(() => {
+    typingTimer = null
+    typingPaused.value = false
+  }, TYPING_PAUSE_MS)
+}
+
+function onEditableKeydown(e: KeyboardEvent) {
+  if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return
+  if (isEditableTypingTarget(e.target)) pauseForTyping()
+}
+
+function onEditableInput(e: Event) {
+  if (isEditableTypingTarget(e.target)) pauseForTyping()
+}
+
+function onEditableFocusOut(e: FocusEvent) {
+  if (!typingPaused.value || !isEditableTypingTarget(e.target)) return
+  if (isEditableTypingTarget(e.relatedTarget)) return
+  if (typingTimer !== null) {
+    window.clearTimeout(typingTimer)
+    typingTimer = null
+  }
+  typingPaused.value = false
+}
+
 function onVisibilityChange() {
   if (typeof document === 'undefined') return
   const hidden = document.visibilityState === 'hidden'
   pageHidden.value = hidden
   if (hidden) {
+    if (typingTimer !== null) {
+      window.clearTimeout(typingTimer)
+      typingTimer = null
+    }
+    typingPaused.value = false
     clearSchedulerLoops()
     if (cancelRamp) {
       cancelRamp()
@@ -554,6 +606,11 @@ onMounted(() => {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange)
     document.addEventListener('click', lightUp)
+    document.addEventListener('keydown', onEditableKeydown, { capture: true, passive: true })
+    document.addEventListener('input', onEditableInput, { capture: true, passive: true })
+    document.addEventListener('compositionstart', onEditableInput, { capture: true, passive: true })
+    document.addEventListener('compositionupdate', onEditableInput, { capture: true, passive: true })
+    document.addEventListener('focusout', onEditableFocusOut, { capture: true, passive: true })
   }
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     motionMedia = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -578,12 +635,18 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', lightUp)
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', onVisibilityChange)
+    document.removeEventListener('keydown', onEditableKeydown, true)
+    document.removeEventListener('input', onEditableInput, true)
+    document.removeEventListener('compositionstart', onEditableInput, true)
+    document.removeEventListener('compositionupdate', onEditableInput, true)
+    document.removeEventListener('focusout', onEditableFocusOut, true)
   }
   clearSchedulerLoops()
   if (ignitionTimer !== null) window.clearTimeout(ignitionTimer)
   if (finishTimer !== null) window.clearTimeout(finishTimer)
   if (switchTimer !== null) window.clearTimeout(switchTimer)
   if (settleTimer !== null) window.clearTimeout(settleTimer)
+  if (typingTimer !== null) window.clearTimeout(typingTimer)
   for (const id of cleanupTimers) window.clearTimeout(id)
   cleanupTimers.clear()
   if (cancelRamp) cancelRamp()
@@ -601,6 +664,7 @@ onBeforeUnmount(() => {
       'thread-switching': switchActive,
       'sun-deferred': Boolean(hideDaySun),
       'page-hidden': pageHidden,
+      'typing-paused': typingPaused,
     }"
     :data-thread-variant="hasThreadContext ? threadPose.variant : undefined"
     :data-switch-origin="

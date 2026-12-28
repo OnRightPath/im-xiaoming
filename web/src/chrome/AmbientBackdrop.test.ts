@@ -322,4 +322,45 @@ describe('AmbientBackdrop radial conversation-switch wave & secondary resonance'
 
     appWrapper.unmount()
   })
+
+  it('pauses background animations while typing in text inputs and resumes after idle or focusout', async () => {
+    const wrapper = mount(AmbientBackdrop, {
+      props: { running: false, threadKey: 'th-typing' },
+    })
+    const input = document.createElement('textarea')
+    const outside = document.createElement('button')
+    document.body.append(input, outside)
+    try {
+      expect(wrapper.classes()).not.toContain('typing-paused')
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+      await nextTick()
+      expect(wrapper.classes()).toContain('typing-paused')
+
+      vi.advanceTimersByTime(600)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(wrapper.classes()).toContain('typing-paused')
+
+      vi.advanceTimersByTime(600)
+      await nextTick()
+      expect(wrapper.classes()).toContain('typing-paused')
+
+      vi.advanceTimersByTime(450)
+      await nextTick()
+      expect(wrapper.classes()).not.toContain('typing-paused')
+
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      await nextTick()
+      expect(wrapper.classes()).toContain('typing-paused')
+
+      input.dispatchEvent(new FocusEvent('focusout', { relatedTarget: outside, bubbles: true }))
+      await nextTick()
+      expect(wrapper.classes()).not.toContain('typing-paused')
+    } finally {
+      wrapper.unmount()
+      input.remove()
+      outside.remove()
+    }
+  })
 })

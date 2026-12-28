@@ -22,6 +22,8 @@ const beam = (s: number) =>
 let frame = 0
 let ro: ResizeObserver | undefined
 let dom: MutationObserver | undefined
+let lastPose = ''
+let lastAlpha = ''
 function measure() {
   frame = 0
   const orbit = document.querySelector<SVGSVGElement>('.orbital-lights')
@@ -70,31 +72,54 @@ function measure() {
       },
     )
   const busy = occupied()
-  stage.style.setProperty('--chart-pose', 'translate(' + dx + 'px,' + dy + 'px) scale(' + factor / z + ')')
-  stage.style.setProperty('--chart-alpha', busy ? '.17' : '1')
+  const pose = 'translate(' + dx + 'px,' + dy + 'px) scale(' + factor / z + ')'
+  const alpha = busy ? '.17' : '1'
+  if (pose !== lastPose) {
+    lastPose = pose
+    stage.style.setProperty('--chart-pose', pose)
+  }
+  if (alpha !== lastAlpha) {
+    lastAlpha = alpha
+    stage.style.setProperty('--chart-alpha', alpha)
+  }
 }
 function next() {
   if (!frame) frame = requestAnimationFrame(measure)
+}
+function isComposerNode(node: Node | null): boolean {
+  const el = node instanceof Element ? node : node?.parentElement
+  return Boolean(el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.closest('.composer-shell')))
+}
+function onScroll(e: Event) {
+  if (e.target instanceof Node && isComposerNode(e.target)) return
+  next()
 }
 onMounted(() => {
   const main = document.querySelector('.main-col')
   if (!main || typeof ResizeObserver === 'undefined') return
   ro = new ResizeObserver(next)
-  for (const el of [main, ...main.querySelectorAll('.timeline-inner,.composer-card')]) ro.observe(el)
-  dom = new MutationObserver(next)
+  for (const el of [main, ...main.querySelectorAll('.timeline-inner')]) ro.observe(el)
+  dom = new MutationObserver((mutations) => {
+    for (let i = 0; i < mutations.length; i++) {
+      if (!isComposerNode(mutations[i].target)) {
+        next()
+        return
+      }
+    }
+  })
   dom.observe(main.querySelector('.dialogue-pane') ?? main, {
     childList: true,
     subtree: true,
     characterData: true,
   })
-  document.addEventListener('scroll', next, true)
+  document.addEventListener('scroll', onScroll, { capture: true, passive: true })
   measure()
 })
 watch(() => props.current, next, { flush: 'post' })
 onBeforeUnmount(() => {
   ro?.disconnect()
   dom?.disconnect()
-  document.removeEventListener('scroll', next, true)
+  document.removeEventListener('scroll', onScroll, true)
   if (frame) cancelAnimationFrame(frame)
 })
 </script>

@@ -75,4 +75,26 @@ describe('shortcut dispatch', () => {
       unregister()
     }
   })
+
+  it('bails out of plain typing keydowns in text inputs without scanning the document', () => {
+    const shell = document.createElement('div')
+    shell.className = 'composer-shell'
+    const input = document.createElement('textarea')
+    shell.append(input)
+    document.body.append(shell)
+    const run = vi.fn()
+    const closeTopOverlay = vi.fn(() => false)
+    const querySpy = vi.spyOn(document, 'querySelector')
+    try {
+      const plain = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true })
+      input.dispatchEvent(plain)
+      expect(onGlobalKeydown(plain, run, closeTopOverlay)).toBe(false)
+      expect(runLocalShortcut(plain, 'composer')).toBe(false)
+      expect(querySpy).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      querySpy.mockRestore()
+      shell.remove()
+    }
+  })
 })

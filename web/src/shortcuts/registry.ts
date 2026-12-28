@@ -48,9 +48,9 @@ export function executeCommand(id: CommandId, target: Element | null = document.
 export function scopeOf(event?: KeyboardEvent) {
   const target = event?.target instanceof Element ? event.target : document.activeElement instanceof Element ? document.activeElement : null
   if (target?.closest('.sym-bar')) return 'note'
-  if ((target?.closest('.anchor-pop, [data-shortcut-selection="true"]')
-    || document.querySelector('.anchor-pop, [data-shortcut-selection="true"]'))
-    && !target?.closest('input, textarea, select, [contenteditable="true"]')) return 'selection'
+  const isEditable = Boolean(target && isTextElement(target))
+  if (!isEditable && (target?.closest('.anchor-pop, [data-shortcut-selection="true"]')
+    || document.querySelector('.anchor-pop, [data-shortcut-selection="true"]'))) return 'selection'
   if (target?.closest('.scratch-edit, .scratch-stage .sc-composer-card')) return 'scratch'
   if (target?.closest('.composer-shell')) return 'composer'
   if (target?.closest('.doc-surface, .docx-surface, .full-file-page')) return 'file'
@@ -60,11 +60,30 @@ export function scopeOf(event?: KeyboardEvent) {
   return 'global'
 }
 
+const UNMODIFIED_TEXT_LOCAL_IDS: readonly CommandId[] = ['composer.send', 'note.add']
+
 export function runLocalShortcut(event: KeyboardEvent, expectedScope?: string) {
   if (event.defaultPrevented || isImeComposingEvent(event)) return false
+  const textTarget = isTextTarget(event)
+  const hasModifier = event.metaKey || event.ctrlKey || event.altKey
   const chord = chordFor(event, currentPlatform())
   if (!chord) return false
   const target = event.target instanceof Element ? event.target : null
+  if (textTarget && !hasModifier) {
+    for (const id of UNMODIFIED_TEXT_LOCAL_IDS) {
+      if (keyFor(id) !== chord) continue
+      const activeScope = scopeOf(event)
+      if (expectedScope && activeScope !== expectedScope) return false
+      if (bindings[id][0] !== (expectedScope || activeScope)) continue
+      const entry = entryFor(id, target, true)
+      if (!entry) continue
+      event.preventDefault()
+      event.stopPropagation()
+      void Promise.resolve(entry.run()).catch(() => {})
+      return true
+    }
+    return false
+  }
   const activeScope = scopeOf(event)
   if (expectedScope && activeScope !== expectedScope) return false
   const scopes = new Set([expectedScope || activeScope])
@@ -72,8 +91,6 @@ export function runLocalShortcut(event: KeyboardEvent, expectedScope?: string) {
   for (const id of ids) {
     const [idScope] = bindings[id]
     if (idScope === 'global' || !scopes.has(idScope) || keyFor(id) !== chord) continue
-    if (isTextTarget(event) && !event.metaKey && !event.ctrlKey && !event.altKey
-      && id !== 'composer.send' && id !== 'note.add') continue
     const entry = entryFor(id, target, true)
     if (!entry) continue
     event.preventDefault()
@@ -84,9 +101,15 @@ export function runLocalShortcut(event: KeyboardEvent, expectedScope?: string) {
   return false
 }
 
+function isTextElement(target: Element) {
+  const tag = target.tagName
+  if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return true
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"], .xterm-helper-textarea'))
+}
+
 function isTextTarget(event: KeyboardEvent) {
   const target = event.target instanceof Element ? event.target : document.activeElement instanceof Element ? document.activeElement : null
-  return Boolean(target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"], .xterm-helper-textarea'))
+  return Boolean(target && isTextElement(target))
 }
 
 export const registeredCommands = computed(() => {
@@ -110,7 +133,12 @@ export function onGlobalKeydown(event: KeyboardEvent, run: (id: CommandId) => un
     }
     return false
   }
-  if (event.target instanceof Element && (event.target.closest('iframe, .xterm-helper-textarea'))) return false
+  const target = event.target instanceof Element ? event.target : null
+  if (target && target.closest('iframe, .xterm-helper-textarea')) return false
+  const textTarget = isTextTarget(event)
+  if (textTarget && !event.metaKey && !event.ctrlKey && !event.altKey && !/^F\d+$/.test(event.key)) {
+    return false
+  }
   const chord = chordFor(event, currentPlatform())
   if (!chord) return false
   const active = scopeOf(event)
@@ -118,10 +146,9 @@ export function onGlobalKeydown(event: KeyboardEvent, run: (id: CommandId) => un
     const idScope = bindings[id][0]
     if (idScope !== 'global' && !(active === 'selection' && idScope === 'selection')) continue
     if (!keyFor(id) || keyFor(id) !== chord) continue
-    if (isTextTarget(event) && !event.metaKey && !event.ctrlKey && !event.altKey && !/^F\d+$/.test(event.key)) continue
     // Alt+ArrowUp/Down changes text position in some editors, so keep it local
     // to the reading surface where these two commands are intended to navigate.
-    if (isTextTarget(event) && (id === 'thread.previous' || id === 'thread.next')) continue
+    if (textTarget && (id === 'thread.previous' || id === 'thread.next')) continue
     if (active !== 'global' && idScope === 'global' && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) continue
     event.preventDefault()
     event.stopPropagation()

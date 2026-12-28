@@ -12,7 +12,9 @@
   inset: 0;
 }
 .ambient-backdrop.page-hidden,
-.ambient-backdrop.page-hidden :deep(*) {
+.ambient-backdrop.page-hidden :deep(*),
+.ambient-backdrop.typing-paused,
+.ambient-backdrop.typing-paused :deep(*) {
   animation-play-state: paused !important;
 }
 .scene-day {

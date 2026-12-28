@@ -247,6 +247,7 @@ function detach(file: UploadedFile) {
 }
 watch(() => stage.activeSpoke, () => { drawerOpen.value = false })
 watch(draft, value => {
+  if (!inserted.size) return
   for (const [id, sc] of inserted) {
     if (!value.includes(scratchText(sc))) inserted.delete(id)
   }

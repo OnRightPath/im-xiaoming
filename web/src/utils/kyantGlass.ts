@@ -54,11 +54,14 @@ export {
 export { supportsBackdropSvgFilter } from './kyantGlassFilter'
 
 const RESIZE_DEBOUNCE_MS = 180
+const ADAPTIVE_REBAKE_DEBOUNCE_MS = 650
 
 let resizeObserver: ResizeObserver | null = null
 let mutationObserver: MutationObserver | null = null
 let visibilityListenerInstalled = false
+let inputListenerInstalled = false
 let installed = false
+let lastTypingAt = 0
 
 const trackedElements = new Map<HTMLElement, string>()
 const dirtyElements = new Set<HTMLElement>()
@@ -183,6 +186,13 @@ function onVisibilityChange() {
   }
 }
 
+function onDocumentTypingInput(e: Event) {
+  const target = e.target
+  if (target instanceof Element && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || (target as HTMLElement).isContentEditable)) {
+    lastTypingAt = Date.now()
+  }
+}
+
 function scheduleDebouncedResize(el: HTMLElement) {
   // First-time filter assignment runs immediately on next frame; subsequent hover/layout resizes debounce cleanly
   if (!trackedElements.get(el)) {
@@ -193,10 +203,16 @@ function scheduleDebouncedResize(el: HTMLElement) {
   if (prev !== undefined) {
     window.clearTimeout(prev)
   }
+  const isAdaptive = Boolean(adaptiveFilterPrefix(el))
+  const delay = isAdaptive ? ADAPTIVE_REBAKE_DEBOUNCE_MS : RESIZE_DEBOUNCE_MS
   const timer = window.setTimeout(() => {
     resizeTimers.delete(el)
+    if (isAdaptive && lastTypingAt > 0 && Date.now() - lastTypingAt < ADAPTIVE_REBAKE_DEBOUNCE_MS) {
+      scheduleDebouncedResize(el)
+      return
+    }
     scheduleUpdate(el)
-  }, RESIZE_DEBOUNCE_MS)
+  }, delay)
   resizeTimers.set(el, timer)
 }
 
@@ -245,6 +261,11 @@ export function installKyantGlassEngine(): void {
   if (!visibilityListenerInstalled) {
     document.addEventListener('visibilitychange', onVisibilityChange)
     visibilityListenerInstalled = true
+  }
+  if (!inputListenerInstalled) {
+    document.addEventListener('input', onDocumentTypingInput, { capture: true, passive: true })
+    document.addEventListener('compositionupdate', onDocumentTypingInput, { capture: true, passive: true })
+    inputListenerInstalled = true
   }
 
   if (typeof ResizeObserver !== 'undefined') {
@@ -326,6 +347,12 @@ export function teardownKyantGlassEngine(): void {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     visibilityListenerInstalled = false
   }
+  if (inputListenerInstalled && typeof document !== 'undefined') {
+    document.removeEventListener('input', onDocumentTypingInput, true)
+    document.removeEventListener('compositionupdate', onDocumentTypingInput, true)
+    inputListenerInstalled = false
+  }
+  lastTypingAt = 0
   dirtyElements.clear()
   mutationObserver?.disconnect()
   mutationObserver = null

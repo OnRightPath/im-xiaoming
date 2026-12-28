@@ -51,6 +51,8 @@ interface CachedFilter {
   el: SVGFilterElement
   refCount: number
   lastUsed: number
+  fitW: number
+  fitH: number
 }
 
 const filterCache = new Map<string, CachedFilter>()
@@ -473,7 +475,7 @@ export function acquireFilter(
   const id = `kyant-f-${++filterSeq}`
   const el = createFilterElement(id, qW, qH, qR, spec)
   defs.appendChild(el)
-  const entry: CachedFilter = { id, el, refCount: 1, lastUsed: ++useTick }
+  const entry: CachedFilter = { id, el, refCount: 1, lastUsed: ++useTick, fitW: qW, fitH: qH }
   filterCache.set(key, entry)
   filterById.set(id, entry)
   evictUnusedFiltersIfNeeded()
@@ -483,8 +485,11 @@ export function acquireFilter(
 // Stretch the existing displacement maps during the motion. Recompute the exact
 // lens profile only after the resize settles, keeping the filter edge on the rim.
 export function fitAdaptiveFilter(id: string, w: number, h: number): void {
-  const filter = filterById.get(id)?.el
-  if (!filter) return
+  const entry = filterById.get(id)
+  if (!entry || (entry.fitW === w && entry.fitH === h)) return
+  entry.fitW = w
+  entry.fitH = h
+  const filter = entry.el
   for (const node of [filter, ...filter.querySelectorAll('feImage')]) {
     node.setAttribute('width', String(w))
     node.setAttribute('height', String(h))

@@ -38,8 +38,12 @@ onBeforeUnmount(() => unregisterLatestShortcut?.())
 // Fade only the message layer behind the glass, including during expansion and wrapping.
 watch([scrollEl, composer], ([scroll, bar], _, onCleanup) => {
   if (!scroll || !bar || typeof ResizeObserver === 'undefined') return
+  let lastHeight = -1
   const observer = new ResizeObserver(([entry]) => {
-    scroll.style.setProperty('--composer-height', entry.contentRect.height + 'px')
+    const nextHeight = Math.round(entry.contentRect.height)
+    if (nextHeight === lastHeight) return
+    lastHeight = nextHeight
+    scroll.style.setProperty('--composer-height', nextHeight + 'px')
   })
   observer.observe(bar.$el)
   onCleanup(() => observer.disconnect())

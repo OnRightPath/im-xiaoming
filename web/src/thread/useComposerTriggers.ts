@@ -159,8 +159,9 @@ export function useComposerTriggers(options: {
     const el = textareaEl.value
     if (el) {
       if (el.value !== liveInputText.value) liveInputText.value = el.value
-      mentionCursor.value = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length
-    } else {
+      const nextCursor = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length
+      if (nextCursor !== mentionCursor.value) mentionCursor.value = nextCursor
+    } else if (mentionCursor.value !== liveInputText.value.length) {
       mentionCursor.value = liveInputText.value.length
     }
   }
@@ -204,9 +205,11 @@ export function useComposerTriggers(options: {
 
   const mentionMatch = computed<{ start: number; end: number; query: string } | null>(() => {
     const text = liveInputText.value
-    if (isSlashCommand(text.trimStart())) return null
+    if (!text) return null
     const end = Math.max(0, Math.min(mentionCursor.value, text.length))
     const before = text.slice(0, end)
+    if (before.lastIndexOf('@') === -1 && before.lastIndexOf('＠') === -1) return null
+    if (isSlashCommand(text.trimStart())) return null
     if (isInsideCodeBeforeCursor(before)) return null
     const m = ACTIVE_MENTION_RE.exec(before)
     if (!m) return null
