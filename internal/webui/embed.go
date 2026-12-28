@@ -52,12 +52,17 @@ func Handler(diskDir string) http.Handler {
 						w.Header().Set("Access-Control-Allow-Origin", "*")
 					}
 				}
+				if strings.HasPrefix(p, "dl/") {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", "application/octet-stream")
+					w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(p)}))
+				}
 				fileSrv.ServeHTTP(w, r)
 				return
 			}
 		}
-		// A stale chunk URL (or assets directory) must never resolve to the SPA document.
-		if p == "assets" || strings.HasPrefix(p, "assets/") {
+		// Stale assets and missing downloads must never resolve to the SPA document.
+		if p == "assets" || strings.HasPrefix(p, "assets/") || p == "dl" || strings.HasPrefix(p, "dl/") {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

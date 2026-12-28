@@ -42,6 +42,9 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 
 	isShared := r.SharedThread || ownerUserID != r.Tenant.UserID ||
 		(s.shares != nil && s.shares.IsThreadActivelyShared(ownerUserID, th.ID, th.WorkspaceID, th.CreatedSeq))
+	if isRemoteTool(name) && (isShared || !r.Tenant.IsAdmin() || ownerUserID != r.Tenant.UserID) {
+		return nil, tenant.ErrForbidden
+	}
 	if isShared {
 		switch name {
 		case "scratch_list", "scratch_create", "scratch_update", "scratch_delete",
@@ -55,6 +58,9 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 		}
 	}
 
+	if isRemoteTool(name) {
+		return s.nativeRemote(ctx, r, name, a)
+	}
 	switch name {
 	case "scratch_list":
 		return st.WorkspaceNotes(th.WorkspaceID), nil

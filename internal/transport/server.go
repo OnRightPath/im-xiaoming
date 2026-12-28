@@ -21,6 +21,7 @@ import (
 	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/workbench"
 	"im-xiaoming/internal/kernel/workspace"
+	"im-xiaoming/internal/remote"
 	"im-xiaoming/internal/store"
 	"im-xiaoming/internal/webui"
 )
@@ -45,6 +46,7 @@ type Server struct {
 	quota      *quota.Reader
 	shares     *share.Index
 	shareHub   *ShareHub
+	remoteHub  *remote.Hub
 	btwMu      sync.Mutex
 	btwActive  map[int64]int
 	sysmon     *sysmon.Collector
@@ -79,9 +81,13 @@ func NewServer(
 		workbench: wb,
 		pricing:   pr,
 		quota:     qr,
+		remoteHub: remote.NewHub(),
 		sysmon:    sysmon.NewCollector(),
 		preview:   preview.NewConverter(filepath.Join(cfg.DataDir, "runtime", "preview-cache")),
 		mux:       http.NewServeMux(),
+	}
+	if wb != nil {
+		wb.SetRemoteTools(s.remoteHub)
 	}
 	s.registerRoutes()
 	return s
@@ -106,6 +112,12 @@ func (s *Server) CloseShareHub() {
 	}
 }
 
+func (s *Server) CloseRemoteHub() {
+	if s.remoteHub != nil {
+		s.remoteHub.Close()
+	}
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.cfg.Version})
@@ -119,6 +131,9 @@ func (s *Server) registerRoutes() {
 	// Single Typed Command Bus, File Upload, & Ephemeral /btw SSE
 	s.mux.HandleFunc("/api/cmd", s.auth.RequireAuth(s.HandleCommand))
 	s.mux.HandleFunc("/api/workspace/upload", s.auth.RequireAuth(s.HandleWorkspaceUpload))
+	s.mux.HandleFunc("/api/remote/manage", s.auth.RequireAuth(s.manageRemote))
+	s.mux.HandleFunc("/api/remote/exchange", s.exchangeRemote)
+	s.mux.HandleFunc("/api/remote/ws", s.handleRemoteWS)
 	s.mux.HandleFunc("/api/btw/ask", s.auth.RequireAuth(s.HandleBtwAsk))
 
 	// Family Sharing Directory & Projections

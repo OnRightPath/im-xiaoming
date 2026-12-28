@@ -1,3 +1,4 @@
+import PairDevice from './PairDevice.vue'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import '@/i18n'
@@ -21,7 +22,12 @@ installNativeBridge()
 installImeGuard()
 installKatexCopyHandler()
 installTouchHaptics()
-const app = createApp(App)
+const isPairPage = () => location.pathname === '/pair' || location.hash === '#pair'
+const pairedPage = isPairPage()
+window.addEventListener('hashchange', () => {
+  if (isPairPage() !== pairedPage) location.reload()
+})
+const app = createApp(pairedPage ? PairDevice : App)
 app.config.errorHandler = (err, _instance, info) => {
   // Prevent uncaught component exceptions from wedging the entire workbench.
   console.error('[im-xiaoming] unhandled component error:', info, err)

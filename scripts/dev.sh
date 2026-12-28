@@ -83,6 +83,7 @@ fi
 if [[ "$DO_BUILD" -eq 1 || ! -x "$ROOT/bin/im-xiaoming" ]]; then
   echo "[dev] Building frontend and Go binary..."
   (cd "$ROOT/web" && npm run build)
+  "$ROOT/scripts/build-nodes.sh" "$ROOT/web/dist/dl"
   rm -rf "$ROOT/internal/webui/dist"
   cp -r "$ROOT/web/dist" "$ROOT/internal/webui/dist"
   touch "$ROOT/internal/webui/dist/.gitkeep"

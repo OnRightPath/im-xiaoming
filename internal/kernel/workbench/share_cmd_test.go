@@ -84,6 +84,7 @@ func TestWorkbench_SharedNativeToolIsolationAndQueuePermissions(t *testing.T) {
 		"scratch_list", "scratch_create", "scratch_update", "scratch_delete",
 		"agenda_list", "agenda_create", "agenda_update", "agenda_delete",
 		"schedule_list", "schedule_run", "schedule_delete", "schedule_create", "schedule_update",
+		"remote_nodes", "remote_exec", "remote_task", "remote_read", "remote_write",
 	}
 	ownerSharedReq := actor.RunRequest{
 		Tenant: aliceTC, OwnerUserID: alice.ID, WorkspaceID: "ws-p", ThreadID: "th-shared",

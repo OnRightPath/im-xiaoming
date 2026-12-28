@@ -14,6 +14,7 @@
 | `scratch_list`、`scratch_create`、`scratch_update`、`scratch_delete` | 当前工作区的笔记 |
 | `canvas_list`、`canvas_annotate`、`canvas_annotations`、`canvas_annotation_update`、`canvas_annotation_delete` | 列出当前工作区作品，查看、添加、编辑和删除批注 |
 | `memory_recent`、`collaboration_peers` | 当前对话最近内容和可点名的同伴。委派沿用原有点名机制 |
+| `remote_nodes`、`remote_exec`、`remote_task`、`remote_read`、`remote_write` | 管理员已配对电脑的节点查询、命令任务和受限大小文件读写。仅限管理员私聊；共享对话、隔离 Agent 和后台执行不可用。便携客户端默认要求本机逐项确认 |
 
 日程、定时任务、笔记和画布写入沿用当前对话的审批档位。新建的定时任务不会自动批准交互请求，后台执行不能再创建任务。MCP 服务就绪仅表示宿主可用，第三方 Agent 还需要支持 ACP 传入的 stdio 工具。
 

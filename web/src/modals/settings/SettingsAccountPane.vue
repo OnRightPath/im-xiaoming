@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PairSettings from './PairSettings.vue'
 import { useI18n, type LocalePreference } from '@/i18n'
 import { computed, ref } from 'vue'
 import { ALargeSmall, Bell, Check, Copy, Feather, Folder, Languages, LogOut, Sparkles, Volume2 } from 'lucide-vue-next'
@@ -257,6 +258,7 @@ async function handleLogout() {
       </div>
     </div>
 
+    <PairSettings v-if="user?.role === 'admin'" />
     <!-- Environment & Paths -->
     <div class="set-sec-head">
       <span class="set-sec-title">{{ tr("个人路径与运行环境") }}</span>

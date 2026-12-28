@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 echo "[1/4] Building im 小明 frontend..."
 (cd "$ROOT/web" && npm run typecheck && npm test && npm run build)
 
-echo "[2/4] Embedding web/dist into internal/webui/dist..."
+echo "[2/4] Building portable im-node downloads and embedding web/dist..."
+"$ROOT/scripts/build-nodes.sh" "$ROOT/web/dist/dl"
 rm -rf "$ROOT/internal/webui/dist"
 cp -r "$ROOT/web/dist" "$ROOT/internal/webui/dist"
 touch "$ROOT/internal/webui/dist/.gitkeep"

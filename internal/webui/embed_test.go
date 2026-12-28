@@ -40,6 +40,30 @@ func TestHandlerCachesHashedFontAssets(t *testing.T) {
 	}
 }
 
+func TestNodeDownloadIsAttachmentAndMissingFileIsNotSPA(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "dl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dl", "im-node-linux-amd64"), []byte("binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(dir)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/im-node-linux-amd64", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "binary" || rec.Header().Get("Content-Type") != "application/octet-stream" || rec.Header().Get("Content-Disposition") != `attachment; filename=im-node-linux-amd64` {
+		t.Fatalf("unexpected download response: %d %v", rec.Code, rec.Header())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/im-node-plan9-amd64", nil))
+	if rec.Code != http.StatusNotFound || rec.Body.String() == "<!doctype html>" {
+		t.Fatalf("missing download served SPA: %d", rec.Code)
+	}
+}
+
 func TestMissingChunkDoesNotServeSPA(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0644); err != nil {

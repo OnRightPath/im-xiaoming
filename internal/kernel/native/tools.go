@@ -60,6 +60,11 @@ var Tools = []Tool{
 	tool("canvas_annotate", "Attach a quoted annotation to a listed artifact.", "artifactId quote note", true),
 	tool("memory_recent", "Read recent conversation text in this thread.", "", false),
 	tool("collaboration_peers", "List callable peers and handoff syntax for this turn.", "", false),
+	tool("remote_nodes", "List the administrator's paired remote computers. Always call this first and use an exact listed nodeId. Online state, platform, user and local confirmation mode are returned.", "", false),
+	tool("remote_exec", "Run a shell command on a listed remote computer. The local user may need to approve it. wait is 0-60 seconds (default 15); timeout is the total task limit up to 86400. If still running, poll the returned taskId with remote_task.", "nodeId command cwd? wait? timeout?", true),
+	tool("remote_task", "Read, wait for, or terminate a remote command task. action is status (default), wait, or kill; wait is 0-60 seconds. Use a taskId returned by remote_exec.", "nodeId taskId action? wait?", true),
+	tool("remote_read", "Read at most 64 KiB from a regular file on a listed remote computer. The local user may need to approve it. Binary content is base64 encoded.", "nodeId path", false),
+	tool("remote_write", "Write at most 64 KiB of text to a file on a listed remote computer. The local user may need to approve it. Overwrites atomically by default; append=true appends. Pass content as an empty string to create an empty file.", "nodeId path content? append?", true),
 }
 
 func (c Call) Parse() (Tool, map[string]string, error) {

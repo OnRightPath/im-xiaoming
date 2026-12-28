@@ -322,6 +322,7 @@ func (c *Container) Handler() http.Handler {
 func (c *Container) Close() {
 	if c.Server != nil {
 		c.Server.CloseShareHub()
+		c.Server.CloseRemoteHub()
 	}
 	if c.stopIndexer != nil {
 		c.stopIndexer()

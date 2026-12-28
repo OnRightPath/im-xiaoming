@@ -24,6 +24,7 @@ import (
 	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/kernel/workspace"
+	"im-xiaoming/internal/remote"
 	"im-xiaoming/internal/store"
 )
 
@@ -60,6 +61,11 @@ type IsolatedProfileRuntime interface {
 	UpdateIsolatedProfile(isolated.Profile) (int, error)
 }
 
+type RemoteTools interface {
+	List(userID int64) []remote.NodeInfo
+	Request(ctx context.Context, userID int64, nodeID, method string, payload any, out any) error
+}
+
 var safeIdentRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // Service is the domain Application Command Service between HTTP transport and the Kernel.
@@ -80,6 +86,7 @@ type Service struct {
 	quotaInvalidate func(string)
 	sandbox         *sandbox.Engine
 	scheduler       *scheduler.Service
+	remoteTools     RemoteTools
 	shares          *share.Index
 	shareNotifier   share.Notifier
 	shareGateMu     sync.RWMutex
@@ -141,6 +148,10 @@ func (s *Service) SetSystemController(rt SystemRuntime, sb *sandbox.Engine) {
 
 func (s *Service) SetAgentAuthInspector(inspector AgentAuthInspector) {
 	s.agentAuth = inspector
+}
+
+func (s *Service) SetRemoteTools(tools RemoteTools) {
+	s.remoteTools = tools
 }
 
 func (s *Service) SetQuotaInvalidator(fn func(string)) {
