@@ -54,7 +54,11 @@ func Handler(diskDir string) http.Handler {
 				}
 				if strings.HasPrefix(p, "dl/") {
 					w.Header().Set("Cache-Control", "no-store")
-					w.Header().Set("Content-Type", "application/octet-stream")
+					contentType := "application/octet-stream"
+					if strings.HasSuffix(p, ".tar.gz") {
+						contentType = "application/gzip"
+					}
+					w.Header().Set("Content-Type", contentType)
 					w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(p)}))
 				}
 				fileSrv.ServeHTTP(w, r)

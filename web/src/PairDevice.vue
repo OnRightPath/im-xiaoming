@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 type Platform = 'windows' | 'linux' | 'darwin'
 type Arch = 'amd64' | 'arm64'
+type CopyKey = 'primary' | 'manual'
 
 const userAgent = navigator.userAgent.toLowerCase()
 const platform = ref<Platform>(userAgent.includes('win') ? 'windows' : userAgent.includes('mac') ? 'darwin' : 'linux')
@@ -13,14 +14,63 @@ const platforms: { id: Platform; label: string }[] = [
   { id: 'linux', label: 'Linux' },
   { id: 'darwin', label: 'macOS' },
 ]
-const filename = computed(() => `im-node-${platform.value}-${arch.value}${platform.value === 'windows' ? '.exe' : ''}`)
-const downloadURL = computed(() => `/dl/${filename.value}`)
+
+const isWindows = computed(() => platform.value === 'windows')
+const currentPlatformLabel = computed(() => platforms.find(item => item.id === platform.value)?.label ?? '')
+const binaryFilename = computed(() => `im-node-${platform.value}-${arch.value}${isWindows.value ? '.exe' : ''}`)
+const archiveFilename = computed(() => (isWindows.value ? binaryFilename.value : `${binaryFilename.value}.tar.gz`))
+const downloadURL = computed(() => `/dl/${archiveFilename.value}`)
+
 const command = computed(() => {
-  const run = platform.value === 'windows' ? `.\\${filename.value}` : `./${filename.value}`
-  const lines = platform.value === 'windows' ? [] : [`chmod +x ./${filename.value}`]
-  lines.push(`${run} --server "${server}" --approve-all`)
-  return lines.join('\n')
+  if (isWindows.value) {
+    return `.\\${binaryFilename.value} --server "${server}" --approve-all`
+  }
+  return `curl -fsSL "${server}/dl/${archiveFilename.value}" | tar -xz && ./${binaryFilename.value} --server "${server}" --approve-all`
 })
+
+const manualCommand = computed(() =>
+  `tar -xzf ${archiveFilename.value} && ./${binaryFilename.value} --server "${server}" --approve-all`,
+)
+
+const copiedKey = ref<CopyKey | null>(null)
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+
+watch([platform, arch], () => {
+  copiedKey.value = null
+  clearTimeout(copiedTimer)
+})
+
+onBeforeUnmount(() => {
+  clearTimeout(copiedTimer)
+})
+
+async function copyCommand(text: string, key: CopyKey) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const area = document.createElement('textarea')
+      area.value = text
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      try {
+        document.execCommand('copy')
+      } finally {
+        document.body.removeChild(area)
+      }
+    }
+    copiedKey.value = key
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedKey.value = null
+    }, 1800)
+  } catch {
+    // Clipboard unavailable; user can still select and copy the command text.
+  }
+}
 </script>
 
 <template>
@@ -42,7 +92,7 @@ const command = computed(() => {
         <span class="step-number">1</span>
         <div class="step-body">
           <h2>下载 im-node</h2>
-          <p>选择这台电脑的操作系统和处理器架构。普通 Intel / AMD 电脑选 x64。</p>
+          <p>选择这台电脑的操作系统和处理器架构。普通 Intel / AMD 电脑选 x64，Apple Silicon（M 系列）Mac 选 ARM64。</p>
           <div class="platform-tabs" role="group" aria-label="操作系统">
             <button
               v-for="item in platforms"
@@ -53,13 +103,14 @@ const command = computed(() => {
             >{{ item.label }}</button>
           </div>
           <div class="download-row">
-            <a class="download-button" :href="downloadURL" :download="filename">下载 {{ platforms.find(p => p.id === platform)?.label }} {{ arch === 'amd64' ? 'x64' : 'ARM64' }}</a>
+            <a class="download-button" :href="downloadURL" :download="archiveFilename">下载 {{ currentPlatformLabel }} {{ arch === 'amd64' ? 'x64' : 'ARM64' }}</a>
             <div class="arch-tabs" role="group" aria-label="处理器架构">
               <button type="button" :class="{ active: arch === 'amd64' }" @click="arch = 'amd64'">x64</button>
               <button type="button" :class="{ active: arch === 'arm64' }" @click="arch = 'arm64'">ARM64</button>
             </div>
           </div>
-          <code class="filename">{{ filename }}</code>
+          <code class="filename">{{ archiveFilename }}</code>
+          <p v-if="!isWindows" class="hint">macOS / Linux 推荐直接跳过手动下载，使用下方第 2 步的一行终端命令，可跳过浏览器隔离属性并避免被误改名为 .txt。</p>
         </div>
       </section>
 
@@ -67,8 +118,32 @@ const command = computed(() => {
         <span class="step-number">2</span>
         <div class="step-body">
           <h2>启动并输入配对码</h2>
-          <p>在文件下载目录打开终端，运行下面的命令。看到提示后，输入原设备「设置 → 账户 → 远程设备」生成的配对码。</p>
-          <pre><code>{{ command }}</code></pre>
+          <p v-if="isWindows">在文件下载目录打开终端，运行下面的命令。看到提示后，输入原设备「设置 → 账户 → 远程设备」生成的配对码。</p>
+          <p v-else>打开终端运行下方推荐的一行命令，自动下载解压并启动。看到提示后，输入原设备「设置 → 账户 → 远程设备」生成的配对码。</p>
+          <div class="code-block">
+            <div class="code-bar">
+              <span class="code-label">{{ isWindows ? '终端命令' : '推荐：一行命令下载并启动' }}</span>
+              <button
+                type="button"
+                class="copy-button"
+                :class="{ copied: copiedKey === 'primary' }"
+                @click="copyCommand(command, 'primary')"
+              >{{ copiedKey === 'primary' ? '已复制' : '复制命令' }}</button>
+            </div>
+            <pre class="command-primary"><code>{{ command }}</code></pre>
+          </div>
+          <div v-if="!isWindows" class="manual-block">
+            <div class="code-bar">
+              <span class="code-label">如果已在第 1 步手动下载 {{ archiveFilename }}，在下载目录运行：</span>
+              <button
+                type="button"
+                class="copy-button"
+                :class="{ copied: copiedKey === 'manual' }"
+                @click="copyCommand(manualCommand, 'manual')"
+              >{{ copiedKey === 'manual' ? '已复制' : '复制' }}</button>
+            </div>
+            <pre class="command-manual"><code>{{ manualCommand }}</code></pre>
+          </div>
           <p class="hint">配对码 10 分钟内有效且只能使用一次，只需在客户端终端输入。</p>
         </div>
       </section>
@@ -129,7 +204,49 @@ h2 { margin: 1px 0 0; font-size: 17px; }
 .download-button { padding: 11px 18px; border-radius: 12px; color: #fff; background: var(--accent-color, #4a90d9); text-decoration: none; font-weight: 600; }
 .download-button:hover { background: var(--accent-hover, #347fca); }
 .filename { display: block; margin-top: 12px; color: var(--ink-muted, #758292); overflow-wrap: anywhere; }
-pre { margin: 14px 0 0; padding: 14px 16px; overflow-x: auto; border-radius: 12px; background: var(--bg-code, #eef1f5); user-select: text; }
+.code-block, .manual-block {
+  margin-top: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--glass-border, #dfe5ed) 85%, transparent);
+  background: var(--bg-code, #eef1f5);
+  overflow: hidden;
+}
+.manual-block {
+  margin-top: 10px;
+  background: color-mix(in srgb, var(--bg-code, #eef1f5) 62%, transparent);
+}
+.code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px 7px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border, #dfe5ed) 70%, transparent);
+}
+.code-label {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-muted, #758292);
+}
+.copy-button {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary, #586676);
+  background: var(--mon-card-bg, #fff);
+  box-shadow: 0 1px 3px rgba(29, 39, 51, .08);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.copy-button:hover { color: var(--accent-color, #347fca); }
+.copy-button.copied {
+  color: #1f7a4c;
+  background: color-mix(in srgb, #1f7a4c 12%, var(--mon-card-bg, #fff));
+}
+pre { margin: 0; padding: 12px 14px 14px; overflow-x: auto; user-select: text; }
 pre code { white-space: pre; font-family: var(--font-mono, ui-monospace, monospace); font-size: 13px; }
 .hint { font-size: 13px; color: var(--ink-muted, #758292); }
 footer { padding: 14px 18px; border-radius: 14px; color: var(--ink-secondary, #586676); font-size: 13px; line-height: 1.65; }
@@ -143,5 +260,7 @@ button { border: 0; font: inherit; }
   .download-row { align-items: stretch; flex-direction: column; }
   .download-button { text-align: center; }
   .arch-tabs { align-self: flex-start; }
+  .code-bar { flex-wrap: wrap; padding: 8px 10px 7px 12px; }
+  pre { padding: 10px 12px 12px; }
 }
 </style>

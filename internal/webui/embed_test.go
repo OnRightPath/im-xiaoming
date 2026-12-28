@@ -48,15 +48,34 @@ func TestNodeDownloadIsAttachmentAndMissingFileIsNotSPA(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "dl"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "dl", "im-node-linux-amd64"), []byte("binary"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "dl", "im-node-darwin-arm64.tar.gz"), []byte("gzip-archive"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dl", "im-node-windows-amd64.exe"), []byte("binary"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h := Handler(dir)
+
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/im-node-linux-amd64", nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != "binary" || rec.Header().Get("Content-Type") != "application/octet-stream" || rec.Header().Get("Content-Disposition") != `attachment; filename=im-node-linux-amd64` {
-		t.Fatalf("unexpected download response: %d %v", rec.Code, rec.Header())
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/im-node-darwin-arm64.tar.gz", nil))
+	if rec.Code != http.StatusOK ||
+		rec.Body.String() != "gzip-archive" ||
+		rec.Header().Get("Content-Type") != "application/gzip" ||
+		rec.Header().Get("Content-Disposition") != `attachment; filename=im-node-darwin-arm64.tar.gz` ||
+		rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected tar.gz download response: %d %v", rec.Code, rec.Header())
 	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/im-node-windows-amd64.exe", nil))
+	if rec.Code != http.StatusOK ||
+		rec.Body.String() != "binary" ||
+		rec.Header().Get("Content-Type") != "application/octet-stream" ||
+		rec.Header().Get("Content-Disposition") != `attachment; filename=im-node-windows-amd64.exe` ||
+		rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected exe download response: %d %v", rec.Code, rec.Header())
+	}
+
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/im-node-plan9-amd64", nil))
 	if rec.Code != http.StatusNotFound || rec.Body.String() == "<!doctype html>" {
