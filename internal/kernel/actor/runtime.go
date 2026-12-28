@@ -863,8 +863,8 @@ func (r *Runtime) Cancel(tc *tenant.Context, threadID string) {
 	_ = r.CancelThreadAndRun(tc, threadID, nil)
 }
 
-// CancelThreadAndRun keeps the next queued prompt from starting until the
-// transport has cancelled the outgoing turn and any agent switch has committed.
+// CancelThreadAndRun cancels the outgoing turn and runs fn while holding the
+// per-thread lock so the next queued prompt cannot start before fn commits.
 func (r *Runtime) CancelThreadAndRun(tc *tenant.Context, threadID string, fn func() error) error {
 	return r.WithThreadLock(tc.UserID, threadID, func() error {
 		r.cancelCurrent(tc.UserID, threadID)

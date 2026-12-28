@@ -308,25 +308,38 @@ func (s *Service) threadUpdate(ownerUserID int64, tc *tenant.Context, raw json.R
 
 	if workspaceSwitched || agentSwitched {
 		patch["directory"] = nil
-		// A hot swap keeps per-agent sessions. Both paths must commit the
-		// change before another prompt can be promoted from the queue.
-		apply := s.actor.CancelThreadAndRun
-		if workspaceSwitched {
+		var ev journal.Event
+		appendPatch := func() error {
+			var appendErr error
+			ev, appendErr = s.journal.Append(tc, journal.EventThreadUpdated, "", tid, "", tc.Username, patch)
+			return appendErr
+		}
+		var err error
+		switch {
+		case workspaceSwitched:
 			// Switching workspace changes the root CWD and sandbox mounts; evict all
 			// pooled ACP connections and clear session IDs atomically with session-generation
 			// invalidation so an outgoing turn cannot restore an old workspace's session.
 			patch["acpSessionId"] = ""
 			patch["acpSessions"] = map[string]string{}
-			apply = s.actor.ResetThreadAndRun
+			if s.actor != nil {
+				err = s.actor.ResetThreadAndRun(tc, tid, appendPatch)
+			} else {
+				err = appendPatch()
+			}
+		case s.actor != nil:
+			// Hot-swapping the thread's agent keeps per-agent sessions and lets any
+			// in-flight turn finish uninterrupted; serialize under the thread lock so
+			// the switch commits before another prompt can be promoted from the queue.
+			err = s.actor.WithThreadLock(tc.UserID, tid, appendPatch)
+		default:
+			err = appendPatch()
 		}
-		var ev journal.Event
-		err := apply(tc, tid, func() error {
-			var appendErr error
-			ev, appendErr = s.journal.Append(tc, journal.EventThreadUpdated, "", tid, "", tc.Username, patch)
-			return appendErr
-		})
 		if err != nil {
 			return nil, err
+		}
+		if !workspaceSwitched && s.actor != nil && (patch["permissionProfile"] == sandbox.Automatic || patch["autoApprove"] == true) {
+			s.actor.ApprovePendingTools(tc, tid)
 		}
 		return map[string]any{"ok": true, "seq": ev.Seq}, nil
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -711,4 +712,166 @@ func TestThreadFork_EndingOnUserTurnDoesNotTriggerRestartRecovery(t *testing.T) 
 	forkTurns, _ := stRestart.ThreadTimeline(forked.ID)
 	require.Len(t, forkTurns, 1, "forked historical user turn must not receive a false restart recovery turn")
 	require.Equal(t, "user", forkTurns[0].Role)
+}
+
+type gatedSwitchTransport struct {
+	spyTransport
+	mu         sync.Mutex
+	calls      []actor.RunRequest
+	started    chan string
+	release    chan struct{}
+	blockFirst bool
+}
+
+func (g *gatedSwitchTransport) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.RunResult, error) {
+	g.mu.Lock()
+	g.calls = append(g.calls, req)
+	shouldBlock := g.blockFirst && len(g.calls) == 1
+	g.mu.Unlock()
+
+	if g.started != nil {
+		g.started <- req.Agent.ID
+	}
+	if shouldBlock {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-g.release:
+		}
+	}
+	if req.OnEvent != nil {
+		req.OnEvent(actor.StreamEvent{Type: "text_delta", Data: map[string]string{"text": "reply-from-" + req.Agent.ID}})
+	}
+	return &actor.RunResult{ACPSessionID: "sid-" + req.Agent.ID, StopReason: "end_turn"}, nil
+}
+
+func TestThreadUpdate_SwitchAgentDuringActiveTurnDoesNotInterrupt(t *testing.T) {
+	dir := t.TempDir()
+	ctrl, err := store.NewControlStore(dir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+
+	require.NoError(t, ctrl.UpsertAgent(&store.AgentRecord{
+		ID: "codex", Name: "Codex", Backend: "codex", Command: "/bin/true", Enabled: true,
+	}))
+	require.NoError(t, ctrl.UpsertAgent(&store.AgentRecord{
+		ID: "antigravity", Name: "Antigravity", Backend: "antigravity", Command: "/bin/true", Enabled: true,
+	}))
+
+	j := journal.NewEngine(dir)
+	defer j.Close()
+	p := projection.NewEngine(j)
+	defer p.Close()
+	gate := policy.NewGate(p)
+	ws := workspace.NewManager(gate, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	tr := &gatedSwitchTransport{
+		started:    make(chan string, 4),
+		release:    make(chan struct{}),
+		blockFirst: true,
+	}
+	rt := actor.NewRuntime(j, p, ws, gate, ctrl, tr)
+	defer rt.Close()
+
+	svc := workbench.NewService(config.Default(), ctrl, j, p, ws, gate, rt, nil)
+	tc := &tenant.Context{UserID: 1, Username: "admin", Role: tenant.RoleAdmin, WorkspaceRoot: dir}
+	_, err = j.Append(tc, journal.EventWorkspaceRegistered, "ws1", "", "", "sys", map[string]string{"id": "ws1", "name": "W1", "path": dir})
+	require.NoError(t, err)
+	_, err = j.Append(tc, journal.EventWorkspaceRegistered, "ws2", "", "", "sys", map[string]string{"id": "ws2", "name": "W2", "path": dir})
+	require.NoError(t, err)
+	_, err = j.Append(tc, journal.EventThreadCreated, "ws1", "th-live", "", "admin", projection.ThreadView{
+		ID: "th-live", WorkspaceID: "ws1", Title: "Live", Kind: "direct", AgentID: "codex",
+	})
+	require.NoError(t, err)
+
+	// Start turn 1 on codex and wait until RunTurn is actively in-flight.
+	_, err = svc.Dispatch(context.Background(), tc, "thread.send", json.RawMessage(`{"threadId":"th-live","content":"first prompt"}`))
+	require.NoError(t, err)
+	select {
+	case aid := <-tr.started:
+		require.Equal(t, "codex", aid)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first turn to start")
+	}
+
+	// Switch agent codex -> antigravity while codex is still running.
+	_, err = svc.Dispatch(context.Background(), tc, "thread.update", json.RawMessage(`{
+		"threadId":"th-live","agentId":"antigravity","model":"gemini-pro","thinkingEffort":"high"
+	}`))
+	require.NoError(t, err)
+	require.Zero(t, tr.cancels.Load(), "switching agent must not cancel the active turn")
+	require.Zero(t, tr.resets.Load(), "switching agent must not reset the active thread")
+
+	st, err := p.StateFor(tc.UserID)
+	require.NoError(t, err)
+	th, ok := st.GetThread("th-live")
+	require.True(t, ok)
+	require.Equal(t, "antigravity", th.AgentID)
+	require.True(t, th.Running, "in-flight turn must remain running after switching agent")
+
+	// Queue a follow-up prompt while turn 1 is still running; it should route to the newly selected agent.
+	sendRes, err := svc.Dispatch(context.Background(), tc, "thread.send", json.RawMessage(`{"threadId":"th-live","content":"second prompt"}`))
+	require.NoError(t, err)
+	require.Equal(t, true, sendRes["queued"])
+
+	// Let turn 1 finish normally on codex.
+	close(tr.release)
+	select {
+	case aid := <-tr.started:
+		require.Equal(t, "antigravity", aid)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued follow-up turn on antigravity")
+	}
+	require.Eventually(t, func() bool {
+		return !rt.IsThreadActive(tc.UserID, "th-live")
+	}, 3*time.Second, 10*time.Millisecond)
+
+	require.Zero(t, tr.cancels.Load())
+	require.Zero(t, tr.resets.Load())
+
+	turns, _ := st.ThreadTimeline("th-live")
+	require.Len(t, turns, 4)
+	require.Equal(t, "codex", turns[1].ActorID)
+	require.Equal(t, "done", turns[1].Status)
+	require.Equal(t, "reply-from-codex", turns[1].Content)
+	require.Equal(t, "antigravity", turns[3].ActorID)
+	require.Equal(t, "done", turns[3].Status)
+	require.Equal(t, "reply-from-antigravity", turns[3].Content)
+
+	tr.mu.Lock()
+	require.Len(t, tr.calls, 2)
+	require.Equal(t, "codex", tr.calls[0].Agent.ID)
+	require.Equal(t, "antigravity", tr.calls[1].Agent.ID)
+	require.Equal(t, "gemini-pro", tr.calls[1].Model)
+	require.Equal(t, "high", tr.calls[1].ThinkingEffort)
+	require.Contains(t, tr.calls[1].Prompt, "reply-from-codex")
+	tr.mu.Unlock()
+
+	th, ok = st.GetThread("th-live")
+	require.True(t, ok)
+	require.Equal(t, "antigravity", th.AgentID)
+	require.Equal(t, "sid-codex", th.SessionIDFor("codex"))
+	require.Equal(t, "sid-antigravity", th.SessionIDFor("antigravity"))
+	require.Equal(t, "sid-antigravity", th.ACPSessionID)
+
+	// Switching workspace during an active turn must still cancel & reset the thread.
+	tr.mu.Lock()
+	tr.calls = nil
+	tr.blockFirst = true
+	tr.release = make(chan struct{})
+	tr.mu.Unlock()
+
+	_, err = svc.Dispatch(context.Background(), tc, "thread.send", json.RawMessage(`{"threadId":"th-live","content":"before ws switch"}`))
+	require.NoError(t, err)
+	select {
+	case <-tr.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn before workspace switch")
+	}
+	_, err = svc.Dispatch(context.Background(), tc, "thread.update", json.RawMessage(`{"threadId":"th-live","workspaceId":"ws2"}`))
+	require.NoError(t, err)
+	require.Equal(t, int32(1), tr.cancels.Load())
+	require.Equal(t, int32(1), tr.resets.Load())
+	require.Eventually(t, func() bool {
+		return !rt.IsThreadActive(tc.UserID, "th-live")
+	}, 3*time.Second, 10*time.Millisecond)
 }
