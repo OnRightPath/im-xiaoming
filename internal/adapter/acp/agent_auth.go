@@ -169,6 +169,11 @@ func canonicalAuthPath(path string) string {
 	return filepath.Clean(path)
 }
 
+func isCodexAgent(ag *store.AgentRecord) bool {
+	d := LookupProvider(ag)
+	return d != nil && d.ID == "codex"
+}
+
 func (s *AgentAuth) binding(tc *tenant.Context, ag *store.AgentRecord) string {
 	if ag.IsIsolated() {
 		return fmt.Sprintf("isolated:%d:%s", tc.UserID, ag.ID)
@@ -176,7 +181,7 @@ func (s *AgentAuth) binding(tc *tenant.Context, ag *store.AgentRecord) string {
 	if ag.RelayID != "" {
 		return "relay:" + ag.ID + ":" + ag.RelayID
 	}
-	if ag.Backend == "codex" {
+	if isCodexAgent(ag) {
 		if !tc.IsAdmin() && s.adapter.NonAdminAuthPolicy() == AuthPolicySharedRO {
 			admin := *tc
 			admin.Role = tenant.RoleAdmin
@@ -281,20 +286,29 @@ func (s *AgentAuth) Status(ctx context.Context, tc *tenant.Context, ag *store.Ag
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if d := LookupProvider(ag); tc.IsAdmin() && d != nil {
+	isCodex := isCodexAgent(ag)
+	var codexHome string
+	codexHomeValid := false
+	if isCodex {
+		if home, err := s.validateCodexHome(tc, ag); err == nil {
+			codexHome = home
+			codexHomeValid = true
+		}
+	}
+	if d := LookupProvider(ag); tc.IsAdmin() && d != nil && (!isCodex || codexHomeValid) {
 		unlock, err := account.Lock(ctx, d.ID, ag.Env)
 		if err != nil {
 			return status
 		}
 		defer unlock()
 	}
-	if ag.Backend == "codex" {
-		if home, err := s.validateCodexHome(tc, ag); err == nil {
+	if isCodex {
+		if codexHomeValid {
 			status.SupportsRelay = s.writable(tc)
 			if tc.IsAdmin() {
 				status.RelayProfiles = s.listAdminRelayViews(tc)
 			}
-			if relay := readCodexRelayConfig(home); relay != nil {
+			if relay := readCodexRelayConfig(codexHome); relay != nil {
 				s.matchRelayProfile(tc, relay)
 				status.ActiveRelay = relay
 				status.State = "configured"
@@ -340,13 +354,14 @@ func (s *AgentAuth) Start(tc *tenant.Context, ag *store.AgentRecord, method stri
 	if !s.writable(tc) || method == "" || len(method) > 128 {
 		return AuthFlowState{}, ErrAuthUnsupported
 	}
-	if ag.Backend == "codex" {
+	isCodex := isCodexAgent(ag)
+	if isCodex {
 		if _, err := s.validateCodexHome(tc, ag); err != nil || (method != "chatgptDeviceCode" && method != "apiKey") {
 			return AuthFlowState{}, ErrAuthUnsupported
 		}
 	}
 	return s.run(tc, ag, func(ctx context.Context, f *authFlow) error {
-		if ag.Backend == "codex" {
+		if isCodex {
 			return s.codexLogin(ctx, tc, ag, method, f)
 		}
 		return s.acpLogin(ctx, tc, ag, method, f)
@@ -363,8 +378,14 @@ func (s *AgentAuth) Logout(tc *tenant.Context, ag *store.AgentRecord) (AuthFlowS
 	if !s.writable(tc) {
 		return AuthFlowState{}, ErrAuthUnsupported
 	}
+	isCodex := isCodexAgent(ag)
+	if isCodex {
+		if _, err := s.validateCodexHome(tc, ag); err != nil {
+			return AuthFlowState{}, ErrAuthUnsupported
+		}
+	}
 	return s.run(tc, ag, func(ctx context.Context, f *authFlow) error {
-		if ag.Backend == "codex" {
+		if isCodex {
 			return s.codexLogout(ctx, tc, ag)
 		}
 		return s.acpLogout(ctx, tc, ag)
@@ -383,7 +404,7 @@ func (s *AgentAuth) credentialsPath(tc *tenant.Context, ag *store.AgentRecord) s
 }
 
 func (s *AgentAuth) extraSecrets(tc *tenant.Context, ag *store.AgentRecord) map[string]string {
-	if s == nil || ag.Backend == "codex" || !s.writable(tc) {
+	if s == nil || isCodexAgent(ag) || !s.writable(tc) {
 		return nil
 	}
 	raw, err := os.ReadFile(s.credentialsPath(tc, ag))

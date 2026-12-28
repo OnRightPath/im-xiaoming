@@ -1,12 +1,15 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	sdk "github.com/coder/acp-go-sdk"
 
+	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/adapter/quota"
 	"im-xiaoming/internal/kernel/actor"
 	"im-xiaoming/internal/kernel/tenant"
@@ -45,43 +48,119 @@ func (s *Server) HandleQueryAgentMeta(w http.ResponseWriter, r *http.Request, tc
 	writeJSON(w, http.StatusOK, map[string]any{"meta": meta})
 }
 
-func (s *Server) resolveQuotaTarget(tc *tenant.Context, rawProvider, agentID string, requireAgentRecord bool) (string, map[string]string, *store.AgentRecord, int, string) {
-	var (
-		ag        *store.AgentRecord
-		extraEnv  map[string]string
-		agName    string
-		agCmd     string
-		agBackend string
-	)
+func stripInternalEnv(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range src {
+		if account.IsInternalEnv(k) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(src))
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) isIsolatedAgentHome(ag *store.AgentRecord) bool {
+	if s.agentAuth == nil || ag == nil {
+		return false
+	}
+	if s.agentAuth.HasIsolatedHome(ag) {
+		return true
+	}
+	for _, key := range []string{"CODEX_HOME", "HOME"} {
+		if p := strings.TrimSpace(ag.Env[key]); p != "" {
+			if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+				cp := *ag
+				cp.Env = map[string]string{key: real}
+				if s.agentAuth.HasIsolatedHome(&cp) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) resolveQuotaTarget(tc *tenant.Context, rawProvider, agentID string) (provider, resolvedAgentID string, extraEnv map[string]string, ag *store.AgentRecord, statusCode int, errMsg string) {
 	if agentID != "" {
 		if !tc.AllowsAgent(agentID) {
-			return "", nil, nil, http.StatusForbidden, "agent access denied"
+			return "", "", nil, nil, http.StatusForbidden, "agent access denied"
+		}
+		if s.control == nil {
+			return "", "", nil, nil, http.StatusNotFound, "代理不存在或不可访问"
 		}
 		found, err := s.control.GetAgent(agentID)
-		if err == nil && found != nil {
+		if err != nil || found == nil || !found.Enabled {
+			return "", "", nil, nil, http.StatusNotFound, "代理不存在或不可访问"
+		}
+		if found.AdminOnly && !tc.IsAdmin() {
+			return "", "", nil, nil, http.StatusForbidden, "admin-only agent"
+		}
+		if !tc.IsAdmin() && s.isIsolatedAgentHome(found) {
+			return "", "", nil, nil, http.StatusForbidden, "admin-only agent"
+		}
+		if found.IsIsolated() {
+			return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
+		}
+		agentProvider := quota.InferProvider(found.Backend, found.ID, found.Name, found.Command)
+		if !quota.SupportedProvider(agentProvider) {
+			return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
+		}
+		rawNorm := strings.ToLower(strings.TrimSpace(rawProvider))
+		if quota.SupportedProvider(rawNorm) && rawNorm != agentProvider {
+			return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
+		}
+		return agentProvider, found.ID, found.Env, found, 0, ""
+	}
+
+	provider = quota.InferProvider(rawProvider, "", "", "")
+	if !quota.SupportedProvider(provider) {
+		return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
+	}
+	if s.control != nil {
+		if found, err := s.control.GetAgent(provider); err == nil && found != nil {
+			if !tc.AllowsAgent(found.ID) {
+				return "", "", nil, nil, http.StatusForbidden, "agent access denied"
+			}
 			if !found.Enabled {
-				return "", nil, nil, http.StatusNotFound, "代理不存在或不可访问"
+				return "", "", nil, nil, http.StatusNotFound, "代理不存在或不可访问"
 			}
 			if found.AdminOnly && !tc.IsAdmin() {
-				return "", nil, nil, http.StatusForbidden, "admin-only agent"
+				return "", "", nil, nil, http.StatusForbidden, "admin-only agent"
 			}
-			ag = found
-			extraEnv = found.Env
-			agName = found.Name
-			agCmd = found.Command
-			agBackend = found.Backend
-		} else if requireAgentRecord {
-			return "", nil, nil, http.StatusNotFound, "代理不存在或不可访问"
+			if !tc.IsAdmin() && s.isIsolatedAgentHome(found) {
+				return "", "", nil, nil, http.StatusForbidden, "admin-only agent"
+			}
+			if found.IsIsolated() {
+				return "", "", nil, nil, http.StatusBadRequest, "unsupported provider"
+			}
+			return provider, found.ID, found.Env, found, 0, ""
 		}
 	}
-	provider := quota.InferProvider(rawProvider, agentID, agName, agCmd)
-	if !quota.SupportedProvider(provider) && agBackend != "" {
-		provider = quota.InferProvider(agBackend, agentID, agName, agCmd)
+	if !tc.IsAdmin() {
+		if !tc.AllowsAgent(provider) {
+			return "", "", nil, nil, http.StatusForbidden, "agent access denied"
+		}
+		return "", "", nil, nil, http.StatusNotFound, "代理不存在或不可访问"
 	}
-	if !quota.SupportedProvider(provider) {
-		return "", nil, nil, http.StatusBadRequest, "unsupported provider"
+	return provider, "", nil, nil, 0, ""
+}
+
+func codexQuotaAgent(ag *store.AgentRecord) *store.AgentRecord {
+	if ag == nil {
+		return &store.AgentRecord{ID: "codex", Backend: "codex"}
 	}
-	return provider, extraEnv, ag, 0, ""
+	if ag.Backend == "codex" {
+		return ag
+	}
+	cp := *ag
+	cp.Backend = "codex"
+	return &cp
 }
 
 func (s *Server) HandleQueryAccountQuota(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -91,13 +170,25 @@ func (s *Server) HandleQueryAccountQuota(w http.ResponseWriter, r *http.Request,
 	}
 	rawProvider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
 	agentID := strings.TrimSpace(r.URL.Query().Get("agentId"))
-	provider, extraEnv, _, statusCode, errMsg := s.resolveQuotaTarget(tc, rawProvider, agentID, false)
+	provider, resolvedAgentID, extraEnv, ag, statusCode, errMsg := s.resolveQuotaTarget(tc, rawProvider, agentID)
 	if statusCode != 0 {
 		writeErr(w, statusCode, errMsg)
 		return
 	}
 	forceRefresh := r.URL.Query().Get("refresh") == "1"
-	res, err := s.quota.Read(r.Context(), provider, agentID, extraEnv, forceRefresh)
+	var prepareEnv func(context.Context) (map[string]string, error)
+	if provider == "codex" && s.agentAuth != nil {
+		targetAgent := codexQuotaAgent(ag)
+		prepareEnv = func(ctx context.Context) (map[string]string, error) {
+			return s.agentAuth.QuotaEnv(ctx, tc, targetAgent)
+		}
+	} else {
+		sanitized := stripInternalEnv(extraEnv)
+		prepareEnv = func(context.Context) (map[string]string, error) {
+			return sanitized, nil
+		}
+	}
+	res, err := s.quota.ReadWithEnv(r.Context(), provider, resolvedAgentID, forceRefresh, prepareEnv)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "quota unavailable")
 		return
@@ -145,7 +236,7 @@ func (s *Server) HandleConsumeAccountQuotaResetCard(w http.ResponseWriter, r *ht
 		return
 	}
 	agentID := strings.TrimSpace(req.AgentID)
-	provider, extraEnv, _, statusCode, errMsg := s.resolveQuotaTarget(tc, req.Provider, agentID, agentID != "")
+	provider, resolvedAgentID, extraEnv, ag, statusCode, errMsg := s.resolveQuotaTarget(tc, req.Provider, agentID)
 	if statusCode != 0 {
 		writeErr(w, statusCode, errMsg)
 		return
@@ -154,7 +245,17 @@ func (s *Server) HandleConsumeAccountQuotaResetCard(w http.ResponseWriter, r *ht
 		writeErr(w, http.StatusBadRequest, quota.ErrUnsupportedResetCards.Error())
 		return
 	}
-	res, err := s.quota.ConsumeResetCard(r.Context(), provider, agentID, extraEnv, strings.TrimSpace(req.CardID))
+	if provider == "codex" && s.agentAuth != nil {
+		var err error
+		extraEnv, err = s.agentAuth.QuotaEnv(r.Context(), tc, codexQuotaAgent(ag))
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "quota unavailable")
+			return
+		}
+	} else {
+		extraEnv = stripInternalEnv(extraEnv)
+	}
+	res, err := s.quota.ConsumeResetCard(r.Context(), provider, resolvedAgentID, extraEnv, strings.TrimSpace(req.CardID))
 	if err != nil {
 		code := http.StatusServiceUnavailable
 		switch {

@@ -176,6 +176,8 @@ Key environment variables (all optional; CLI flags `--host`, `--port`, `--data-d
 
 With `shared-ro`, the host CLI renews shared OAuth logins. The server copies access tokens to separate member runtime directories and strips recognized refresh tokens. Static API keys are still shared. Enable this only for trusted members. Use `isolated` for personal logins.
 
+Codex admin, managed-account, and shared-member clients all renew through the host under a cross-process account lock (proactively renewing ahead of Codex CLI's 8-day refresh threshold). Chat, title, and side-question processes receive a `CODEX_HOME` projection without `refresh_token`; quota checks stage into a server-private directory and never write host credentials into non-admin tenant directories. Admin clients keep their original `HOME`, point `CODEX_SQLITE_HOME` directly at the canonical host directory (avoiding SQLite WAL symlinks), and preserve `AGENTS.md`, session history, and other non-secret state. Keep each credential directory used by im-xiaoming exclusive to it; do not share the same refresh token with terminals, IDEs, or other machines.
+
 If Kimi already rejected the old credentials, sign in once on the host after upgrading. CLIs that cannot renew during a quota check or session initialization may need a host login update. Existing member directories remain intact. New shared sessions use a separate HOME.
 
 ---

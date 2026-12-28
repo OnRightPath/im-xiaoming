@@ -44,7 +44,8 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 	identity := *tc
 	identity.WorkspaceRoot = dir
 	env := make(map[string]string)
-	if ag.Backend != "codex" {
+	isCodex := isCodexAgent(ag)
+	if !isCodex {
 		for k, value := range ag.Env {
 			env[k] = value
 		}
@@ -55,6 +56,7 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 	for k, value := range override {
 		env[k] = value
 	}
+	stripInternalAccountEnv(env)
 	env["BROWSER"] = "true"
 	env["NO_COLOR"] = "1"
 	env["TERM"] = "dumb"
@@ -65,13 +67,17 @@ func (s *AgentAuth) authCommand(ctx context.Context, tc *tenant.Context, ag *sto
 		delete(env, "XDG_CONFIG_HOME")
 		delete(env, "XDG_CACHE_HOME")
 		delete(env, "XDG_DATA_HOME")
+		delete(env, "CODEX_SQLITE_HOME")
 	}
 	policy := s.adapter.NonAdminAuthPolicy()
-	if _, err := s.adapter.syncSharedAuth(ctx, tc, ag, policy); err != nil {
-		cleanup()
-		return nil, nil, err
+	// Admin Codex auth operations own the host credential and already hold account.Lock.
+	if !tc.IsAdmin() || !isCodex {
+		if _, err := s.adapter.syncSharedAuth(ctx, tc, ag, policy); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		sharedEnv(tc, ag, policy, env)
 	}
-	sharedEnv(tc, ag, policy, env)
 	cmdEnv := identity.SubprocessEnv(env)
 	if s.adapter.sandbox != nil {
 		mounts := buildAgentSandboxMounts(tc, ag, policy)

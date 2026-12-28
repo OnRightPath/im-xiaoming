@@ -107,6 +107,14 @@ func (p *codexAuthPeer) call(method string, params any, result any) error {
 	}
 }
 
+func isDefaultCodexHome(home string) bool {
+	userHome, err := os.UserHomeDir()
+	if err != nil || userHome == "" {
+		return false
+	}
+	return canonicalPathWithParent(home) == canonicalPathWithParent(filepath.Join(userHome, ".codex"))
+}
+
 func (s *AgentAuth) openCodex(ctx context.Context, tc *tenant.Context, ag *store.AgentRecord) (*codexAuthPeer, error) {
 	home, err := s.validateCodexHome(tc, ag)
 	if err != nil {
@@ -123,7 +131,7 @@ func (s *AgentAuth) openCodex(ctx context.Context, tc *tenant.Context, ag *store
 		return nil, ErrAuthUnsupported
 	}
 	args := []string{"app-server", "--listen", "stdio://"}
-	if ag.AdminOnly || !tc.IsAdmin() {
+	if ag.AdminOnly || !tc.IsAdmin() || isManagedAccountPath(home) || !isDefaultCodexHome(home) {
 		args = append(args, "-c", `cli_auth_credentials_store="file"`)
 	}
 	env := map[string]string{"CODEX_HOME": home}

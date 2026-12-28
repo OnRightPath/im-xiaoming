@@ -85,7 +85,7 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authP
 	}
 
 	// Inject Codex environment cleanly while preserving strict non-admin isolation.
-	if req.Agent.Backend == "codex" {
+	if isCodexAgent(req.Agent) {
 		injectCodexEnv(req.Tenant, extraEnv, authPolicy)
 	}
 
@@ -298,6 +298,7 @@ func injectCodexEnv(tc *tenant.Context, env map[string]string, authPolicy string
 		authDir = codexHome
 	} else {
 		hostCodex := env["CODEX_HOME"]
+		delete(env, "CODEX_SQLITE_HOME")
 		tenantCodex := nonAdminCodexHome(tc)
 		safeTenantCodex := ""
 		if tenantCodex != "" && tc != nil && tc.RuntimeRoot != "" {

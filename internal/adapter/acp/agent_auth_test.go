@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"im-xiaoming/internal/adapter/account"
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
@@ -584,4 +585,61 @@ func TestAgentAuthAndInjectCodexEnv_BlocksNonAdminRuntimeSymlinkEscape(t *testin
 	gotHostAuth, err := os.ReadFile(filepath.Join(hostCodex, "auth.json"))
 	require.NoError(t, err)
 	require.Equal(t, hostAuth, string(gotHostAuth))
+}
+
+func TestAgentAuthCustomACPCodexNoDeadlockAndPreLockValidation(t *testing.T) {
+	dir := t.TempDir()
+	host := filepath.Join(dir, "codex-home")
+	require.NoError(t, os.MkdirAll(host, 0o700))
+
+	adp := NewAdapter(nil, nil)
+	s := NewAgentAuth(adp, filepath.Join(dir, "agent-accounts"), dir, nil)
+	t.Cleanup(s.Close)
+
+	admin := &tenant.Context{UserID: 1, Role: tenant.RoleAdmin, RuntimeRoot: filepath.Join(dir, "runtime-admin")}
+	bin := authFixture(t, "codex")
+	ag := &store.AgentRecord{
+		ID:      "custom-codex-acp",
+		Backend: "acp",
+		Command: "/usr/local/bin/codex-acp",
+		Enabled: true,
+		Env:     map[string]string{"CODEX_HOME": host, "CODEX_PATH": bin},
+	}
+
+	// Binding matches Codex canonical home (same as Backend: "codex").
+	require.Equal(t, "codex:"+canonicalAuthPath(host), s.binding(admin, ag))
+
+	// Status must not self-deadlock on account.Lock for custom ACP codex-acp agents.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st := s.Status(ctx, admin, ag)
+	require.Equal(t, "signedOut", st.State)
+	require.Len(t, st.Methods, 2)
+
+	// Calling authCommand directly while already holding account.Lock must also not deadlock.
+	unlock, err := account.Lock(context.Background(), "codex", ag.Env)
+	require.NoError(t, err)
+	defer unlock()
+	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), time.Second)
+	defer cmdCancel()
+	cmd, cleanup, err := s.authCommand(cmdCtx, admin, ag, "/bin/true", nil, map[string]string{"CODEX_HOME": host}, false)
+	require.NoError(t, err)
+	defer cleanup()
+	require.Contains(t, cmd.Env, "CODEX_HOME="+host)
+
+	// Invalid AdminOnly CODEX_HOME must be rejected BEFORE account.Lock so no bogus dir/lockfile is created.
+	bogusDir := filepath.Join(dir, "must-not-be-created")
+	badAdminOnly := &store.AgentRecord{
+		ID:        "team-bad",
+		Backend:   "codex",
+		AdminOnly: true,
+		Env:       map[string]string{"CODEX_HOME": bogusDir, "CODEX_PATH": bin},
+	}
+	badStatus := s.Status(context.Background(), admin, badAdminOnly)
+	require.Equal(t, "unknown", badStatus.State)
+	require.NoDirExists(t, bogusDir)
+
+	_, err = s.Logout(admin, badAdminOnly)
+	require.ErrorIs(t, err, ErrAuthUnsupported)
+	require.NoDirExists(t, bogusDir)
 }

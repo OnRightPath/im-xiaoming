@@ -3,16 +3,20 @@ package quota
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"im-xiaoming/internal/adapter/account"
 )
 
 func TestParseCodexRateLimitLine(t *testing.T) {
@@ -94,6 +98,7 @@ func TestInferProvider(t *testing.T) {
 	require.Equal(t, "minimax", InferProvider("custom-acp", "custom-acp-3c43383b", "MiniMax Code", "/home/u/.local/bin/mcode"))
 	require.Equal(t, "minimax", InferProvider("", "mcode", "", ""))
 	require.Equal(t, "codex", InferProvider("codex", "codex-d4c750f2", "Codex gmail", ""))
+	require.Equal(t, "codex", InferProvider("acp", "custom-1", "Custom", "/usr/local/bin/codex-acp"))
 	require.Equal(t, "antigravity", InferProvider("", "agy", "", ""))
 	require.Equal(t, "kimi", InferProvider("", "kimi", "", ""))
 }
@@ -433,4 +438,188 @@ func TestMiniMaxQuotaPaginationTracksRawCount(t *testing.T) {
 	require.NotNil(t, res.ResetCards)
 	require.Len(t, res.ResetCards.Cards, 95)
 	require.Equal(t, 125, res.ResetCards.AvailableCount)
+}
+
+func TestMergeEnvStripsInternalMarkers(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		account.HostCodexHomeEnv + "=/host/codex",
+		account.CodexProjectedEnv + "=1",
+		"CODEX_HOME=/old/codex",
+	}
+	merged := mergeEnv(base, map[string]string{
+		"CODEX_HOME":              "/projected/codex",
+		account.HostCodexHomeEnv:  "/host/codex-override",
+		account.CodexProjectedEnv: "1",
+		"EXTRA_KEY":               "ok",
+	})
+	require.Contains(t, merged, "PATH=/usr/bin")
+	require.Contains(t, merged, "CODEX_HOME=/projected/codex")
+	require.Contains(t, merged, "EXTRA_KEY=ok")
+	for _, kv := range merged {
+		require.NotContains(t, kv, account.HostCodexHomeEnv+"=")
+		require.NotContains(t, kv, account.CodexProjectedEnv+"=")
+		require.NotEqual(t, "CODEX_HOME=/old/codex", kv)
+	}
+
+	// Internal markers in base are stripped even when overrides is empty.
+	stripped := mergeEnv(base, nil)
+	for _, kv := range stripped {
+		require.NotContains(t, kv, account.HostCodexHomeEnv+"=")
+		require.NotContains(t, kv, account.CodexProjectedEnv+"=")
+	}
+}
+
+func TestReader_ReadWithEnvLazyOnCacheMissAndSingleflight(t *testing.T) {
+	r := NewReader()
+	var prepCalls atomic.Int32
+	var probeCalls atomic.Int32
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+
+	r.probeFunc = func(_ context.Context, _ string, env map[string]string) (Result, error) {
+		n := probeCalls.Add(1)
+		if n == 1 {
+			close(probeStarted)
+			<-releaseProbe
+		}
+		require.Equal(t, "/projected/codex", env["CODEX_HOME"])
+		return Result{Groups: []Group{{FiveHour: &Window{Remaining: 85}}}}, nil
+	}
+
+	prepare := func(context.Context) (map[string]string, error) {
+		prepCalls.Add(1)
+		return map[string]string{"CODEX_HOME": "/projected/codex"}, nil
+	}
+
+	// Unsupported provider fails before calling prepareEnv.
+	_, err := r.ReadWithEnv(context.Background(), "unknown", "u1", false, prepare)
+	require.Error(t, err)
+	require.Equal(t, int32(0), prepCalls.Load())
+
+	// Concurrent cold requests coalesce into a single prepareEnv + probe call.
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, errs[0] = r.ReadWithEnv(context.Background(), "codex", "codex-lazy", false, prepare)
+	}()
+	<-probeStarted
+	for i := 1; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = r.ReadWithEnv(context.Background(), "codex", "codex-lazy", false, prepare)
+		}(i)
+	}
+	time.Sleep(25 * time.Millisecond)
+	close(releaseProbe)
+	wg.Wait()
+	for _, e := range errs {
+		require.NoError(t, e)
+	}
+	require.Equal(t, int32(1), prepCalls.Load())
+	require.Equal(t, int32(1), probeCalls.Load())
+
+	// Cache hits must NEVER re-invoke prepareEnv.
+	for i := 0; i < 3; i++ {
+		res, err := r.ReadWithEnv(context.Background(), "codex", "codex-lazy", false, prepare)
+		require.NoError(t, err)
+		require.InDelta(t, 85.0, res.Groups[0].FiveHour.Remaining, 1e-6)
+	}
+	require.Equal(t, int32(1), prepCalls.Load())
+	require.Equal(t, int32(1), probeCalls.Load())
+
+	// Forced refresh invokes prepareEnv and probe again.
+	_, err = r.ReadWithEnv(context.Background(), "codex", "codex-lazy", true, prepare)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), prepCalls.Load())
+	require.Equal(t, int32(2), probeCalls.Load())
+
+	// Failed prepareEnv is not cached; subsequent attempt retries and succeeds.
+	prepErr := errors.New("prepare failed")
+	_, err = r.ReadWithEnv(context.Background(), "codex", "codex-err", false, func(context.Context) (map[string]string, error) {
+		return nil, prepErr
+	})
+	require.ErrorIs(t, err, prepErr)
+	res, err := r.ReadWithEnv(context.Background(), "codex", "codex-err", false, prepare)
+	require.NoError(t, err)
+	require.InDelta(t, 85.0, res.Groups[0].FiveHour.Remaining, 1e-6)
+}
+
+func TestReader_ProjectedCodexSkipsHostLockWhileUnprojectedLocks(t *testing.T) {
+	root := t.TempDir()
+	hostDir := filepath.Join(root, "host-codex")
+	projectedDir := filepath.Join(root, "projected-codex")
+	require.NoError(t, os.MkdirAll(hostDir, 0o700))
+	require.NoError(t, os.MkdirAll(projectedDir, 0o700))
+
+	fakeCodex := filepath.Join(root, "fake-codex.sh")
+	script := `#!/bin/sh
+if [ -n "${IM_XIAOMING_HOST_CODEX_HOME:-}" ] || [ -n "${IM_XIAOMING_CODEX_PROJECTED:-}" ]; then
+  exit 3
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *"account/rateLimits/read"*)
+      printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":20,"resetsAt":1764900000,"windowDurationMins":300}}}}'
+      exit 0
+      ;;
+    *"account/rateLimitResetCredit/consume"*)
+      printf '%s\n' '{"id":2,"result":{"outcome":"reset"}}'
+      exit 0
+      ;;
+  esac
+done
+`
+	require.NoError(t, os.WriteFile(fakeCodex, []byte(script), 0o755))
+	t.Setenv("CODEX_PATH", fakeCodex)
+
+	// Hold the host account.Lock to simulate a concurrent host token refresh / chat startup.
+	unlock, err := account.Lock(context.Background(), "codex", map[string]string{"CODEX_HOME": hostDir})
+	require.NoError(t, err)
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			unlock()
+		}
+	}()
+
+	reader := NewReader()
+	projectedEnv := map[string]string{
+		"CODEX_HOME":              projectedDir,
+		account.HostCodexHomeEnv:  hostDir,
+		account.CodexProjectedEnv: "1",
+	}
+
+	// Projected Read must NOT block on the held host account.Lock.
+	ctxRead, cancelRead := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelRead()
+	res, err := reader.Read(ctxRead, "codex", "codex-proj", projectedEnv, true)
+	require.NoError(t, err)
+	require.Len(t, res.Groups, 1)
+	require.InDelta(t, 80.0, res.Groups[0].FiveHour.Remaining, 1e-6)
+
+	// Projected ConsumeResetCard must also NOT block on the held host account.Lock.
+	ctxConsume, cancelConsume := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelConsume()
+	consumed, err := reader.ConsumeResetCard(ctxConsume, "codex", "codex-proj", projectedEnv, "card-1")
+	require.NoError(t, err)
+	require.Equal(t, "reset", consumed.Outcome)
+	require.NotNil(t, consumed.Quota)
+
+	// Unprojected direct Codex Read MUST still serialize on host account.Lock.
+	ctxDirect, cancelDirect := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancelDirect()
+	_, err = reader.Read(ctxDirect, "codex", "codex-direct", map[string]string{"CODEX_HOME": hostDir}, true)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// Releasing host account.Lock allows the in-flight unprojected Codex Read to complete cleanly.
+	unlock()
+	unlocked = true
+	resDirect, err := reader.Read(context.Background(), "codex", "codex-direct", map[string]string{"CODEX_HOME": hostDir}, false)
+	require.NoError(t, err)
+	require.Len(t, resDirect.Groups, 1)
+	require.InDelta(t, 80.0, resDirect.Groups[0].FiveHour.Remaining, 1e-6)
 }

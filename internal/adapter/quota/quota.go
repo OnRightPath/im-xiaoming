@@ -132,7 +132,7 @@ func InferProvider(provider, agentID, agentName, command string) string {
 	name := strings.ToLower(strings.TrimSpace(agentName))
 	cmdBase := strings.ToLower(filepath.Base(strings.TrimSpace(command)))
 	switch {
-	case strings.Contains(id, "codex") || strings.Contains(name, "codex") || cmdBase == "codex":
+	case strings.Contains(id, "codex") || strings.Contains(name, "codex") || strings.Contains(cmdBase, "codex"):
 		return "codex"
 	case strings.Contains(id, "antigravity") || id == "agy" || strings.Contains(name, "antigravity") || cmdBase == "agy":
 		return "antigravity"
@@ -235,6 +235,25 @@ func (r *Reader) Invalidate(agentID string) {
 // Read returns the cached or freshly probed 5h/7d quota for provider.
 // extraEnv optionally supplies agent-specific environment overrides (e.g. CODEX_HOME).
 func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv map[string]string, forceRefresh bool) (Result, error) {
+	var prepareEnv func(context.Context) (map[string]string, error)
+	if len(extraEnv) > 0 {
+		envCopy := maps.Clone(extraEnv)
+		prepareEnv = func(context.Context) (map[string]string, error) {
+			return envCopy, nil
+		}
+	}
+	return r.ReadWithEnv(ctx, provider, agentID, forceRefresh, prepareEnv)
+}
+
+// ReadWithEnv returns the cached or freshly probed 5h/7d quota for provider.
+// prepareEnv is invoked lazily only when a fresh probe starts (cache miss or forceRefresh),
+// avoiding disk I/O and host account locking on cache hits and coalesced in-flight requests.
+func (r *Reader) ReadWithEnv(
+	ctx context.Context,
+	provider, agentID string,
+	forceRefresh bool,
+	prepareEnv func(context.Context) (map[string]string, error),
+) (Result, error) {
 	prov := strings.ToLower(strings.TrimSpace(provider))
 	if !SupportedProvider(prov) {
 		return Result{}, fmt.Errorf("unsupported quota provider %q", provider)
@@ -275,29 +294,28 @@ func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv ma
 	probeFn := r.probeFunc
 	r.mu.Unlock()
 
-	envCopy := maps.Clone(extraEnv)
 	go func() {
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 
-		var res Result
-		var err error
-		if probeFn != nil {
-			res, err = probeFn(probeCtx, prov, envCopy)
-		} else if unlock, lockErr := account.Lock(probeCtx, prov, envCopy); lockErr != nil {
-			err = lockErr
-		} else {
-			switch prov {
-			case "codex":
-				res, err = readCodexQuota(probeCtx, envCopy)
-			case "antigravity":
-				res, err = readAntigravityQuota(probeCtx)
-			case "kimi":
-				res, err = readKimiQuota(probeCtx)
-			case "minimax":
-				res, err = readMiniMaxQuota(probeCtx, envCopy)
+		var (
+			res     Result
+			err     error
+			envCopy map[string]string
+		)
+		if prepareEnv != nil {
+			var prepEnv map[string]string
+			prepEnv, err = prepareEnv(probeCtx)
+			if err == nil {
+				envCopy = maps.Clone(prepEnv)
 			}
-			unlock()
+		}
+		if err == nil {
+			if probeFn != nil {
+				res, err = probeFn(probeCtx, prov, envCopy)
+			} else {
+				res, err = probeProvider(probeCtx, prov, envCopy)
+			}
 		}
 
 		r.mu.Lock()
@@ -320,6 +338,30 @@ func (r *Reader) Read(ctx context.Context, provider, agentID string, extraEnv ma
 		return cloneResult(call.result), call.err
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
+	}
+}
+
+func probeProvider(ctx context.Context, prov string, env map[string]string) (Result, error) {
+	// Projected Codex envs are refresh-token-free copies already prepared under account.Lock;
+	// skip holding the host lock across the slow network RPC so concurrent logins/chats are not stalled.
+	if prov != "codex" || !account.IsProjectedCodex(env) {
+		unlock, err := account.Lock(ctx, prov, env)
+		if err != nil {
+			return Result{}, err
+		}
+		defer unlock()
+	}
+	switch prov {
+	case "codex":
+		return readCodexQuota(ctx, env)
+	case "antigravity":
+		return readAntigravityQuota(ctx)
+	case "kimi":
+		return readKimiQuota(ctx)
+	case "minimax":
+		return readMiniMaxQuota(ctx, env)
+	default:
+		return Result{}, fmt.Errorf("unsupported quota provider %q", prov)
 	}
 }
 
@@ -351,18 +393,24 @@ func (r *Reader) ConsumeResetCard(ctx context.Context, provider, agentID string,
 	opCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	unlock, err := account.Lock(opCtx, prov, extraEnv)
-	if err != nil {
-		return ConsumeResult{}, err
-	}
-	var out ConsumeResult
-	switch prov {
-	case "codex":
-		out, err = consumeCodexResetCard(opCtx, extraEnv, strings.TrimSpace(cardID))
-	case "minimax":
-		out, err = consumeMiniMaxResetCard(opCtx, extraEnv, strings.TrimSpace(cardID))
-	}
-	unlock()
+	envCopy := maps.Clone(extraEnv)
+	out, err := func() (ConsumeResult, error) {
+		if prov != "codex" || !account.IsProjectedCodex(envCopy) {
+			unlock, lockErr := account.Lock(opCtx, prov, envCopy)
+			if lockErr != nil {
+				return ConsumeResult{}, lockErr
+			}
+			defer unlock()
+		}
+		switch prov {
+		case "codex":
+			return consumeCodexResetCard(opCtx, envCopy, strings.TrimSpace(cardID))
+		case "minimax":
+			return consumeMiniMaxResetCard(opCtx, envCopy, strings.TrimSpace(cardID))
+		default:
+			return ConsumeResult{}, ErrUnsupportedResetCards
+		}
+	}()
 	if err != nil {
 		return ConsumeResult{}, err
 	}
@@ -372,7 +420,7 @@ func (r *Reader) ConsumeResetCard(ctx context.Context, provider, agentID string,
 	r.bumpKeyGenLocked(cacheKey)
 	r.mu.Unlock()
 
-	if refreshed, readErr := r.Read(ctx, prov, agentID, extraEnv, true); readErr == nil {
+	if refreshed, readErr := r.Read(ctx, prov, agentID, envCopy, true); readErr == nil {
 		out.Quota = &refreshed
 	}
 	return out, nil
@@ -425,19 +473,19 @@ func resolveBinary(envKey string, names []string) string {
 }
 
 func mergeEnv(base []string, overrides map[string]string) []string {
-	if len(overrides) == 0 {
-		return base
-	}
 	out := make([]string, 0, len(base)+len(overrides))
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
+		if account.IsInternalEnv(k) {
+			continue
+		}
 		if _, replaced := overrides[k]; replaced {
 			continue
 		}
 		out = append(out, kv)
 	}
 	for k, v := range overrides {
-		if k != "" {
+		if k != "" && !account.IsInternalEnv(k) {
 			out = append(out, k+"="+v)
 		}
 	}
