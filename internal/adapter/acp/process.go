@@ -221,6 +221,7 @@ func (c *connClient) initialize(ctx context.Context, req actor.RunRequest, caps 
 		return nil, fmt.Errorf("acp init %s: %w (%s)", req.Agent.ID, err, strings.TrimSpace(c.stderrBuf.String()))
 	}
 	c.supportsClose = initResp.AgentCapabilities.SessionCapabilities.Close != nil
+	c.supportsResume = c.guest == nil && initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 	c.supportsLoad = c.guest == nil && initResp.AgentCapabilities.LoadSession
 	c.mcpCapHTTP = initResp.AgentCapabilities.McpCapabilities.Http
 	c.mcpCapSSE = initResp.AgentCapabilities.McpCapabilities.Sse
