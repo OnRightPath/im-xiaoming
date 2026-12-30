@@ -125,17 +125,39 @@ func TestACPHelperProcess(t *testing.T) {
 				})
 				continue
 			}
+			caps := map[string]any{
+				"loadSession": mode == "config-reject" || mode == "resume-over-load" || mode == "resume-fallback-load" || mode == "load-disconnect" || mode == "resume-disconnect",
+			}
+			if mode == "resume-over-load" || mode == "resume-fallback-load" || mode == "resume-disconnect" {
+				caps["sessionCapabilities"] = map[string]any{"resume": map[string]any{}}
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result": map[string]any{
-					"protocolVersion": sdk.ProtocolVersionNumber,
-					"agentCapabilities": map[string]any{
-						"loadSession": mode == "config-reject",
-					},
+					"protocolVersion":   sdk.ProtocolVersionNumber,
+					"agentCapabilities": caps,
 				},
 			})
+		case "session/resume":
+			if mode == "resume-disconnect" {
+				os.Exit(1)
+			}
+			if mode == "resume-fallback-load" {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error":   map[string]any{"code": -32002, "message": "session not in process"},
+				})
+				continue
+			}
+			curModel = "model-b"
+			curEffort = "high"
+			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"configOptions": makeConfigOptions()}})
 		case "session/load":
+			if mode == "resume-over-load" || mode == "load-disconnect" || mode == "resume-disconnect" {
+				os.Exit(1)
+			}
 			curModel = "model-b"
 			curEffort = "high"
 			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"configOptions": makeConfigOptions()}})
@@ -1371,4 +1393,64 @@ func TestAgyPermissionDeniedInEndTurn(t *testing.T) {
 	req.Prompt = "The message you quoted is:"
 	_, err = a.RunTurn(ctx, req)
 	require.NoError(t, err)
+}
+
+func TestACPPrefersResumeSessionOverLoadSession(t *testing.T) {
+	a := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	defer a.CloseAll()
+	tc := testAdminTenant(t)
+	ag := helperAgentRecord("session-resume", "resume-over-load")
+	req := actor.RunRequest{Tenant: tc, Agent: ag, ThreadID: "th-resume", ACPSessionID: "resumed-1"}
+	c, err := a.spawnConn(context.Background(), req)
+	require.NoError(t, err)
+	defer c.close()
+	require.True(t, c.supportsResume)
+	require.True(t, c.supportsLoad)
+
+	sid, fresh, err := c.ensureSession(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, fresh)
+	require.Equal(t, "resumed-1", sid)
+	_, model, effort := c.appliedConfig()
+	require.Equal(t, "model-b", model)
+	require.Equal(t, "high", effort)
+	require.True(t, c.isAlive())
+}
+
+func TestACPResumeFallsBackToLoadWhenConnectionAlive(t *testing.T) {
+	a := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	defer a.CloseAll()
+	tc := testAdminTenant(t)
+	ag := helperAgentRecord("session-resume-fallback", "resume-fallback-load")
+	req := actor.RunRequest{Tenant: tc, Agent: ag, ThreadID: "th-fallback", ACPSessionID: "loaded-2"}
+	c, err := a.spawnConn(context.Background(), req)
+	require.NoError(t, err)
+	defer c.close()
+
+	sid, fresh, err := c.ensureSession(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, fresh)
+	require.Equal(t, "loaded-2", sid)
+	_, model, effort := c.appliedConfig()
+	require.Equal(t, "model-b", model)
+	require.Equal(t, "high", effort)
+}
+
+func TestACPSessionRestoreFailsFastWhenPeerDisconnects(t *testing.T) {
+	for _, mode := range []string{"load-disconnect", "resume-disconnect"} {
+		t.Run(mode, func(t *testing.T) {
+			a := NewAdapter(nil, sandbox.NewEngine(sandbox.ModeDisabled, true))
+			defer a.CloseAll()
+			tc := testAdminTenant(t)
+			ag := helperAgentRecord("session-"+mode, mode)
+			req := actor.RunRequest{Tenant: tc, Agent: ag, ThreadID: "th-" + mode, ACPSessionID: "dead-sess"}
+			c, err := a.spawnConn(context.Background(), req)
+			require.NoError(t, err)
+			defer c.close()
+
+			_, _, err = c.ensureSession(context.Background(), req)
+			require.Error(t, err)
+			require.False(t, c.isAlive())
+		})
+	}
 }

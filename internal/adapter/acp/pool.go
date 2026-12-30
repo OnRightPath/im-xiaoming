@@ -301,14 +301,34 @@ func (c *connClient) ensureSession(ctx context.Context, req actor.RunRequest) (s
 	if !isProbe(req) {
 		mcps = c.sessionMCPServers()
 	}
-	if req.ACPSessionID != "" && c.supportsLoad {
-		if resp, err := c.rpc.LoadSession(ctx, sdk.LoadSessionRequest{SessionId: sdk.SessionId(req.ACPSessionID), Cwd: c.cwd, McpServers: mcps}); err == nil {
+	if req.ACPSessionID != "" && c.supportsResume {
+		resp, err := c.rpc.ResumeSession(ctx, sdk.ResumeSessionRequest{SessionId: sdk.SessionId(req.ACPSessionID), Cwd: c.cwd, McpServers: mcps})
+		if err == nil {
 			c.installSession(req.ACPSessionID, resp.Modes, resp.ConfigOptions, true)
 			c.owners[req.ACPSessionID] = req.ThreadID
 			return req.ACPSessionID, false, nil
 		}
 		if ctx.Err() != nil {
 			return "", false, ctx.Err()
+		}
+		if !c.isAlive() {
+			return "", false, err
+		}
+		c.bindNative(req)
+		mcps = c.sessionMCPServers()
+	}
+	if req.ACPSessionID != "" && c.supportsLoad {
+		resp, err := c.rpc.LoadSession(ctx, sdk.LoadSessionRequest{SessionId: sdk.SessionId(req.ACPSessionID), Cwd: c.cwd, McpServers: mcps})
+		if err == nil {
+			c.installSession(req.ACPSessionID, resp.Modes, resp.ConfigOptions, true)
+			c.owners[req.ACPSessionID] = req.ThreadID
+			return req.ACPSessionID, false, nil
+		}
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		if !c.isAlive() {
+			return "", false, err
 		}
 		c.bindNative(req)
 		mcps = c.sessionMCPServers()

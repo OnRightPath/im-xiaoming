@@ -88,6 +88,7 @@ type connClient struct {
 	rpc                   *sdk.ClientSideConnection
 	nativeToken           string
 	sandboxed             bool
+	supportsResume        bool
 	supportsLoad          bool
 	mcpCapHTTP            bool
 	mcpCapSSE             bool
