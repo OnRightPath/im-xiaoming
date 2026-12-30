@@ -15,6 +15,7 @@ import (
 	"im-xiaoming/internal/adapter/docx"
 	"im-xiaoming/internal/adapter/preview"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/store"
 )
@@ -175,7 +176,7 @@ func (s *Server) resolveReadableFileTarget(tc *tenant.Context, wsID, rawPath str
 
 // threadReferencedPaths collects workspace-relative paths explicitly referenced by
 // a shared thread's non-isolated turns or snapshots (for thread-only shares).
-func threadReferencedPaths(st *projection.TenantState, threadID, wsRoot string) map[string]bool {
+func threadReferencedPaths(st *projection.TenantState, ownerID int64, threadID, wsRoot string) map[string]bool {
 	allowed := map[string]bool{}
 	if st == nil || threadID == "" {
 		return allowed
@@ -203,14 +204,40 @@ func threadReferencedPaths(st *projection.TenantState, threadID, wsRoot string) 
 		if !targets.Native() {
 			continue
 		}
+		// Only the owner's explicit references in this round can publish a
+		// read-only attachment. Never derive a grant from a collaborator's text.
+		mentioned := map[string]bool{}
+		var sender int64
 		for _, t := range round {
 			if t == nil {
+				continue
+			}
+			if t.Role == "user" {
+				sender = t.SenderUserID
+				if sender != ownerID {
+					continue
+				}
+				for _, word := range strings.Fields(t.Content) {
+					mentioned[strings.Trim(word, "。，,()（）[]<>\x60\"'")] = true
+				}
+				continue
+			}
+			// A collaborator's relative path can refer to a different sandbox.
+			// It cannot grant access to a matching name in the owner's directory.
+			actor := t.TriggeredByUserID
+			if actor == 0 {
+				actor = sender
+			}
+			if actor != 0 && actor != ownerID {
 				continue
 			}
 			for _, tv := range t.Tools {
 				if tv.ActionContext != nil {
 					for _, ap := range tv.ActionContext.Paths {
-						addPath(ap.Path)
+						// A tool inspecting an existing file does not publish it.
+						if ap.Write || mentioned[ap.Path] || mentioned[filepath.Join(wsRoot, ap.Path)] {
+							addPath(ap.Path)
+						}
 					}
 				}
 			}
@@ -225,8 +252,8 @@ func threadReferencedPaths(st *projection.TenantState, threadID, wsRoot string) 
 }
 
 // resolveReadableFileTargetForOwner authorizes a file path for own or cross-tenant reads.
-// For thread-only shares (workspace NOT shared), ONLY paths explicitly referenced by the
-// shared thread's turns/snapshots are authorized, and readOnly is always true.
+// A thread-only share permits read-only access to owner outputs and files
+// both named by the owner and referenced by a tool in that round.
 func (s *Server) resolveReadableFileTargetForOwner(tc *tenant.Context, ownerUserID int64, wsID, threadID, rawPath string) (string, string, string, bool, error) {
 	if ownerUserID == 0 || ownerUserID == tc.UserID {
 		safeRoot, relInside, displayPath, err := s.resolveReadableFileTarget(tc, wsID, rawPath)
@@ -313,8 +340,8 @@ func (s *Server) resolveReadableFileTargetForOwner(tc *tenant.Context, ownerUser
 	if !ok {
 		return "", "", "", true, tenant.ErrForbidden
 	}
-	ownerDir, err := ownerTC.ResolveWorkspacePath(ownerWS.Path)
-	if err != nil {
+	ownerDir, canShare, _ := share.CanShareWorkspace(ownerTC, ownerWS)
+	if !canShare {
 		return "", "", "", true, tenant.ErrForbidden
 	}
 	relReq := p
@@ -335,7 +362,7 @@ func (s *Server) resolveReadableFileTargetForOwner(tc *tenant.Context, ownerUser
 		return "", "", "", true, relErr
 	}
 	slashRel := filepath.ToSlash(filepath.Clean(relInside))
-	allowed := threadReferencedPaths(ownerSt, th.ID, canonRoot)
+	allowed := threadReferencedPaths(ownerSt, ownerUserID, th.ID, canonRoot)
 	if !allowed[slashRel] {
 		return "", "", "", true, tenant.ErrForbidden
 	}

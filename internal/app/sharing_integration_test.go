@@ -35,8 +35,10 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	cfg.WorkspaceBaseDir = filepath.Join(dataDir, "workspaces")
 	cfg.BootstrapAdmin = "alice"
 	cfg.BootstrapPass = "alice-pass-123"
-	cfg.SandboxMode = sandbox.ModeDisabled
-	cfg.AllowUnsandboxedNonAdmin = true
+	cfg.SandboxMode = sandbox.ModeStrict
+	if !sandbox.NewEngine(sandbox.ModeStrict, false).CanIsolate() {
+		t.Skip("cross-tenant execution requires bwrap")
+	}
 	cfg.StudioAgentBin = studioBin
 
 	c, err := app.Build(cfg)
@@ -166,7 +168,7 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, err = c.Journal.AppendForUser(aliceID, journal.EventTurnToolEvent, wsID, sharedThreadID, "a-ref", "studio-pilot", projection.ToolEvent{
-		ToolCallID: "tc-1", Title: "Read plan.md", Kind: "read", Status: "completed",
+		ToolCallID: "tc-1", Title: "Read plan.md", Kind: "read", Status: "completed", RawInput: "private input", RawOutput: "private output",
 		ActionContext: &projection.ToolActionContext{
 			Paths: []projection.ToolActionPath{{Path: "plan.md"}},
 		},
@@ -285,6 +287,8 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	// - thread.update -> 403
 	resp, _ = cmd(bobTok, "thread.update", map[string]any{"ownerUserId": aliceID, "threadId": sharedThreadID, "title": "hacked"})
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp, _ = cmd(bobTok, "thread.title.generate", map[string]any{"ownerUserId": aliceID, "threadId": sharedThreadID})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 	// - /api/query/files (workspace not shared) -> 403
 	resp, _ = reqJSON(bobTok, http.MethodGet, "/api/query/files?workspaceId="+wsID+"&ownerUserId="+strconv.FormatInt(aliceID, 10), nil)
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
@@ -303,6 +307,9 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	resp, toolRes := reqJSON(bobTok, http.MethodGet, "/api/query/thread/tool?ownerUserId="+strconv.FormatInt(aliceID, 10)+"&threadId="+sharedThreadID+"&toolCallId=tc-1", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "tc-1", toolRes["tool"].(map[string]any)["toolCallId"])
+	for _, field := range []string{"rawInput", "rawOutput", "actionContext", "hasDetails"} {
+		require.NotContains(t, toolRes["tool"], field)
+	}
 
 	// 5. View-only Bob CAN use POST /api/btw/ask (SSE) with zero journal pollution!
 	btwBody, _ := json.Marshal(map[string]any{
@@ -409,6 +416,10 @@ func TestFamilySharing_EndToEndIntegration(t *testing.T) {
 	_ = waitBobEvent("relayed turn.completed for @studio-pilot", func(ev journal.Event) bool {
 		return ev.Kind == journal.EventTurnCompleted && ev.OwnerUserID == aliceID && ev.ThreadID == sharedThreadID
 	})
+
+	resp, titleRes := cmd(bobTok, "thread.title.generate", map[string]any{"ownerUserId": aliceID, "threadId": sharedThreadID})
+	require.Equal(t, http.StatusOK, resp.StatusCode, "%v", titleRes)
+	require.NotEmpty(t, titleRes["title"])
 
 	// Bob creates a new thread inside Alice's collaborative workspace -> createdByUserId == bobID.
 	resp, bobNewTh := cmd(bobTok, "thread.create", map[string]any{

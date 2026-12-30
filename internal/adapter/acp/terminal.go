@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"im-xiaoming/internal/kernel/sandbox"
+
 	sdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 )
@@ -210,14 +212,15 @@ func (c *connClient) CreateTerminal(_ context.Context, req sdk.CreateTerminalReq
 	cmdArgs := req.Args
 	cmdDir := dir
 	cmdEnv := c.tc.SubprocessEnv(nil)
-	if c.adapter != nil && c.adapter.sandbox != nil {
-		if !c.tc.IsAdmin() {
-			spec, err := c.adapter.sandbox.WrapCommand(c.tc, dir, cmdBin, cmdArgs, nil)
-			if err != nil {
-				return sdk.CreateTerminalResponse{}, err
-			}
-			cmdBin, cmdArgs, cmdDir, cmdEnv = spec.Binary, spec.Args, spec.Dir, spec.Env
+	if c.tc.ScopedWorkspaceRoot != "" && (c.adapter == nil || c.adapter.sandbox == nil) {
+		return sdk.CreateTerminalResponse{}, sandbox.ErrSandboxUnavailable
+	}
+	if !c.tc.DirectAdmin() && c.adapter != nil && c.adapter.sandbox != nil {
+		spec, err := c.adapter.sandbox.WrapCommand(c.tc, dir, cmdBin, cmdArgs, nil)
+		if err != nil {
+			return sdk.CreateTerminalResponse{}, err
 		}
+		cmdBin, cmdArgs, cmdDir, cmdEnv = spec.Binary, spec.Args, spec.Dir, spec.Env
 	}
 
 	limit := maxTerminalOutputBytes

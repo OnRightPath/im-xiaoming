@@ -72,10 +72,6 @@ const canShareActiveThreadWorkspace = computed(() => {
   const meta = activeThreadWsShareMeta.value
   return meta ? meta.canShare : true
 })
-const activeThreadWorkspaceAlreadyShared = computed(() =>
-  Boolean(activeThreadWsShareMeta.value?.isShared),
-)
-
 function toggleSharePop() {
   if (!studio.activeThread) return
   sharePopOpen.value = !sharePopOpen.value
@@ -543,7 +539,6 @@ function toggleLens(id: CanvasLens) {
             :workspace-id="studio.activeThread.workspaceId"
             :workspace-name="currentThreadWorkspace?.name"
             :can-share-workspace="canShareActiveThreadWorkspace"
-            :workspace-already-shared="activeThreadWorkspaceAlreadyShared"
             @close="mobileShareExpanded = false; mobileMoreOpen = false"
             @fork="mobileMoreOpen = false; forkFromSharePopover()"
           />
@@ -800,7 +795,6 @@ function toggleLens(id: CanvasLens) {
         :workspace-id="studio.activeThread.workspaceId"
         :workspace-name="currentThreadWorkspace?.name"
         :can-share-workspace="canShareActiveThreadWorkspace"
-        :workspace-already-shared="activeThreadWorkspaceAlreadyShared"
         @close="sharePopOpen = false"
         @fork="forkFromSharePopover"
       />

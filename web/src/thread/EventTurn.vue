@@ -76,11 +76,15 @@ const isPeerUserMsg = computed(() =>
 async function forkFromHere() {
   const th = studio.activeThread
   if (th && !studio.isOwnThread(th) && th.ownerUserId) {
-    await studio.forkSharedThread({
-      ownerUserId: th.ownerUserId,
-      threadId: th.id,
-      upToTurnId: props.turn.id,
-    })
+    try {
+      await studio.forkSharedThread({
+        ownerUserId: th.ownerUserId,
+        threadId: th.id,
+        upToTurnId: props.turn.id,
+      })
+    } catch (e) {
+      studio.setError(e instanceof Error && e.message ? e.message : tr('复制对话失败'))
+    }
     return
   }
   await studio.forkThread(props.turn.id)
@@ -461,7 +465,7 @@ onBeforeUnmount(() => {
         :owner-user-id="studio.activeOwnerUserId"
         :shared="studio.isActiveThreadShared"
         :triggered-by-name="studio.isActiveThreadShared ? (perm.triggeredByName || turn.triggeredByName) : undefined"
-        :read-only="isReadOnly"
+        :read-only="isReadOnly || (!isOwnThread && (perm.triggeredByUserId || turn.triggeredByUserId) !== auth.user?.id)"
       />
 
       <template v-for="(wb, wIdx) in layout.promotedWhiteboards" :key="`pwb-${wIdx}`">

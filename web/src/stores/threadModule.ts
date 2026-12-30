@@ -18,7 +18,6 @@ export interface ThreadModuleDeps {
   sharedThreads: ComputedRef<SharedThreadView[]>
   sharedWorkspaceByKey: ComputedRef<Record<string, SharedWorkspaceView>>
   isOwnThread: (t: ThreadView | null | undefined) => boolean
-  isThreadActivelyShared: (t: ThreadView | null | undefined) => boolean
   onOwnThreadCreated?: (threadId: string, workspaceId: string) => void
   isSharedThreadUnreviewed: (t: ThreadView) => boolean
   markSharedThreadReviewed: (threadId: string, seqOverride?: number) => void
@@ -101,7 +100,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   const pendingSends = new Set<string>()
   const poppedQueueIds = new Set<string>()
   let retry: { threadId: string; content: string; interrupt: boolean; clientId: string } | undefined
-  let loadingHistory: { threadId: string; deleted: Set<string>; events: JournalEvent[] } | undefined
+  let loadingHistory: { threadId: string; ownerUserId?: number; deleted: Set<string>; events: JournalEvent[] } | undefined
   const MAX_CACHED_THREADS = 16
   const threadCacheOrder: string[] = []
   const loadingThreadId = ref('')
@@ -131,7 +130,8 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   // An already-running turn may have no local row until the first GET returns.
   // Keep delta boundaries so the response cursor can fall inside a frame.
   function trackHistoryEvent(ev: JournalEvent) {
-    if (loadingHistory && ev.threadId === loadingHistory.threadId && ev.turnId &&
+    const owner = ev.ownerUserId && ev.ownerUserId !== deps.getCurrentUser()?.id ? ev.ownerUserId : undefined
+    if (loadingHistory && owner === loadingHistory.ownerUserId && ev.threadId === loadingHistory.threadId && ev.turnId &&
         (ev.kind.startsWith('turn.') || ev.kind === 'snapshot.created')) {
       loadingHistory.events.push(ev)
     }
@@ -144,7 +144,8 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       if (activeThreadId.value === tid) activeThreadId.value = ''
       delete earlierCursor.value[tid]
     }
-    trackHistoryEvent(ev)
+    // Shared text is tracked before frame coalescing, preserving its exact cursor.
+    if (!ev.ownerUserId || (ev.kind !== 'turn.text_delta' && ev.kind !== 'turn.thought_delta')) trackHistoryEvent(ev)
     // Only an in-flight read can reintroduce a deleted turn. Retain its IDs
     // for that request, even if the stream has already advanced by many events.
     if (loadingHistory?.threadId === tid) {
@@ -243,15 +244,19 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     activeThreadId.value = threadId
     threadLoadError.value = ''
     markThreadReviewed(threadId)
+    const th = threadById.value.get(threadId)
+    const isShared = Boolean(th && !deps.isOwnThread(th))
+    if (th?.workspaceId && !isShared && deps.workspaceById.value[th.workspaceId]) {
+      deps.activeWorkspaceId.value = th.workspaceId
+    }
     if (persist) {
-      const th = threadById.value.get(threadId)
-      const isShared = Boolean(th && !deps.isOwnThread(th))
       const wsForThread = isShared && th?.ownerUserId
         ? sharedWsKey(th.ownerUserId, th.workspaceId)
         : (th?.workspaceId || deps.activeWorkspaceId.value)
       if (wsForThread) {
         saveUserPrefs(deps.prefUsername(), {
           activeWorkspaceId: deps.activeWorkspaceId.value || wsForThread,
+          activeSharedThreadKey: isShared ? wsForThread : '',
           activeThreadByWorkspace: { [wsForThread]: threadId },
         })
       }
@@ -298,7 +303,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const requestCursor = targetState.lastSeq
     const deleted = new Set<string>()
     const events: JournalEvent[] = []
-    loadingHistory = { threadId, deleted, events }
+    loadingHistory = { threadId, ownerUserId, deleted, events }
     let res: HistoryPage
     try {
       const qs = new URLSearchParams({ id: threadId, limit: String(historyPageSize) })
@@ -323,7 +328,22 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       }
     }
     if (!current()) return
-    const turns = deleted.size ? res.turns.filter((t) => !deleted.has(t.id)) : res.turns
+    let turns = deleted.size ? res.turns.filter((t) => !deleted.has(t.id)) : res.turns
+    let hydratedThrough = res.seq ?? 0
+    if (ownerUserId && res.seq && events.length) {
+      // Shared sequences are sparse and belong to the owner. Replay only
+      // frames newer than this GET, separate from the recipient's cursor.
+      const replay = createEmptyState()
+      replay.turnsByThread[threadId] = turns.map(prepareTurnView)
+      for (const ev of events) {
+        if (ev.ownerUserId !== ownerUserId || ev.seq <= res.seq || (ev.turnId && deleted.has(ev.turnId))) continue
+        replay.lastSeq = ev.seq - 1
+        reduceEvent(replay, ev)
+      }
+      turns = replay.turnsByThread[threadId]
+      // The animation frame may still contain the same deltas.
+      hydratedThrough = Math.max(hydratedThrough, replay.lastSeq)
+    }
     if (res.seq && res.seq < (targetState.hydratedSeqByThread[threadId] || 0)) return
     earlierCursor.value[threadId] = res.hasMore ? res.before || '' : ''
     // Global progress may belong to another thread. When the response covers
@@ -357,7 +377,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
       }
       if (pendingSends.size === 0) poppedQueueIds.clear()
     }
-    applyThreadHistory(targetState, threadId, turns, res.seq ?? 0, pendingSends, newerTurns, Boolean(res.hasMore))
+    applyThreadHistory(targetState, threadId, turns, hydratedThrough, pendingSends, newerTurns, Boolean(res.hasMore))
     // Switch with the first page already in place so the scroll watcher
     // pins the branch point on its first render, without an empty frame.
     if (opts.waitForHistory) activateThread(threadId, opts.persist)
@@ -595,6 +615,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         if (opts.persistSelection !== false && activeWsTarget) {
           saveUserPrefs(deps.prefUsername(), {
             activeWorkspaceId: deps.activeWorkspaceId.value || activeWsTarget,
+            activeSharedThreadKey: targetOwnerUserId ? activeWsTarget : '',
             activeThreadByWorkspace: { [activeWsTarget]: created.id },
           })
         }
@@ -625,8 +646,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const th = threadById.value.get(tid)
     const ownerUserId = th && !deps.isOwnThread(th) ? th.ownerUserId : undefined
     const targetState = ownerUserId ? sharedState : projected
-    const sharedMode = Boolean(ownerUserId || deps.isThreadActivelyShared(th))
-    const humanOnlyOptimistic = sharedMode && !EXPLICIT_MENTION_RE.test(trimmed)
+    const humanOnlyOptimistic = Boolean(ownerUserId) && !EXPLICIT_MENTION_RE.test(trimmed)
 
     // Reuse an uncertain send's ID only for its immediate, unchanged retry.
     const clientId = retry?.threadId === tid && retry.content === trimmed && retry.interrupt === interrupt
@@ -804,8 +824,12 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     if (!tid) return ''
     deps.clearError()
     const epoch = deps.sessionEpoch.value
+    const ownerUserId = ownerUserIdForThread(tid)
     try {
-      const res = await dispatchCommand<{ title?: string }>('thread.title.generate', { threadId: tid })
+      const res = await dispatchCommand<{ title?: string }>('thread.title.generate', {
+        ...(ownerUserId ? { ownerUserId } : {}),
+        threadId: tid,
+      })
       if (epoch !== deps.sessionEpoch.value) return ''
       return res.title || ''
     } catch (e: unknown) {

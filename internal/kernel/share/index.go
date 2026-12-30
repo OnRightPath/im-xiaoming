@@ -563,6 +563,16 @@ func (idx *Index) IsThreadActivelyShared(ownerID int64, threadID, wsID string, c
 	return false
 }
 
+// HasCollaborators distinguishes writable conversations from read-only publication.
+func (idx *Index) HasCollaborators(ownerID int64, threadID, wsID string, createdSeq uint64) bool {
+	for _, recipient := range idx.RecipientsForThread(ownerID, threadID, wsID, createdSeq) {
+		if recipient.Permission == store.SharePermissionCollaborate {
+			return true
+		}
+	}
+	return false
+}
+
 // RecipientsForThread returns all active recipients with effective access to this thread.
 func (idx *Index) RecipientsForThread(ownerID int64, threadID, wsID string, createdSeq uint64) []RecipientAccess {
 	if idx == nil || ownerID <= 0 || threadID == "" {

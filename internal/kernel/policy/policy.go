@@ -24,18 +24,19 @@ type UsageProvider interface {
 }
 
 type pendingApproval struct {
-	autoOption  string
-	requestID   string
-	userID      int64
-	workspaceID string
-	threadID    string
-	turnID      string
-	ch          chan string
-	export      *projectApproval
-	options     []string
-	reserved    bool
-	decided     bool
-	cancelled   bool
+	autoOption        string
+	requestID         string
+	triggeredByUserID int64
+	userID            int64
+	workspaceID       string
+	threadID          string
+	turnID            string
+	ch                chan string
+	export            *projectApproval
+	options           []string
+	reserved          bool
+	decided           bool
+	cancelled         bool
 }
 
 type ProjectSelection struct {
@@ -51,13 +52,14 @@ type projectApproval struct {
 // ApprovalReservation represents an exclusive in-flight claim on a pending tool approval
 // while its decision is being durably recorded in the Journal.
 type ApprovalReservation struct {
-	RequestID   string
-	UserID      int64
-	WorkspaceID string
-	ThreadID    string
-	TurnID      string
-	pending     *pendingApproval
-	selection   *ProjectSelection
+	RequestID         string
+	TriggeredByUserID int64
+	UserID            int64
+	WorkspaceID       string
+	ThreadID          string
+	TurnID            string
+	pending           *pendingApproval
+	selection         *ProjectSelection
 }
 
 // IsRestrictedApproval reports whether this reservation is an isolated/directory
@@ -176,29 +178,35 @@ func (g *Gate) AuthorizePTY(tc *tenant.Context, cwd string) (string, error) {
 
 // RegisterApproval creates a wait channel for an asynchronous tool approval prompt.
 func (g *Gate) RegisterApproval(requestID string, userID int64, threadID string) <-chan string {
-	return g.registerApproval(requestID, userID, threadID, nil)
+	return g.RegisterActorApproval(requestID, userID, userID, threadID)
+}
+
+// RegisterActorApproval binds the execution principal independently of the journal owner.
+func (g *Gate) RegisterActorApproval(requestID string, userID, actorID int64, threadID string) <-chan string {
+	return g.registerApproval(requestID, userID, actorID, threadID, nil)
 }
 
 // The selection is readable after the approval channel returns allow_once.
 func (g *Gate) RegisterProjectApproval(requestID string, userID int64, threadID string, sortedFiles []string) (<-chan string, *ProjectSelection) {
 	export := &projectApproval{candidates: sortedFiles}
-	return g.registerApproval(requestID, userID, threadID, export), &export.selection
+	return g.registerApproval(requestID, userID, userID, threadID, export), &export.selection
 }
 
 func (g *Gate) RegisterDirectoryApproval(requestID string, userID int64, threadID string, options []string) <-chan string {
-	return g.registerApproval(requestID, userID, threadID, nil, options...)
+	return g.registerApproval(requestID, userID, userID, threadID, nil, options...)
 }
 
-func (g *Gate) registerApproval(requestID string, userID int64, threadID string, export *projectApproval, options ...string) <-chan string {
+func (g *Gate) registerApproval(requestID string, userID, actorID int64, threadID string, export *projectApproval, options ...string) <-chan string {
 	ch := make(chan string, 1)
 	g.mu.Lock()
 	g.approvals[requestID] = &pendingApproval{
-		requestID: requestID,
-		userID:    userID,
-		threadID:  threadID,
-		ch:        ch,
-		export:    export,
-		options:   slices.Clone(options),
+		requestID:         requestID,
+		triggeredByUserID: actorID,
+		userID:            userID,
+		threadID:          threadID,
+		ch:                ch,
+		export:            export,
+		options:           slices.Clone(options),
 	}
 	g.mu.Unlock()
 	return ch
@@ -245,12 +253,13 @@ func (g *Gate) ReserveApproval(userID int64, requestID string) (*ApprovalReserva
 	}
 	p.reserved = true
 	return &ApprovalReservation{
-		RequestID:   p.requestID,
-		UserID:      p.userID,
-		WorkspaceID: p.workspaceID,
-		ThreadID:    p.threadID,
-		TurnID:      p.turnID,
-		pending:     p,
+		RequestID:         p.requestID,
+		TriggeredByUserID: p.triggeredByUserID,
+		UserID:            p.userID,
+		WorkspaceID:       p.workspaceID,
+		ThreadID:          p.threadID,
+		TurnID:            p.turnID,
+		pending:           p,
 	}, true
 }
 

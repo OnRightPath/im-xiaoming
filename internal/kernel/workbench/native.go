@@ -41,7 +41,7 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 	}
 
 	isShared := r.SharedThread || ownerUserID != r.Tenant.UserID ||
-		(s.shares != nil && s.shares.IsThreadActivelyShared(ownerUserID, th.ID, th.WorkspaceID, th.CreatedSeq))
+		(s.shares != nil && s.shares.HasCollaborators(ownerUserID, th.ID, th.WorkspaceID, th.CreatedSeq))
 	if isRemoteTool(name) && (isShared || !r.Tenant.IsAdmin() || ownerUserID != r.Tenant.UserID) {
 		return nil, tenant.ErrForbidden
 	}

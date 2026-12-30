@@ -343,3 +343,60 @@ func TestLiveNonAdminAgentTurnsInStrictBwrap(t *testing.T) {
 	}
 	require.Positive(t, tested, "no enabled member agent matched the requested filter")
 }
+
+func TestAgyKeepsAgentAPIBinTenantWritable(t *testing.T) {
+	host := t.TempDir()
+	t.Setenv("HOME", host)
+	rel := filepath.Join(".gemini", "antigravity-cli", "bin")
+	require.NoError(t, os.MkdirAll(filepath.Join(host, rel), 0700))
+	tc := &tenant.Context{Role: tenant.RoleUser, RuntimeRoot: t.TempDir()}
+	ag := &store.AgentRecord{ID: "antigravity", Backend: "antigravity"}
+	for _, policy := range []string{AuthPolicyIsolated, AuthPolicySharedRO} {
+		for _, m := range buildAgentSandboxMounts(tc, ag, policy) {
+			require.NotEqual(t, filepath.Join(host, rel), m.Src)
+			require.False(t, strings.HasSuffix(m.Dst, rel))
+			require.True(t, m.ReadOnly)
+		}
+	}
+}
+
+func TestAgyRuntimeInStrictScopedSandbox(t *testing.T) {
+	sb := sandbox.NewEngine(sandbox.ModeStrict, false)
+	if !sb.CanIsolate() {
+		t.Skip("bwrap unavailable")
+	}
+	host := t.TempDir()
+	t.Setenv("HOME", host)
+	for _, path := range []string{"antigravity/bin", "antigravity-cli/builtin", "antigravity-cli/bin"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(host, ".gemini", path), 0700))
+	}
+	ag := &store.AgentRecord{ID: "antigravity", Backend: "antigravity"}
+	for _, role := range []string{tenant.RoleUser, tenant.RoleAdmin} {
+		t.Run(role, func(t *testing.T) {
+			root := t.TempDir()
+			tc := (&tenant.Context{Role: role, WorkspaceRoot: t.TempDir(), RuntimeRoot: t.TempDir()}).WithSharedWorkspace(root, true)
+			require.NoError(t, tc.EnsureDirs())
+			env := map[string]string{}
+			sharedEnv(tc, ag, AuthPolicySharedRO, env)
+			mounts := buildAgentSandboxMounts(tc, ag, AuthPolicySharedRO)
+			script := `set -eu
+dir="$HOME/.gemini/antigravity-cli/bin"
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.agentapi.XXXXXX.tmp")
+mv "$tmp" "$dir/agentapi"
+test -f "$dir/agentapi"
+! touch ./denied
+test ! -f ./denied
+`
+			spec, err := sb.WrapCommandWithMounts(tc, root, "/bin/sh", []string{"-c", script}, env, mounts)
+			require.NoError(t, err)
+			require.True(t, spec.Sandboxed)
+			cmd := exec.Command(spec.Binary, spec.Args...)
+			cmd.Dir, cmd.Env = spec.Dir, spec.Env
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			require.FileExists(t, filepath.Join(env["HOME"], ".gemini", "antigravity-cli", "bin", "agentapi"))
+			require.NoFileExists(t, filepath.Join(host, ".gemini", "antigravity-cli", "bin", "agentapi"))
+		})
+	}
+}

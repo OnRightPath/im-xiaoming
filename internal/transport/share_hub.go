@@ -179,7 +179,6 @@ func isShareRelayedKind(kind journal.EventKind) bool {
 		journal.EventTurnStarted,
 		journal.EventTurnBackground,
 		journal.EventTurnTextDelta,
-		journal.EventTurnThoughtDelta,
 		journal.EventTurnToolEvent,
 		journal.EventTurnPlanUpdated,
 		journal.EventTurnContextUpdated,
@@ -240,13 +239,31 @@ func (h *ShareHub) OnJournalAppend(ownerID int64, ev journal.Event) {
 }
 
 func (h *ShareHub) fanoutLoop() {
+	type streamKey struct {
+		owner int64
+		turn  string
+	}
+	tails := make(map[streamKey]string)
 	defer close(h.doneCh)
 	for {
 		select {
 		case <-h.stopCh:
 			return
 		case item := <-h.fanoutCh:
-			h.deliverJournalEvent(item.ownerID, item.ev)
+			ev := item.ev
+			key := streamKey{item.ownerID, ev.TurnID}
+			switch ev.Kind {
+			case journal.EventTurnTextDelta:
+				var delta journal.TextDelta
+				if json.Unmarshal(ev.Payload, &delta) != nil {
+					continue
+				}
+				delta.Text, tails[key] = share.RedactDelta(tails[key], delta.Text)
+				ev.Payload, _ = json.Marshal(delta)
+			case journal.EventTurnCompleted, journal.EventTurnInterrupted:
+				delete(tails, key)
+			}
+			h.deliverJournalEvent(item.ownerID, ev)
 		}
 	}
 }
@@ -256,12 +273,18 @@ func (h *ShareHub) deliverJournalEvent(ownerID int64, ev journal.Event) {
 	if len(recipients) == 0 {
 		return
 	}
-	slim := slimStreamEvent(ev)
+	slim := ev
 	slim.OwnerUserID = ownerID
 
 	var adminPayload, nonAdminPayload json.RawMessage
 	adminPayload = sanitizeRelayedPayload(slim.Kind, slim.Payload, true)
-	nonAdminPayload = sanitizeRelayedPayload(slim.Kind, slim.Payload, false)
+	nonAdminPayload = adminPayload
+	if slim.Kind == journal.EventWorkspaceUpdated {
+		nonAdminPayload = sanitizeRelayedPayload(slim.Kind, slim.Payload, false)
+	}
+	if adminPayload == nil || nonAdminPayload == nil {
+		return
+	}
 
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -313,7 +336,6 @@ func (h *ShareHub) resolveEventRecipients(ownerID int64, ev journal.Event) []sha
 		journal.EventTurnStarted,
 		journal.EventTurnBackground,
 		journal.EventTurnTextDelta,
-		journal.EventTurnThoughtDelta,
 		journal.EventTurnToolEvent,
 		journal.EventTurnPlanUpdated,
 		journal.EventTurnContextUpdated,
@@ -363,28 +385,11 @@ func (h *ShareHub) resolveEventRecipients(ownerID int64, ev journal.Event) []sha
 		if json.Unmarshal(ev.Payload, &snap) == nil && snap.TreeID != "" {
 			return nil
 		}
-		byUser := map[int64]share.RecipientAccess{}
-		var st *projection.TenantState
-		if h.proj != nil {
-			st, _ = h.proj.StateFor(ownerID)
+		// Snapshot manifests belong to the workspace, never to a thread-only grant.
+		if ev.WorkspaceID != "" && h.workspaceStillShareable(ownerID, nil, ev.WorkspaceID) {
+			return h.index.RecipientsForWorkspace(ownerID, ev.WorkspaceID)
 		}
-		if ev.WorkspaceID != "" && h.workspaceStillShareable(ownerID, st, ev.WorkspaceID) {
-			for _, r := range h.index.RecipientsForWorkspace(ownerID, ev.WorkspaceID) {
-				byUser[r.UserID] = r
-			}
-		}
-		if st != nil && ev.ThreadID != "" {
-			if th, ok := st.GetThread(ev.ThreadID); ok && th.ScheduledJobID == "" {
-				for _, r := range h.filterShareableThreadRecipients(ownerID, st, th) {
-					byUser[r.UserID] = r
-				}
-			}
-		}
-		out := make([]share.RecipientAccess, 0, len(byUser))
-		for _, r := range byUser {
-			out = append(out, r)
-		}
-		return out
+		return nil
 
 	case journal.EventSnapshotRestored, journal.EventWorkspaceUpdated, journal.EventWorkspaceDeleted, journal.EventWorkspaceFileMutated, journal.EventArtifactUpserted:
 		if ev.WorkspaceID != "" && h.workspaceStillShareable(ownerID, nil, ev.WorkspaceID) {
@@ -473,39 +478,75 @@ func isIsolatedTurnInThread(st *projection.TenantState, threadID, turnID string)
 }
 
 func sanitizeRelayedPayload(kind journal.EventKind, raw json.RawMessage, recipientIsAdmin bool) json.RawMessage {
+	encode := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
 	switch kind {
-	case journal.EventThreadCreated, journal.EventThreadForked, journal.EventThreadUpdated:
+	case journal.EventTurnThoughtDelta:
+		return nil
+	case journal.EventTurnToolEvent:
+		var tool projection.ToolView
+		if json.Unmarshal(raw, &tool) != nil {
+			return nil
+		}
+		return encode(share.ToolSummary(tool))
+	case journal.EventTurnPermissionAsked:
+		var p projection.PermissionView
+		if json.Unmarshal(raw, &p) != nil || p.Kind == "project.export" {
+			return nil
+		}
+		return encode(share.PermissionSummary(p))
+	case journal.EventTurnPlanUpdated:
+		var steps []projection.PlanStep
+		if json.Unmarshal(raw, &steps) != nil {
+			return nil
+		}
+		for i := range steps {
+			steps[i].Content = share.RedactText(steps[i].Content)
+		}
+		return encode(steps)
+	case journal.EventThreadCreated, journal.EventThreadForked, journal.EventThreadUpdated,
+		journal.EventTurnUserMessage, journal.EventTurnTextDelta, journal.EventTurnQueued,
+		journal.EventTurnQueueRevised, journal.EventTurnQueuePopped, journal.EventTurnPermissionDecided,
+		journal.EventTurnCompleted, journal.EventTurnInterrupted, journal.EventWorkspaceUpdated:
 		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			return raw
+		if json.Unmarshal(raw, &m) != nil {
+			return nil
 		}
-		delete(m, "acpSessionId")
-		delete(m, "acpSessions")
-		delete(m, "directory")
-		delete(m, "savedTrees")
-		delete(m, "pendingWrite")
-		delete(m, "guestPhase")
-		delete(m, "writeNotice")
-		delete(m, "reviewedSeq")
-		if b, err := json.Marshal(m); err == nil {
-			return b
+		if m == nil {
+			m = map[string]any{}
 		}
-		return raw
-	case journal.EventWorkspaceUpdated:
-		if recipientIsAdmin {
-			return raw
+		for _, key := range []string{"acpSessionId", "acpSessions", "directory", "savedTrees", "pendingWrite", "guestPhase", "writeNotice", "reviewedSeq", "rawInput", "rawOutput", "askCards", "project"} {
+			delete(m, key)
 		}
-		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			return raw
+		if !recipientIsAdmin {
+			delete(m, "path")
 		}
-		delete(m, "path")
-		if b, err := json.Marshal(m); err == nil {
-			return b
-		}
-		return raw
+		redactFields(m)
+		return encode(m)
 	default:
 		return raw
+	}
+}
+
+func redactFields(value any) {
+	switch obj := value.(type) {
+	case map[string]any:
+		for k, v := range obj {
+			if text, ok := v.(string); ok {
+				switch k {
+				case "text", "content", "title", "error", "name":
+					obj[k] = share.RedactText(text)
+				}
+			} else {
+				redactFields(v)
+			}
+		}
+	case []any:
+		for _, entry := range obj {
+			redactFields(entry)
+		}
 	}
 }
 
@@ -521,7 +562,7 @@ func (h *ShareHub) NotifyShareControl(recipientIDs []int64, ev share.ControlEven
 		"ownerUserId":   ev.OwnerUserID,
 		"ownerUsername": ev.OwnerUsername,
 		"ownerName":     ev.OwnerName,
-		"title":         ev.Title,
+		"title":         share.RedactText(ev.Title),
 	}
 	if ev.Permission != "" {
 		payload["permission"] = ev.Permission

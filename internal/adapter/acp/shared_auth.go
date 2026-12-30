@@ -58,7 +58,7 @@ func sharedProvider(tc *tenant.Context, ag *store.AgentRecord, policy string) *P
 	if d.ID == "codex" {
 		return d
 	}
-	if tc.IsAdmin() || ag.AdminOnly || policy != AuthPolicySharedRO {
+	if tc.DirectAdmin() || ag.AdminOnly || policy != AuthPolicySharedRO {
 		return nil
 	}
 	return d
@@ -75,6 +75,15 @@ func sharedDir(d *ProviderDescriptor, ag *store.AgentRecord) string {
 		dir = filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
 	}
 	return dir
+}
+
+// Scoped admin sessions cannot follow the host state links used by direct Codex.
+func chatAuthDir(tc *tenant.Context, d *ProviderDescriptor, ag *store.AgentRecord) string {
+	key := sharedDir(d, ag)
+	if d.ID == "codex" && tc.IsAdmin() && !tc.DirectAdmin() {
+		return filepath.Join("scoped", key)
+	}
+	return key
 }
 
 type authSnapshot struct {
@@ -714,7 +723,7 @@ func (a *Adapter) syncProviderToRoot(ctx context.Context, tc *tenant.Context, ag
 	if err != nil {
 		return "", err
 	}
-	if !forQuota && d.ID == "codex" && tc.IsAdmin() {
+	if !forQuota && d.ID == "codex" && tc.DirectAdmin() {
 		host := source.state
 		projected := filepath.Join(rootDir, key, "home", ".codex")
 		if err := linkCodexAdminState(host, projected); err != nil {
@@ -744,7 +753,7 @@ func (a *Adapter) syncSharedAuth(ctx context.Context, tc *tenant.Context, ag *st
 	}
 	var source codexAccount
 	var err error
-	key := sharedDir(d, ag)
+	key := chatAuthDir(tc, d, ag)
 	if d.ID == "codex" {
 		source, err = a.agentAuth.codexAccount(tc, ag, policy)
 		if err != nil {
@@ -902,8 +911,8 @@ func sharedEnv(tc *tenant.Context, ag *store.AgentRecord, policy string, env map
 		env["CODEX_HOME"] = nonAdminCodexHome(tc)
 		return
 	}
-	base := filepath.Join(tc.RuntimeRoot, sharedDir(d, ag))
-	if d.ID == "codex" && tc.IsAdmin() {
+	base := filepath.Join(tc.RuntimeRoot, chatAuthDir(tc, d, ag))
+	if d.ID == "codex" && tc.DirectAdmin() {
 		host := configuredCodexHome(ag)
 		env["CODEX_HOME"] = filepath.Join(base, "home", ".codex")
 		if strings.TrimSpace(env["CODEX_SQLITE_HOME"]) == "" {

@@ -39,7 +39,7 @@ var providerDescriptors = []ProviderDescriptor{
 		},
 		SandboxROMapped: []string{
 			filepath.Join(".gemini", "antigravity", "bin"),
-			filepath.Join(".gemini", "antigravity-cli", "bin"),
+			// agy atomically installs agentapi in antigravity-cli/bin. Keep that directory tenant-writable.
 			filepath.Join(".gemini", "antigravity-cli", "builtin"),
 		},
 		SharedHomeFiles: []string{

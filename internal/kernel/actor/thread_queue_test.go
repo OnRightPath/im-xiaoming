@@ -1031,12 +1031,12 @@ func TestFailedSessionWriteLeavesGuidesUnsent(t *testing.T) {
 	require.Equal(t, "new", th.ACPSessions["a1"])
 }
 
-func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
+func TestRuntime_PrunesSessionGenAndAutoTitleState(t *testing.T) {
 	t.Run("idle_reset_leaves_no_map_entries", func(t *testing.T) {
 		r, _, _, tc, _ := newQueueTestEnv(t, &queueTestTransport{})
 		key := runKey(tc.UserID, "th-idle")
 		r.mu.Lock()
-		r.pendingAutoTitle[key] = "fallback"
+		r.autoTitleFailures[key] = autoTitleFailure{agentID: "a1", count: 2}
 		r.mu.Unlock()
 
 		r.ResetThread(tc, "th-idle")
@@ -1044,7 +1044,7 @@ func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		require.NotContains(t, r.sessionGen, key)
-		require.NotContains(t, r.pendingAutoTitle, key)
+		require.NotContains(t, r.autoTitleFailures, key)
 	})
 
 	t.Run("active_reset_prunes_sessionGen_after_turn_retires", func(t *testing.T) {
@@ -1067,13 +1067,17 @@ func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
 		require.NoError(t, r.SendMessage(tc, "th-active", "inspect server logs", false))
 		<-inTurn
 
+		r.mu.Lock()
+		r.autoTitleFailures[key] = autoTitleFailure{agentID: "a1", count: 1}
+		r.mu.Unlock()
+
 		r.ResetThread(tc, "th-active")
 		r.mu.Lock()
 		gen := r.sessionGen[key]
-		_, hasPending := r.pendingAutoTitle[key]
+		_, hasFailure := r.autoTitleFailures[key]
 		r.mu.Unlock()
 		require.EqualValues(t, 1, gen, "active reset must bump sessionGen while turn is in-flight")
-		require.False(t, hasPending, "reset must clear pendingAutoTitle immediately")
+		require.False(t, hasFailure, "reset must clear autoTitleFailures immediately")
 
 		close(releaseTurn)
 		require.Eventually(t, func() bool {
@@ -1083,10 +1087,10 @@ func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		require.NotContains(t, r.sessionGen, key, "retiring active worker must prune sessionGen")
-		require.NotContains(t, r.pendingAutoTitle, key)
+		require.NotContains(t, r.autoTitleInFlight, key)
 	})
 
-	t.Run("failed_and_cancelled_turns_clear_pendingAutoTitle", func(t *testing.T) {
+	t.Run("failed_and_cancelled_turns_keep_durable_fallback_without_leaking_runtime_maps", func(t *testing.T) {
 		for _, tcCase := range []struct {
 			name string
 			run  func(context.Context, RunRequest) (*RunResult, error)
@@ -1105,7 +1109,7 @@ func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
 			},
 		} {
 			t.Run(tcCase.name, func(t *testing.T) {
-				r, j, _, tc, _ := newQueueTestEnv(t, &queueTestTransport{run: tcCase.run})
+				r, j, p, tc, _ := newQueueTestEnv(t, &queueTestTransport{run: tcCase.run})
 				tid := "th-" + tcCase.name
 				_, err := j.Append(tc, journal.EventThreadCreated, "ws", tid, "", "sys", projection.ThreadView{
 					ID: tid, WorkspaceID: "ws", Title: "新对话", Kind: "direct", AgentID: "a1",
@@ -1119,11 +1123,18 @@ func TestRuntime_PrunesSessionGenAndPendingAutoTitle(t *testing.T) {
 
 				key := runKey(tc.UserID, tid)
 				r.mu.Lock()
-				_, hasPending := r.pendingAutoTitle[key]
+				_, hasInFlight := r.autoTitleInFlight[key]
 				_, hasGen := r.sessionGen[key]
 				r.mu.Unlock()
-				require.False(t, hasPending, "pendingAutoTitle must be cleared when turn ends with %s", tcCase.name)
+				require.False(t, hasInFlight, "no auto-title goroutine should linger when turn ends with %s", tcCase.name)
 				require.False(t, hasGen)
+
+				st, err := p.StateFor(tc.UserID)
+				require.NoError(t, err)
+				th, ok := st.GetThread(tid)
+				require.True(t, ok)
+				require.Equal(t, projection.TitleSourceFallback, th.TitleSource, "failed/cancelled first turn must preserve fallback provenance so the next completed turn auto-titles")
+				require.True(t, th.NeedsAutoTitle())
 			})
 		}
 	})

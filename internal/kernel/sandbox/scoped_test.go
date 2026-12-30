@@ -36,6 +36,11 @@ func TestTenantAndSandbox_ScopedSharedWorkspaceIsolation(t *testing.T) {
 		RuntimeRoot:   filepath.Join(tmp, "alice-rt"),
 	}
 	adminScoped := adminTC.WithSharedWorkspace(ownerProj, true)
+	disabled := sandbox.NewEngine(sandbox.ModeDisabled, true)
+	require.Equal(t, "admin-direct", disabled.Posture(adminTC))
+	require.Equal(t, "blocked", disabled.Posture(adminScoped))
+	require.Equal(t, "blocked", disabled.Posture(adminTC.WithSharedWorkspace(ownerProj, false)))
+	require.Contains(t, adminScoped.SubprocessEnv(nil), "HOME="+filepath.Join(adminTC.RuntimeRoot, "home"))
 	got, err := adminScoped.ResolveWorkspacePath(filepath.Join(ownerProj, "notes.md"))
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(ownerProj, "notes.md"), got)

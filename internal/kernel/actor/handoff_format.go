@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/pkg/grouprouting"
 )
 
@@ -99,10 +100,11 @@ func formatTurnsBudgetedForRecipientInContext(turns []*projection.TurnView, star
 }
 
 type promptHistory struct {
-	page      projection.TimelinePage
-	ws        workspacePathIndex
-	root      string
-	recipient turnRecipient
+	crossTenant bool
+	page        projection.TimelinePage
+	ws          workspacePathIndex
+	root        string
+	recipient   turnRecipient
 }
 
 // The first messages and newest replies can contribute full text. Once a
@@ -116,6 +118,9 @@ func (h promptHistory) format(ctx context.Context, turns []*projection.TurnView,
 	totalRunes, tailRunes := 0, 0
 	firstTail := headHistoryMaxTurns
 	err := h.page.VisitText(ctx, turns, func(t *projection.TurnView) bool {
+		if h.crossTenant {
+			t = share.TurnSummary(t)
+		}
 		ft, ok := buildFormattedTurnInContext(t, h.ws, h.root, h.recipient)
 		if !ok {
 			return true

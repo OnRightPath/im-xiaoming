@@ -160,13 +160,16 @@ func (r *Runtime) preparePromptsForOwner(
 	if sharedMode {
 		speakerName = share.ContextDisplayName(actorTC)
 		sharedNote = sharedBrainstormFraming
+		if crossTenant && !wsShared {
+			sharedNote += "\nOnly this conversation is shared. The workspace is empty and read-only. Do not assume access to the owner's files or attempt to edit them."
+		}
 	}
 	userHeader := "[User]"
 	if speakerName != "" {
 		userHeader = "[User (" + speakerName + ")]"
 	}
 
-	history := promptHistory{page: page, ws: wsIndex, root: allowOutsideRoot, recipient: rec}
+	history := promptHistory{page: page, crossTenant: crossTenant, ws: wsIndex, root: allowOutsideRoot, recipient: rec}
 	peerSection, err := history.format(ctx, tl.peerReplies, peerRepliesMaxRunes)
 	if err != nil {
 		return turnPrompts{}, err
@@ -306,14 +309,14 @@ func (r *Runtime) buildWorkspaceContextInfo(ctx context.Context, tc *tenant.Cont
 func (r *Runtime) buildWorkspaceContextInfoForOwner(ctx context.Context, ownerUserID int64, execTC *tenant.Context, th *projection.ThreadView, cwd string, crossTenant bool) workspaceContextInfo {
 	displayCWD := cwd
 	displayRoot := execTC.WorkspaceRoot
-	if crossTenant && !execTC.IsAdmin() {
+	if crossTenant {
 		displayCWD = ""
 		displayRoot = ""
 	}
 	info := workspaceContextInfo{
 		CWD:           displayCWD,
 		WorkspaceRoot: displayRoot,
-		IsAdmin:       execTC.IsAdmin(),
+		IsAdmin:       execTC.DirectAdmin(),
 	}
 	if th != nil && th.WorkspaceID != "" {
 		if st, err := r.proj.StateFor(ownerUserID); err == nil {

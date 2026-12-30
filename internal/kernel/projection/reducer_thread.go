@@ -36,6 +36,13 @@ func (s *TenantState) applyThreadCreatedOrForkedLocked(ev journal.Event) {
 		p.UpdatedAt = ev.Timestamp
 	}
 	p.CreatedSeq = ev.Seq
+	if p.TitleSource == "" {
+		if ev.Kind == journal.EventThreadForked || !IsPlaceholderTitle(p.Title) {
+			p.TitleSource = TitleSourceManual
+		} else {
+			p.TitleSource = TitleSourcePlaceholder
+		}
+	}
 	p.restoreQueueTargets(p.Queue)
 	s.Threads[p.ID] = p
 	if ev.Kind == journal.EventThreadForked {
@@ -59,6 +66,15 @@ func (s *TenantState) applyThreadUpdatedLocked(ev journal.Event) {
 	applyThreadWorkspacePatch(t, patch)
 	if v, ok := patch["title"].(string); ok {
 		t.Title = v
+		if src, hasSrc := patch["titleSource"].(string); hasSrc && src != "" {
+			t.TitleSource = src
+		} else if ev.ActorID == "auto-title" {
+			t.TitleSource = TitleSourceAuto
+		} else if IsPlaceholderTitle(v) {
+			t.TitleSource = TitleSourcePlaceholder
+		} else {
+			t.TitleSource = TitleSourceManual
+		}
 	}
 	applyThreadAgentPatch(t, patch)
 	applyThreadSessionPatch(t, patch)

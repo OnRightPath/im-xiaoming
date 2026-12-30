@@ -143,11 +143,15 @@ func (s *Service) threadCreate(ownerUserID int64, tc *tenant.Context, raw json.R
 		}
 	}
 	id := uuid.NewString()
+	titleSource := projection.TitleSourceManual
+	if projection.IsPlaceholderTitle(p.Title) {
+		titleSource = projection.TitleSourcePlaceholder
+	}
 	tv := projection.ThreadView{
-		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, Kind: p.Kind,
+		ID: id, WorkspaceID: p.WorkspaceID, Title: p.Title, TitleSource: titleSource, Kind: p.Kind,
 		AgentID: p.AgentID, Model: p.Model, Mode: p.Mode, PermissionProfile: sandbox.Automatic, AutoApprove: true, ThinkingEffort: effort,
-		FastMode:        p.FastMode,
-		GroupMode:       p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
+		FastMode:  p.FastMode,
+		GroupMode: p.GroupMode, GroupHostID: p.GroupHostID, GroupMembers: p.GroupMembers,
 		CreatedByUserID: tc.UserID,
 		ACPSessions:     map[string]string{},
 		Queue:           []projection.QueueItem{},
@@ -201,8 +205,13 @@ func (s *Service) threadUpdate(ownerUserID int64, tc *tenant.Context, raw json.R
 		if p.Title == nil {
 			return map[string]any{"ok": true}, nil
 		}
+		src := projection.TitleSourceManual
+		if projection.IsPlaceholderTitle(*p.Title) {
+			src = projection.TitleSourcePlaceholder
+		}
 		ev, err := s.journal.AppendForUser(ownerUserID, journal.EventThreadUpdated, "", tid, "", tc.Username, map[string]any{
-			"title": *p.Title,
+			"title":       *p.Title,
+			"titleSource": src,
 		})
 		if err != nil {
 			return nil, err
@@ -237,6 +246,11 @@ func (s *Service) threadUpdate(ownerUserID int64, tc *tenant.Context, raw json.R
 	}
 	if p.Title != nil {
 		patch["title"] = *p.Title
+		if projection.IsPlaceholderTitle(*p.Title) {
+			patch["titleSource"] = projection.TitleSourcePlaceholder
+		} else {
+			patch["titleSource"] = projection.TitleSourceManual
+		}
 	}
 	if p.AgentID != nil {
 		if *p.AgentID != "" {
@@ -441,7 +455,9 @@ func (s *Service) threadCancel(ownerUserID int64, tc *tenant.Context, raw json.R
 		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
 			return nil, err
 		}
-		s.actor.CancelForOwner(ownerUserID, p.ThreadID)
+		if err := s.actor.CancelAsCollaborator(ownerUserID, tc.UserID, p.ThreadID); err != nil {
+			return nil, err
+		}
 		return map[string]any{"ok": true}, nil
 	}
 	s.actor.Cancel(tc, p.ThreadID)
@@ -551,11 +567,18 @@ func (s *Service) threadFork(ctx context.Context, tc *tenant.Context, raw json.R
 			title = base + " · 分支"
 		}
 
+		targetID := src.WorkspaceID
+		if ws, ok := st.GetWorkspace(targetID); ok && !usableForkWorkspace(tc, ws) {
+			targetID = s.privateForkWorkspace(tc, st)
+			if targetID == "" {
+				return nil, fmt.Errorf("%w: 请先创建可用的个人工作区", policy.ErrInvalidInput)
+			}
+		}
 		now := time.Now().UTC()
 		newID := uuid.NewString()
 		tv := projection.ThreadView{
 			ID:                newID,
-			WorkspaceID:       src.WorkspaceID,
+			WorkspaceID:       targetID,
 			Title:             title,
 			Kind:              src.Kind,
 			AgentID:           src.AgentID,
@@ -578,7 +601,7 @@ func (s *Service) threadFork(ctx context.Context, tc *tenant.Context, raw json.R
 		// A concurrent deletion can change which messages the prefix includes.
 		// Revalidate the boundary instead of copying past the selected turn.
 		ev, err := s.journal.AppendAtSeq(tc.UserID, seq, journal.BatchEvent{
-			Kind: journal.EventThreadForked, WorkspaceID: src.WorkspaceID, ThreadID: newID,
+			Kind: journal.EventThreadForked, WorkspaceID: targetID, ThreadID: newID,
 			ActorID: tc.Username, Timestamp: now, Payload: projection.ThreadFork{ThreadView: tv, CopiedTurns: count},
 		})
 		if errors.Is(err, journal.ErrSequenceChanged) {
@@ -660,7 +683,7 @@ func (s *Service) threadTurnDeleteLast(tc *tenant.Context, raw json.RawMessage) 
 	return map[string]any{"deletedTurnIds": toDelete, "seq": ev.Seq}, nil
 }
 
-func (s *Service) threadTitleGenerate(ctx context.Context, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
+func (s *Service) threadTitleGenerate(ctx context.Context, ownerUserID int64, tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
 		ThreadID string `json:"threadId"`
 	}
@@ -670,6 +693,16 @@ func (s *Service) threadTitleGenerate(ctx context.Context, tc *tenant.Context, r
 	tid := strings.TrimSpace(p.ThreadID)
 	if tid == "" {
 		return nil, fmt.Errorf("%w: threadId required", policy.ErrInvalidInput)
+	}
+	if ownerUserID != tc.UserID {
+		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, tid, true); err != nil {
+			return nil, err
+		}
+		title, err := s.actor.GenerateThreadTitleForOwner(ctx, ownerUserID, tc, tid)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"title": title}, nil
 	}
 	title, err := s.actor.GenerateThreadTitle(ctx, tc, tid)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -192,8 +193,19 @@ func TestWorkbench_SharedNativeToolIsolationAndQueuePermissions(t *testing.T) {
 	_, err = dispatch(bobTC, "thread.permission.decide", map[string]any{
 		"ownerUserId": alice.ID, "threadId": "th-shared", "requestId": "req-normal", "optionId": "allow_once",
 	})
+	require.ErrorIs(t, err, tenant.ErrForbidden)
+	_, err = dispatch(aliceTC, "thread.permission.decide", map[string]any{
+		"threadId": "th-shared", "requestId": "req-normal", "optionId": "allow_once",
+	})
 	require.NoError(t, err)
 	require.Equal(t, "allow_once", <-normalCh)
+	ownCh := gate.RegisterActorApproval("req-bob", alice.ID, bob.ID, "th-shared")
+	defer gate.UnregisterApproval("req-bob")
+	_, err = dispatch(bobTC, "thread.permission.decide", map[string]any{
+		"ownerUserId": alice.ID, "threadId": "th-shared", "requestId": "req-bob", "optionId": "allow_once",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "allow_once", <-ownCh)
 
 	// Unauthorized threadId returns ErrForbidden BEFORE probing ReserveApproval (no requestId oracle).
 	_, err = j.Append(aliceTC, journal.EventThreadCreated, "ws-p", "th-private", "", alice.Username, projection.ThreadView{
@@ -273,4 +285,86 @@ func TestWorkbench_SharedNativeToolIsolationAndQueuePermissions(t *testing.T) {
 	restored, err := os.ReadFile(targetFile)
 	require.NoError(t, err)
 	require.Equal(t, "owner secret data", string(restored))
+}
+
+func TestSharedForkDestinationTimeAndStreamingBoundary(t *testing.T) {
+	dir := t.TempDir()
+	ctrl, err := store.NewControlStore(dir)
+	require.NoError(t, err)
+	defer ctrl.Close()
+	owner := &store.UserRecord{Username: "owner", PasswordHash: "x", Role: tenant.RoleUser, WorkspaceRoot: t.TempDir()}
+	reader := &store.UserRecord{Username: "reader", PasswordHash: "x", Role: tenant.RoleAdmin, WorkspaceRoot: t.TempDir()}
+	require.NoError(t, ctrl.CreateUser(owner))
+	require.NoError(t, ctrl.CreateUser(reader))
+	j := journal.NewEngine(dir)
+	defer j.Close()
+	proj := projection.NewEngine(j)
+	defer proj.Close()
+	gate := policy.NewGate(proj)
+	ws := workspace.NewManager(gate, sandbox.NewEngine(sandbox.ModeDisabled, true))
+	svc := workbench.NewService(config.Default(), ctrl, j, proj, ws, gate, nil, nil)
+	idx, err := share.NewIndex(ctrl)
+	require.NoError(t, err)
+	svc.SetShareControl(idx, nil)
+	tc := &tenant.Context{UserID: reader.ID, Username: reader.Username, WorkspaceRoot: reader.WorkspaceRoot, Role: reader.Role}
+	// Load the projection before sending. Cold replay recovers abandoned turns as interrupted.
+	_, err = proj.StateFor(owner.ID)
+	require.NoError(t, err)
+	old := time.Now().UTC().Add(-45 * 24 * time.Hour)
+	_, err = j.AppendBatchForUser(owner.ID, []journal.BatchEvent{
+		{Kind: journal.EventThreadCreated, ThreadID: "source", WorkspaceID: "orig", Timestamp: old, Payload: projection.ThreadView{ID: "source", WorkspaceID: "orig", Title: "Plan"}},
+		{Kind: journal.EventTurnUserMessage, ThreadID: "source", TurnID: "u", Timestamp: old, Payload: projection.UserMessage{IsolatedTargets: []string{}, Content: "question"}},
+		{Kind: journal.EventTurnStarted, ThreadID: "source", TurnID: "a", Timestamp: old, ActorID: "studio"},
+		{Kind: journal.EventTurnTextDelta, ThreadID: "source", TurnID: "a", Timestamp: old, Payload: journal.TextDelta{Text: "in progress"}},
+	})
+	require.NoError(t, err)
+	_, rec, err := ctrl.UpsertThreadShare(owner.ID, "source", reader.ID, store.SharePermissionView)
+	require.NoError(t, err)
+	idx.UpsertThreadShare(rec)
+	for _, view := range []projection.WorkspaceView{
+		{ID: "ws-default", Path: reader.WorkspaceRoot, Archived: true},
+		{ID: "root", Path: "/"},
+		{ID: "zzz", Path: t.TempDir()},
+		{ID: "abc", Path: t.TempDir()},
+	} {
+		_, err := j.AppendBatchForUser(reader.ID, []journal.BatchEvent{{Kind: journal.EventWorkspaceRegistered, WorkspaceID: view.ID, Timestamp: old, Payload: view}})
+		require.NoError(t, err)
+	}
+	fork := func(target, upTo string) (map[string]any, error) {
+		raw, _ := json.Marshal(map[string]any{"ownerUserId": owner.ID, "threadId": "source", "targetWorkspaceId": target, "upToTurnId": upTo})
+		return svc.Dispatch(t.Context(), tc, "share.thread.fork", raw)
+	}
+	state, err := proj.StateFor(reader.ID)
+	require.NoError(t, err)
+	for _, id := range []string{"ws-default", "root"} {
+		_, err = fork(id, "u")
+		require.ErrorIs(t, err, policy.ErrInvalidInput)
+	}
+	_, err = fork("", "")
+	require.ErrorContains(t, err, "仍在生成")
+	require.Empty(t, state.Bootstrap().Threads)
+	result, err := fork("zzz", "u")
+	require.NoError(t, err)
+	require.Equal(t, "zzz", result["thread"].(projection.ThreadView).WorkspaceID)
+	require.Equal(t, 1, result["copiedTurns"])
+	_, err = j.AppendBatchForUser(owner.ID, []journal.BatchEvent{
+		{Kind: journal.EventTurnTextDelta, ThreadID: "source", TurnID: "a", Timestamp: old, Payload: journal.TextDelta{Text: " and complete"}},
+		{Kind: journal.EventTurnCompleted, ThreadID: "source", TurnID: "a", Timestamp: old, Payload: map[string]string{"status": "done"}},
+	})
+	require.NoError(t, err)
+	before := time.Now().UTC()
+	result, err = fork("", "")
+	require.NoError(t, err)
+	id := result["thread"].(projection.ThreadView).ID
+	copy, ok := state.GetThread(id)
+	require.True(t, ok)
+	require.Equal(t, "abc", copy.WorkspaceID)
+	require.False(t, copy.UpdatedAt.Before(before))
+	turns, _ := state.ThreadTimeline(id)
+	require.Len(t, turns, 2)
+	require.Equal(t, "in progress and complete", turns[1].Content)
+	require.Equal(t, "done", turns[1].Status)
+	n, err := svc.AutoArchiveStaleThreadsForUser(reader.ID, time.Now().UTC())
+	require.NoError(t, err)
+	require.Zero(t, n)
 }

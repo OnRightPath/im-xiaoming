@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"im-xiaoming/internal/kernel/sandbox"
 	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
+	"im-xiaoming/internal/kernel/workspace"
 	"im-xiaoming/internal/store"
 )
 
@@ -26,8 +26,6 @@ const (
 	maxCrossTenantForkTurns = 500
 	maxCrossTenantForkBytes = 32 * 1024 * 1024
 )
-
-var forkHostPathRe = regexp.MustCompile(`(?i)(?:/(?:home|users|root|private|var|tmp|mnt|media|opt|srv|run)/|[a-z]:[\\/]users[\\/])[^\s"'<>，。；）)]+`)
 
 func (s *Service) SetShareControl(idx *share.Index, notifier share.Notifier) {
 	s.shares = idx
@@ -210,33 +208,6 @@ func (s *Service) buildWorkspaceSharedWith(ownerUserID int64, wsID string, users
 		})
 	}
 	return out
-}
-
-func sanitizeSharedThreadPayload(th *projection.ThreadView, owner *store.UserRecord, wsName, perm, source string, sharedWith []share.ParticipantView, summary *share.SummaryView) map[string]any {
-	cp := *th
-	cp.ACPSessionID = ""
-	cp.ACPSessions = nil
-	cp.Directory = nil
-	cp.SavedTrees = nil
-	cp.PendingWrite = ""
-	cp.GuestPhase = ""
-	cp.WriteNotice = ""
-	cp.ReviewedSeq = 0
-	b, _ := json.Marshal(cp)
-	m := map[string]any{}
-	_ = json.Unmarshal(b, &m)
-	m["ownerUserId"] = owner.ID
-	m["ownerUsername"] = owner.Username
-	m["ownerName"] = share.DisplayName(owner)
-	m["workspaceName"] = wsName
-	m["sharePermission"] = perm
-	m["shareSource"] = source
-	m["isShared"] = true
-	m["sharedWith"] = sharedWith
-	if summary != nil {
-		m["summary"] = summary
-	}
-	return m
 }
 
 func sanitizeSharedWorkspacePayload(ws *projection.WorkspaceView, owner *store.UserRecord, recipientIsAdmin bool, perm string, sharedWith []share.ParticipantView, summary *share.SummaryView) map[string]any {
@@ -567,7 +538,7 @@ func (s *Service) shareThreadUpsert(tc *tenant.Context, raw json.RawMessage) (ma
 			Title:         th.Title,
 			Permission:    effPerm,
 			SharedWith:    sharedWith,
-			Thread:        sanitizeSharedThreadPayload(th, ownerRec, wsName, effPerm, effSource, sharedWith, sumView),
+			Thread:        share.ThreadPayload(th, ownerRec, wsName, effPerm, effSource, sharedWith, sumView),
 			Summary:       sumView,
 		})
 	}
@@ -664,7 +635,7 @@ func (s *Service) shareThreadRevoke(tc *tenant.Context, raw json.RawMessage) (ma
 				Title:         th.Title,
 				Permission:    remPerm,
 				SharedWith:    sharedWith,
-				Thread:        sanitizeSharedThreadPayload(th, ownerRec, wsName, remPerm, remSource, sharedWith, sumView),
+				Thread:        share.ThreadPayload(th, ownerRec, wsName, remPerm, remSource, sharedWith, sumView),
 				Summary:       sumView,
 			})
 		}
@@ -878,16 +849,6 @@ func (s *Service) cancelRevokedWorkspaceTurns(ownerUserID int64, wsID string, ta
 	}
 }
 
-func redactForkText(s string, ownerPaths ...string) string {
-	for _, p := range ownerPaths {
-		p = strings.TrimSpace(p)
-		if p != "" && p != "/" {
-			s = strings.ReplaceAll(s, p, "[workspace]")
-		}
-	}
-	return forkHostPathRe.ReplaceAllString(s, "[path]")
-}
-
 func filterNativeTurns(turns []*projection.TurnView) []*projection.TurnView {
 	var out []*projection.TurnView
 	for round, targets := range projection.DialogueRounds(turns) {
@@ -896,6 +857,37 @@ func filterNativeTurns(turns []*projection.TurnView) []*projection.TurnView {
 		}
 	}
 	return out
+}
+
+func usableForkWorkspace(tc *tenant.Context, ws *projection.WorkspaceView) bool {
+	if ws == nil || ws.Archived || strings.TrimSpace(ws.Path) == "" {
+		return false
+	}
+	dir, err := tc.ResolveWorkspacePath(ws.Path)
+	return err == nil && !workspace.IsDisallowedSnapshotRoot(dir)
+}
+
+// Never publish a private copy through an implicit destination with existing recipients.
+func (s *Service) privateForkWorkspace(tc *tenant.Context, st *projection.TenantState) string {
+	var root, fallback string
+	for _, ws := range st.Bootstrap().Workspaces {
+		if !usableForkWorkspace(tc, ws) || (s.shares != nil && len(s.shares.DirectWorkspaceShares(tc.UserID, ws.ID)) > 0) {
+			continue
+		}
+		if ws.ID == "ws-default" {
+			return ws.ID
+		}
+		if root == "" && filepath.Clean(ws.Path) == filepath.Clean(tc.WorkspaceRoot) {
+			root = ws.ID
+		}
+		if fallback == "" {
+			fallback = ws.ID
+		}
+	}
+	if root != "" {
+		return root
+	}
+	return fallback
 }
 
 // shareThreadFork materializes a self-contained copy of a shared (or own) thread into
@@ -946,16 +938,23 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 	targetWSID := strings.TrimSpace(p.TargetWorkspaceID)
 	needDefaultWS := false
 	if targetWSID != "" {
-		if _, ok := targetSt.GetWorkspace(targetWSID); !ok {
+		ws, ok := targetSt.GetWorkspace(targetWSID)
+		if !ok {
 			return nil, fmt.Errorf("%w: target workspace %q not found", policy.ErrNotFound, targetWSID)
 		}
+		if !usableForkWorkspace(tc, ws) {
+			return nil, fmt.Errorf("%w: 请选择未归档的个人项目目录", policy.ErrInvalidInput)
+		}
 	} else {
-		if _, ok := targetSt.GetWorkspace("ws-default"); ok {
+		targetWSID = s.privateForkWorkspace(tc, targetSt)
+		if targetWSID == "" {
+			if !usableForkWorkspace(tc, &projection.WorkspaceView{Path: tc.WorkspaceRoot}) {
+				return nil, fmt.Errorf("%w: 请先创建可用的个人工作区", policy.ErrInvalidInput)
+			}
 			targetWSID = "ws-default"
-		} else if boot := targetSt.Bootstrap(); len(boot.Workspaces) > 0 {
-			targetWSID = boot.Workspaces[0].ID
-		} else {
-			targetWSID = "ws-default"
+			if _, exists := targetSt.GetWorkspace(targetWSID); exists {
+				targetWSID = uuid.NewString()
+			}
 			needDefaultWS = true
 		}
 	}
@@ -982,7 +981,13 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 	}
 	turns = filterNativeTurns(turns)
 	if len(turns) > maxCrossTenantForkTurns {
-		turns = turns[len(turns)-maxCrossTenantForkTurns:]
+		return nil, fmt.Errorf("%w: 对话过长，请选择较早的消息复制", policy.ErrInvalidInput)
+	}
+
+	for _, turn := range turns {
+		if turn.Status == "streaming" {
+			return nil, fmt.Errorf("%w: 回复仍在生成，请等待完成或从已完成的消息复制", policy.ErrInvalidInput)
+		}
 	}
 
 	// Re-validate agent, model, and group members against recipient tc (reject isolated/disallowed).
@@ -1065,6 +1070,9 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
 		base := strings.TrimSuffix(strings.TrimSpace(src.Title), " · 副本")
+		if ownerID != tc.UserID {
+			base = share.RedactText(base, ownerPaths...)
+		}
 		if base == "" {
 			base = "共享对话"
 		}
@@ -1095,8 +1103,8 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 
 	batch := make([]journal.BatchEvent, 0, 2+len(turns)*3)
 	if needDefaultWS {
-		if strings.TrimSpace(tc.WorkspaceRoot) != "" {
-			_ = os.MkdirAll(tc.WorkspaceRoot, 0o755)
+		if err := os.MkdirAll(tc.WorkspaceRoot, 0o755); err != nil {
+			return nil, err
 		}
 		batch = append(batch, journal.BatchEvent{
 			Kind:        journal.EventWorkspaceRegistered,
@@ -1127,18 +1135,14 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 		}
 		content := srcTurn.Content
 		if ownerID != tc.UserID {
-			content = redactForkText(content, ownerPaths...)
+			content = share.RedactText(content, ownerPaths...)
 		}
 		if totalBytes+len(content) > maxCrossTenantForkBytes {
-			break
+			return nil, fmt.Errorf("%w: 对话过大，请选择较早的消息复制", policy.ErrInvalidInput)
 		}
 		totalBytes += len(content)
 
 		newTurnID := uuid.NewString()
-		ts := srcTurn.CreatedAt
-		if ts.IsZero() {
-			ts = now
-		}
 
 		if srcTurn.Role == "user" {
 			batch = append(batch, journal.BatchEvent{
@@ -1147,7 +1151,7 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 				ThreadID:    newThreadID,
 				TurnID:      newTurnID,
 				ActorID:     srcTurn.ActorID,
-				Timestamp:   ts,
+				Timestamp:   now,
 				Payload: projection.UserMessage{
 					Content:         content,
 					AwaitingStart:   false,
@@ -1173,7 +1177,7 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 			ThreadID:    newThreadID,
 			TurnID:      newTurnID,
 			ActorID:     actorID,
-			Timestamp:   ts,
+			Timestamp:   now,
 			Payload: map[string]any{
 				"actorName":         srcTurn.ActorName,
 				"model":             srcTurn.Model,
@@ -1184,7 +1188,7 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 		for _, tool := range srcTurn.Tools {
 			toolTitle := tool.Title
 			if ownerID != tc.UserID {
-				toolTitle = redactForkText(toolTitle, ownerPaths...)
+				toolTitle = share.ToolSummary(tool).Title
 			}
 			batch = append(batch, journal.BatchEvent{
 				Kind:        journal.EventTurnToolEvent,
@@ -1192,7 +1196,7 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 				ThreadID:    newThreadID,
 				TurnID:      newTurnID,
 				ActorID:     actorID,
-				Timestamp:   ts,
+				Timestamp:   now,
 				Payload: projection.ToolEvent{
 					ToolCallID:       tool.ToolCallID,
 					ParentToolCallID: tool.ParentToolCallID,
@@ -1210,12 +1214,12 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 				ThreadID:    newThreadID,
 				TurnID:      newTurnID,
 				ActorID:     actorID,
-				Timestamp:   ts,
+				Timestamp:   now,
 				Payload:     journal.TextDelta{Text: content},
 			})
 		}
 		status := srcTurn.Status
-		if status == "" || status == "streaming" {
+		if status == "" {
 			status = "done"
 		}
 		batch = append(batch, journal.BatchEvent{
@@ -1224,7 +1228,7 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 			ThreadID:    newThreadID,
 			TurnID:      newTurnID,
 			ActorID:     actorID,
-			Timestamp:   ts,
+			Timestamp:   now,
 			Payload: map[string]any{
 				"status": status,
 			},
@@ -1232,6 +1236,10 @@ func (s *Service) shareThreadFork(ctx context.Context, tc *tenant.Context, raw j
 		copiedTurns++
 	}
 
+	// Permission may have been revoked while the source history was read.
+	if _, _, err := s.authorizeThreadAccess(ownerID, tc, srcID, false); err != nil {
+		return nil, err
+	}
 	evs, err := s.journal.AppendBatchForUser(tc.UserID, batch)
 	if err != nil {
 		return nil, err

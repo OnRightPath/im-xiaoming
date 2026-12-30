@@ -1160,6 +1160,35 @@ func TestACP_ExplicitConfigFailureDoesNotRunWrongModel(t *testing.T) {
 		require.Equal(t, "end_turn", res.StopReason)
 		require.Equal(t, "MINIMAL_OK", got.String())
 	})
+
+	t.Run("ProfileTitle automatically lowers advertised thinking effort when unspecified", func(t *testing.T) {
+		a := NewAdapter(policy.NewGate(nil), sandbox.NewEngine(sandbox.ModeDisabled, true), 5*time.Minute)
+		defer a.CloseAll()
+
+		tc := testAdminTenant(t)
+		ag := helperAgentRecord("mock-title-effort", "config-reject")
+
+		var got strings.Builder
+		res, err := a.RunTurn(context.Background(), actor.RunRequest{
+			Tenant:   tc,
+			ThreadID: "title-effort-check",
+			Agent:    ag,
+			CWD:      tc.WorkspaceRoot,
+			Profile:  actor.ProfileTitle,
+			Model:    "model-a",
+			Prompt:   "generate concise title",
+			OnEvent: func(ev actor.StreamEvent) {
+				if ev.Type == "text_delta" {
+					if m, ok := ev.Data.(map[string]string); ok {
+						got.WriteString(m["text"])
+					}
+				}
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, "end_turn", res.StopReason)
+		require.Equal(t, "model=model-a;mode=code;effort=low", got.String())
+	})
 }
 
 func TestACP_CreateTerminalSandboxesNonAdmin(t *testing.T) {

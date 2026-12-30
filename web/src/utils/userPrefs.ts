@@ -13,6 +13,7 @@ export type PermissionProfile = 'strict' | 'daily' | 'trusted' | 'auto'
 export interface UserPrefs {
   workspaceApprovals?: Record<string, PermissionProfile>
   activeWorkspaceId?: string
+  activeSharedThreadKey?: string
   railFilterWorkspaceId?: string
   activeThreadByWorkspace?: Record<string, string>
   lastAgentId?: string

@@ -51,7 +51,8 @@ type Runtime struct {
 	queueUndo            sync.Map
 	queueLocks           map[string]*threadQueueLock
 	sessionGen           map[string]uint64
-	pendingAutoTitle     map[string]string
+	autoTitleInFlight    map[string]struct{}
+	autoTitleFailures    map[string]autoTitleFailure
 	collabGuideSent      map[string]string
 	maxRelayHops         int
 	dequeueMaxRetries    int
@@ -72,20 +73,21 @@ func NewRuntime(
 ) *Runtime {
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	return &Runtime{
-		journal:          j,
-		proj:             p,
-		workspace:        ws,
-		policy:           gate,
-		control:          ctrl,
-		transport:        tr,
-		closeCtx:         closeCtx,
-		closeCancel:      closeCancel,
-		active:           make(map[string]*activeRun),
-		queueLocks:       make(map[string]*threadQueueLock),
-		sessionGen:       make(map[string]uint64),
-		pendingAutoTitle: make(map[string]string),
-		collabGuideSent:  make(map[string]string),
-		maxRelayHops:     defaultMaxAgentRelayHops,
+		journal:           j,
+		proj:              p,
+		workspace:         ws,
+		policy:            gate,
+		control:           ctrl,
+		transport:         tr,
+		closeCtx:          closeCtx,
+		closeCancel:       closeCancel,
+		active:            make(map[string]*activeRun),
+		queueLocks:        make(map[string]*threadQueueLock),
+		sessionGen:        make(map[string]uint64),
+		autoTitleInFlight: make(map[string]struct{}),
+		autoTitleFailures: make(map[string]autoTitleFailure),
+		collabGuideSent:   make(map[string]string),
+		maxRelayHops:      defaultMaxAgentRelayHops,
 	}
 }
 
@@ -171,7 +173,7 @@ func (r *Runtime) isThreadSharedMode(ownerUserID, actorUserID int64, th *project
 		return true
 	}
 	idx := r.shareIndex()
-	return idx != nil && th != nil && idx.IsThreadActivelyShared(ownerUserID, th.ID, th.WorkspaceID, th.CreatedSeq)
+	return idx != nil && th != nil && idx.HasCollaborators(ownerUserID, th.ID, th.WorkspaceID, th.CreatedSeq)
 }
 
 // resolveSharedExecutionContext builds the split-principal execution context for a turn.
@@ -489,15 +491,7 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 		return result, err
 	}
 
-	if isPlaceholderTitle(th.Title) {
-		short := quickFallbackTitle(content)
-		r.mu.Lock()
-		r.pendingAutoTitle[key] = short
-		r.mu.Unlock()
-		_, _ = r.journal.Append(tc, journal.EventThreadUpdated, th.WorkspaceID, threadID, "", tc.Username, map[string]any{
-			"title": short,
-		})
-	}
+	r.applyQuickFallbackTitle(ownerUserID, tc, th, content)
 
 	if run.background {
 		ctx = context.WithValue(ctx, backgroundRunKey{}, true)
@@ -510,7 +504,7 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 }
 
 // submitSharedMessageLocked implements Brainstorming Mode for shared threads:
-//   - Plain messages without explicit @agent persist immediately as humanOnly (zero quota, zero queue, AwaitingStart=false).
+//   - Collaborator messages without explicit @agent persist immediately as humanOnly (zero quota, zero queue, AwaitingStart=false).
 //   - Explicit @agent mentions are checked against ALL enabled agents (plus isolated aliases):
 //     disallowed/isolated mentions reject 403 BEFORE persisting; valid mentions pre-check sender's quota & model,
 //     then trigger ONLY the mentioned agent(s).
@@ -552,7 +546,7 @@ func (r *Runtime) submitSharedMessageLocked(
 	}
 
 	// Strictly check @agent mentions against all enabled agents + isolated aliases BEFORE persisting.
-	matched, err := r.resolveSharedMentions(actorTC, th, content)
+	matched, err := r.sharedTargets(ownerUserID, actorTC, th, content)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -599,12 +593,15 @@ func (r *Runtime) submitSharedMessageLocked(
 		if err != nil {
 			return SendResult{}, err
 		}
+		if !res.Duplicate {
+			r.applyQuickFallbackTitle(ownerUserID, actorTC, th, content)
+		}
 		res.HumanOnly = true
 		res.Queued = false
 		return res, nil
 	}
 
-	// Explicit @agent Turn Trigger: pre-flight verify execution context & sender's quota/model BEFORE persisting.
+	// Agent turn: pre-flight verify execution context & sender's quota/model BEFORE persisting.
 	if _, _, _, _, err := r.resolveSharedExecutionContext(ownerUserID, actorTC, th); err != nil {
 		return SendResult{}, err
 	}
@@ -632,6 +629,10 @@ func (r *Runtime) submitSharedMessageLocked(
 		return SendResult{}, errors.New("runtime closed")
 	}
 	if cur := r.active[key]; cur != nil {
+		if interrupt && actorTC.UserID != ownerUserID && cur.triggeredByUserID != actorTC.UserID {
+			r.mu.Unlock()
+			return SendResult{}, tenant.ErrForbidden
+		}
 		r.mu.Unlock()
 		result, err := r.enqueueForOwner(ownerUserID, actorTC, th, item, interrupt)
 		if err != nil || result.Duplicate {
@@ -689,15 +690,7 @@ func (r *Runtime) submitSharedMessageLocked(
 		return result, err
 	}
 
-	if ownerUserID == actorTC.UserID && isPlaceholderTitle(th.Title) {
-		short := quickFallbackTitle(content)
-		r.mu.Lock()
-		r.pendingAutoTitle[key] = short
-		r.mu.Unlock()
-		_, _ = r.journal.AppendForUser(ownerUserID, journal.EventThreadUpdated, th.WorkspaceID, threadID, "", actorTC.Username, map[string]any{
-			"title": short,
-		})
-	}
+	r.applyQuickFallbackTitle(ownerUserID, actorTC, th, content)
 
 	go r.runThreadLoop(ctx, ownerUserID, actorTC, threadID, item, nil)
 	return result, nil
@@ -749,9 +742,16 @@ type sharedCancelTransport interface {
 	CancelUserConnections(userID int64)
 }
 
-func (r *Runtime) CancelForOwner(ownerUserID int64, threadID string) {
-	_ = r.WithThreadLock(ownerUserID, threadID, func() error {
-		r.cancelCurrent(ownerUserID, threadID)
+func (r *Runtime) CancelAsCollaborator(ownerUserID, actorID int64, threadID string) error {
+	return r.WithThreadLock(ownerUserID, threadID, func() error {
+		r.mu.Lock()
+		cur := r.active[runKey(ownerUserID, threadID)]
+		allowed := cur != nil && cur.triggeredByUserID == actorID
+		r.mu.Unlock()
+		if !allowed {
+			return tenant.ErrForbidden
+		}
+		r.cancelRunIfActive(ownerUserID, threadID, cur)
 		return nil
 	})
 }
@@ -893,7 +893,7 @@ func (r *Runtime) ResetThreadAndRun(tc *tenant.Context, threadID string, fn func
 	} else {
 		delete(r.sessionGen, key)
 	}
-	delete(r.pendingAutoTitle, key)
+	delete(r.autoTitleFailures, key)
 	r.mu.Unlock()
 
 	r.cancelCurrent(tc.UserID, threadID)
@@ -915,6 +915,13 @@ func (r *Runtime) persistSessionIfCurrent(
 	collabSig string,
 ) bool {
 	return r.persistSessionIfCurrentForOwner(tc.UserID, workspaceID, threadID, agentID, agentID, acpSessionID, expectedGen, newSession, collabSig)
+}
+
+func (r *Runtime) isSessionGenCurrent(ownerUserID int64, threadID string, expectedGen uint64) bool {
+	key := runKey(ownerUserID, threadID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sessionGen[key] == expectedGen
 }
 
 func (r *Runtime) persistSessionIfCurrentForOwner(

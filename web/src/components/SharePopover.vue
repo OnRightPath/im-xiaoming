@@ -25,7 +25,6 @@ const props = withDefaults(
     workspaceId?: string
     workspaceName?: string
     canShareWorkspace?: boolean
-    workspaceAlreadyShared?: boolean
   }>(),
   {
     title: '',
@@ -40,7 +39,6 @@ const props = withDefaults(
     workspaceId: '',
     workspaceName: '',
     canShareWorkspace: false,
-    workspaceAlreadyShared: false,
   },
 )
 
@@ -89,6 +87,10 @@ const recipientByUserId = computed(() => {
 const candidateMembers = computed(() =>
   studio.familyMembers.filter((m) => m.id !== auth.user?.id),
 )
+const workspaceAlreadyShared = computed(() => {
+  const recipients = studio.ownShares.workspaces[props.workspaceId]?.sharedWith
+  return Boolean(recipients?.length && candidateMembers.value.every(m => recipients.some(r => r.userId === m.id)))
+})
 
 const headingTitle = computed(() => {
   if (props.readonly) {
@@ -121,7 +123,7 @@ async function toggleMember(userId: number, enabled: boolean) {
           threadId: props.targetId,
           targetUserId: userId,
           permission: 'view',
-          includeWorkspace: props.canShareWorkspace && !props.workspaceAlreadyShared ? includeWorkspace.value : false,
+          includeWorkspace: props.canShareWorkspace && !workspaceAlreadyShared.value ? includeWorkspace.value : false,
         })
         if (res?.workspaceShared) {
           includeWorkspace.value = false
@@ -166,12 +168,13 @@ async function setPermission(userId: number, permission: SharePermission) {
   setBusy(userId, true)
   try {
     if (props.targetType === 'thread') {
-      await studio.upsertThreadShare({
+      const res = await studio.upsertThreadShare({
         threadId: props.targetId,
         targetUserId: userId,
         permission,
-        includeWorkspace: props.canShareWorkspace && !props.workspaceAlreadyShared ? includeWorkspace.value : false,
+        includeWorkspace: props.canShareWorkspace && !workspaceAlreadyShared.value ? includeWorkspace.value : false,
       })
+      if (res?.workspaceShared) includeWorkspace.value = false
     } else {
       await studio.upsertWorkspaceShare({
         workspaceId: props.targetId,
@@ -467,12 +470,19 @@ onBeforeUnmount(() => {
 
         <!-- Contextual Default-Off Opt-In Toggles (shown only when contacts exist) -->
         <div
-          v-if="candidateMembers.length > 0 && targetType === 'thread' && (canShareWorkspace || workspaceAlreadyShared)"
+          v-if="candidateMembers.length > 0 && targetType === 'thread'"
           class="sp-opt-strip"
         >
           <div v-if="workspaceAlreadyShared" class="sp-opt-status">
             <Folder :size="13.5" class="sp-opt-ic ok" />
             <span class="sp-opt-label">{{ tr('所属项目已共享') }}<template v-if="workspaceName"> · {{ workspaceName }}</template></span>
+          </div>
+          <div v-else-if="!canShareWorkspace" class="sp-opt-status">
+            <Folder :size="13.5" class="sp-opt-ic" />
+            <span class="sp-opt-copy">
+              <span class="sp-opt-label">{{ tr('仅共享对话') }}</span>
+              <span class="sp-opt-sub">{{ tr('要协作编辑文件，请先将对话移至独立项目目录。') }}</span>
+            </span>
           </div>
           <div
             v-else

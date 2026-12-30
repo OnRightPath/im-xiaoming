@@ -407,6 +407,9 @@ export function createShareModule(deps: ShareModuleDeps) {
     if (Object.keys(baselinePatch).length > 0) {
       saveUserPrefs(deps.prefUsername(), { sharedReviewedSeq: baselinePatch })
     }
+    // Bootstrap only includes metadata. The next open must re-read each
+    // owner's timeline even if a previous socket had fully hydrated it.
+    sharedState.hydratedSeqByThread = {}
     // Evict cached turns for threads no longer accessible.
     for (const tid of Object.keys(sharedState.turnsByThread)) {
       if (!validIds.has(tid)) {
@@ -1302,12 +1305,16 @@ export function createShareModule(deps: ShareModuleDeps) {
   }): Promise<string> {
     deps.clearError()
     const epoch = deps.sessionEpoch.value
+    const active = deps.projected.workspaces.find((w) => w.id === deps.activeWorkspaceId.value && !w.archived)
+    const targetWorkspaceId = opts.targetWorkspaceId || (
+      active && active.path && active.path !== '/' && !ownShares.workspaces[active.id]?.isShared ? active.id : ''
+    )
     const res = await dispatchCommand<{ thread?: ThreadView; copiedTurns?: number; seq?: number }>(
       'share.thread.fork',
       {
         ownerUserId: opts.ownerUserId,
         threadId: opts.threadId,
-        ...(opts.targetWorkspaceId ? { targetWorkspaceId: opts.targetWorkspaceId } : {}),
+        ...(targetWorkspaceId ? { targetWorkspaceId } : {}),
         ...(opts.upToTurnId ? { upToTurnId: opts.upToTurnId } : {}),
         ...(opts.title ? { title: opts.title } : {}),
       },
@@ -1322,7 +1329,7 @@ export function createShareModule(deps: ShareModuleDeps) {
     } else if (isSharedWsKey(deps.activeWorkspaceId.value)) {
       deps.activeWorkspaceId.value = deps.projected.workspaces.find((w) => !w.archived)?.id || ''
     }
-    if (deps.railFilterWorkspaceId.value && deps.railFilterWorkspaceId.value.startsWith(SHARED_WS_PREFIX)) {
+    if (deps.railFilterWorkspaceId.value && deps.railFilterWorkspaceId.value !== created.workspaceId) {
       deps.railFilterWorkspaceId.value = ''
       saveUserPrefs(deps.prefUsername(), { railFilterWorkspaceId: '' })
     }

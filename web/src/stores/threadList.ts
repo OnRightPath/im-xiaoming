@@ -160,46 +160,27 @@ export function createThreadList({
     return workspaceById.value[cur.workspaceId]?.archived ? cur.id : ''
   })
 
-  const workspaceThreads = computed(() => {
+  function scopedThreads(archived: boolean) {
     const filterKey = railFilterWorkspaceId.value
+    const ws = activeWorkspace.value
     if (filterKey === SHARED_THREADS_FILTER_KEY) {
       return sharedThreads.value
-        .filter((t) => !t.archived && !sharedWorkspaceByKey.value[sharedWsKey(t.ownerUserId, t.workspaceId)])
+        .filter((t) => Boolean(t.archived) === archived && !sharedWorkspaceByKey.value[sharedWsKey(t.ownerUserId, t.workspaceId)])
         .sort(byRecentUpdate)
     }
-    const parsedShared = parseSharedWsKey(filterKey)
-    if (parsedShared) {
+    const shared = parseSharedWsKey(filterKey) || (ws?.ownerUserId ? { ownerUserId: ws.ownerUserId, workspaceId: ws.id } : null)
+    if (shared) {
       return sharedThreads.value
-        .filter(
-          (t) =>
-            !t.archived &&
-            t.ownerUserId === parsedShared.ownerUserId &&
-            t.workspaceId === parsedShared.workspaceId,
-        )
+        .filter((t) => Boolean(t.archived) === archived && t.ownerUserId === shared.ownerUserId && t.workspaceId === shared.workspaceId)
         .sort(byRecentUpdate)
     }
-    const ws = activeWorkspace.value
-    if (ws?.ownerUserId) {
-      return sharedThreads.value
-        .filter((t) => !t.archived && t.ownerUserId === ws.ownerUserId && t.workspaceId === ws.id)
-        .sort(byRecentUpdate)
-    }
-    const wsId = ws?.id
     return projected.threads
-      .filter((t) => !t.archived && (!wsId || !t.workspaceId || t.workspaceId === wsId))
-      .sort(byPinnedThenRecent)
-  })
+      .filter((t) => Boolean(t.archived) === archived && (!ws?.id || !t.workspaceId || t.workspaceId === ws.id))
+      .sort(archived ? byRecentUpdate : byPinnedThenRecent)
+  }
 
-  const archivedWorkspaceThreads = computed(() => {
-    const filterKey = railFilterWorkspaceId.value
-    if (filterKey === SHARED_THREADS_FILTER_KEY || parseSharedWsKey(filterKey) || activeWorkspace.value?.ownerUserId) {
-      return []
-    }
-    const wsId = activeWorkspace.value?.id
-    return projected.threads
-      .filter((t) => Boolean(t.archived) && (!wsId || !t.workspaceId || t.workspaceId === wsId))
-      .sort(byRecentUpdate)
-  })
+  const workspaceThreads = computed(() => scopedThreads(false))
+  const archivedWorkspaceThreads = computed(() => scopedThreads(true))
 
   const allActiveThreads = computed(() => {
     const pinnedArchivedCurId = archivedWsActiveThreadId.value
@@ -214,16 +195,13 @@ export function createThreadList({
     return [...own, ...sh].sort(byPinnedThenRecent)
   })
 
-  const allArchivedThreads = computed(() => {
-    return projected.threads
-      .filter((t) => {
-        if (!t.archived) return false
-        if (!t.workspaceId) return true
-        const ws = workspaceById.value[t.workspaceId]
-        return !ws?.archived
-      })
-      .sort(byRecentUpdate)
-  })
+  // Threads stranded in an archived workspace remain discoverable here,
+  // including older copies made before fork destinations were validated.
+  const allArchivedThreads = computed(() => [
+    ...projected.threads.filter((t) => t.archived || (t.workspaceId && workspaceById.value[t.workspaceId]?.archived &&
+      t.id !== archivedWsActiveThreadId.value && !t.running && !isThreadUnreviewed(t))),
+    ...sharedThreads.value.filter((t) => t.archived),
+  ].sort(byRecentUpdate))
 
   const otherRunningThreads = computed(() => {
     const filterKey = railFilterWorkspaceId.value

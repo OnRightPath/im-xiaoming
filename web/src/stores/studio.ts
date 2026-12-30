@@ -22,7 +22,7 @@ import { useStageStore } from './stageStore'
 import { createWhiteboardActions } from './whiteboardActions'
 import { createStreamDeltas } from './streamDeltas'
 import { createAgentMetadata } from './agentMetadata'
-import { createShareModule, isSharedWsKey, SHARED_THREADS_FILTER_KEY } from './shareModule'
+import { createShareModule, isSharedWsKey, sharedWsKey, SHARED_THREADS_FILTER_KEY } from './shareModule'
 import { createThreadModule } from './threadModule'
 import { useUiStore, type SelectionDraft } from './uiStore'
 import { createWorkspaceModule } from './workspaceModule'
@@ -291,7 +291,6 @@ export const useStudioStore = defineStore('studio', () => {
     sharedThreads: shareMod.sharedThreads,
     sharedWorkspaceByKey: shareMod.sharedWorkspaceByKey,
     isOwnThread: shareMod.isOwnThread,
-    isThreadActivelyShared: shareMod.isThreadActivelyShared,
     onOwnThreadCreated: shareMod.seedOwnThreadShareFromWorkspace,
     isSharedThreadUnreviewed: shareMod.isSharedThreadUnreviewed,
     markSharedThreadReviewed: shareMod.markSharedThreadReviewed,
@@ -483,15 +482,22 @@ export const useStudioStore = defineStore('studio', () => {
     if (!validThreadIds.has(thMod.activeThreadId.value) && !validSharedThreadIds.has(thMod.activeThreadId.value)) {
       thMod.activeThreadId.value = ''
     }
-    const selectedWorkspace = thMod.activeThread.value?.workspaceId
-    if (selectedWorkspace && selectedWorkspace !== wsMod.activeWorkspaceId.value && wsMod.workspaceById.value[selectedWorkspace]) {
-      wsMod.activeWorkspaceId.value = selectedWorkspace
+    const sharedKey = prefs.activeSharedThreadKey || (isSharedWsKey(prefs.activeWorkspaceId) ? prefs.activeWorkspaceId : '')
+    const savedSharedId = sharedKey && prefs.activeThreadByWorkspace?.[sharedKey]
+    const savedShared = savedSharedId && shareMod.sharedThreadById.value.get(savedSharedId)
+    const restoredShared = savedShared && sharedWsKey(savedShared.ownerUserId, savedShared.workspaceId) === sharedKey
+      ? savedShared : undefined
+    const selected = thMod.activeThread.value || restoredShared
+    if (selected) {
+      const workspaceKey = selected.ownerUserId && !shareMod.isOwnThread(selected)
+        ? sharedWsKey(selected.ownerUserId, selected.workspaceId)
+        : selected.workspaceId
+      // A direct thread grant has no workspace grant. Keep the user's last
+      // personal workspace as the destination for new conversations.
+      if (workspaceKey && wsMod.workspaceById.value[workspaceKey]) wsMod.activeWorkspaceId.value = workspaceKey
     }
-    const savedThreadId =
-      thMod.activeThreadId.value ||
-      prefs.activeThreadByWorkspace?.[wsMod.activeWorkspaceId.value] ||
-      ''
-    const hasSavedThread = Boolean(savedThreadId && thMod.workspaceThreads.value.some((t) => t.id === savedThreadId))
+    const savedThreadId = selected?.id || prefs.activeThreadByWorkspace?.[wsMod.activeWorkspaceId.value] || ''
+    const hasSavedThread = Boolean(selected || (savedThreadId && thMod.workspaceThreads.value.some((t) => t.id === savedThreadId)))
     // Keep the thread that will be force-rehydrated below so in-flight optimistic sends
     // survive merge in applyThreadHistory, while still invalidating its hydratedSeq cursor.
     const keepTid = !opts.skipRestoreThread && hasSavedThread ? savedThreadId : ''
@@ -548,6 +554,7 @@ export const useStudioStore = defineStore('studio', () => {
       void loadAgentMeta(firstAgent)
     }
 
+    let reconnecting = false
     const currentStream = new SeqEventStream(
       () => {
         deltas.flush()
@@ -570,6 +577,7 @@ export const useStudioStore = defineStore('studio', () => {
         const meId = useAuthStore().user?.id
         if (ev.ownerUserId && meId !== undefined && ev.ownerUserId !== meId) {
           if (ev.kind === 'turn.text_delta' || ev.kind === 'turn.thought_delta') {
+            thMod.trackHistoryEvent(ev)
             shareMod.sharedDeltas.push(ev)
             return
           }
@@ -644,8 +652,19 @@ export const useStudioStore = defineStore('studio', () => {
       },
       (ok) => {
         if (stream !== currentStream) return
-        if (!ok) deltas.flush()
+        if (!ok) {
+          deltas.flush()
+          shareMod.sharedDeltas.flush()
+          shareMod.sharedState.hydratedSeqByThread = {}
+          reconnecting = true
+        }
         wsConnected.value = ok
+        // Own afterSeq replay never covers another tenant. Refresh after
+        // subscribing, including the gap between bootstrap and first open.
+        if (ok && (reconnecting || shareMod.sharedThreads.value.length || shareMod.sharedWorkspaces.value.length)) {
+          reconnecting = false
+          void shareMod.resyncShared()
+        }
       },
     )
     stream = currentStream

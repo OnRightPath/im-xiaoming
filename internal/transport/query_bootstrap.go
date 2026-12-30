@@ -148,7 +148,7 @@ func (s *Server) HandleQueryThread(w http.ResponseWriter, r *http.Request, tc *t
 		if sr, err := s.control.GetShareSummary(ownerUserID, store.ShareTargetThread, th.ID); err == nil {
 			sum = share.SummaryViewFromRecord(sr)
 		}
-		threadPayload = sanitizeSharedThreadView(th, ownerRec, wsName, sharePerm, shareSource, participants, sum)
+		threadPayload = share.ThreadPayload(th, ownerRec, wsName, sharePerm, shareSource, participants, sum)
 	}
 	resp := map[string]any{"seq": page.Seq, "thread": threadPayload, "turns": turns}
 	if paged {
@@ -173,6 +173,10 @@ func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
 		return
 	}
+	if ownerUserID != tc.UserID && s.proj == nil {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	if s.proj != nil {
 		state, err := s.proj.StateFor(ownerUserID)
 		if err != nil {
@@ -192,12 +196,25 @@ func (s *Server) HandleQueryThreadTool(w http.ResponseWriter, r *http.Request, t
 				writeErr(w, http.StatusForbidden, "forbidden")
 				return
 			}
-			resolvedTurnID, ok := findNonIsolatedToolTurnID(state, threadID, turnID, toolCallID)
-			if !ok {
-				writeErr(w, http.StatusNotFound, "tool call not found")
-				return
+			// Do not read raw journal tool events on behalf of other tenants.
+			for round, targets := range projection.DialogueRounds(state.ThreadSnapshot(threadID).Turns) {
+				if !targets.Native() {
+					continue
+				}
+				for _, turn := range round {
+					if turn == nil || (turnID != "" && turn.ID != turnID) {
+						continue
+					}
+					for _, tool := range turn.Tools {
+						if tool.ToolCallID == toolCallID {
+							writeJSON(w, http.StatusOK, map[string]any{"tool": share.ToolSummary(tool)})
+							return
+						}
+					}
+				}
 			}
-			turnID = resolvedTurnID
+			writeErr(w, http.StatusNotFound, "tool call not found")
+			return
 		}
 	}
 	payloads, err := s.journal.ToolEvents(ownerUserID, threadID, turnID, toolCallID)
@@ -225,6 +242,10 @@ func (s *Server) HandleQueryThreadThinking(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
 		return
 	}
+	if ownerUserID != tc.UserID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	st, err := s.proj.StateFor(ownerUserID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -239,16 +260,7 @@ func (s *Server) HandleQueryThreadThinking(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "turn not found")
 		return
 	}
-	if ownerUserID != tc.UserID {
-		if _, _, allowed := s.authorizeCrossTenantThread(ownerUserID, tc, st, th); !allowed {
-			writeErr(w, http.StatusForbidden, "forbidden")
-			return
-		}
-		if isIsolatedTurnInThread(st, resolvedThreadID, turnID) {
-			writeErr(w, http.StatusNotFound, "turn not found")
-			return
-		}
-	}
+
 	thinking, thoughtBlocks, ok, err := st.ReadThinking(r.Context(), resolvedThreadID, turnID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "thinking detail unavailable")

@@ -39,6 +39,18 @@ describe('SharePopover', () => {
     ]
   })
 
+  it('explains when a conversation cannot include its folder', () => {
+    const wrapper = mount(SharePopover, {
+      props: { targetType: 'thread', targetId: 'th-1', inline: true, canShareWorkspace: false },
+    })
+    try {
+      expect(wrapper.get('.sp-opt-status').text()).toContain('仅共享对话')
+      expect(wrapper.find('[aria-label="同时共享目录"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('toggles thread share with default-off includeWorkspace and upgrades to collaborate', async () => {
     dispatchCommandMock
       .mockResolvedValueOnce({

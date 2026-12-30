@@ -195,7 +195,12 @@ func (s *TenantState) Bootstrap() BootstrapPayload {
 		cp := *w
 		wsList = append(wsList, &cp)
 	}
-	sort.Slice(wsList, func(i, j int) bool { return wsList[i].CreatedAt.Before(wsList[j].CreatedAt) })
+	sort.Slice(wsList, func(i, j int) bool {
+		if wsList[i].CreatedAt.Equal(wsList[j].CreatedAt) {
+			return wsList[i].ID < wsList[j].ID
+		}
+		return wsList[i].CreatedAt.Before(wsList[j].CreatedAt)
+	})
 
 	var background []string
 	thList := make([]*ThreadView, 0, len(s.Threads))

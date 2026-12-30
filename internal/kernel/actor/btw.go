@@ -13,6 +13,7 @@ import (
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projection"
+	"im-xiaoming/internal/kernel/share"
 	"im-xiaoming/internal/kernel/tenant"
 	"im-xiaoming/internal/pkg/grouprouting"
 	"im-xiaoming/internal/store"
@@ -100,17 +101,6 @@ func (r *Runtime) ResolveBtwAgent(tc *tenant.Context, agentID, requestedModel st
 	return ag, model, defEffort, nil
 }
 
-// redactHostPaths strips owner/host filesystem paths from shared read-only excerpts.
-func redactHostPaths(text string, hostPaths ...string) string {
-	for _, p := range hostPaths {
-		p = strings.TrimSpace(p)
-		if p != "" && p != "/" {
-			text = strings.ReplaceAll(text, p, "[workspace]")
-		}
-	}
-	return privatePath.ReplaceAllString(text, "[path]")
-}
-
 // RunBtw executes a private, tool-less, zero-pollution ephemeral side-question using ProfileBtw.
 // It never writes thread/turn journal events or WS broadcasts; only EventUsageRecorded (empty
 // workspaceId/threadId) is appended to the caller's own journal.
@@ -174,7 +164,7 @@ func (r *Runtime) RunBtw(ctx context.Context, actorTC *tenant.Context, req BtwRe
 						if body == "" {
 							continue
 						}
-						body = redactHostPaths(body, hostPaths...)
+						body = share.RedactText(body, hostPaths...)
 						label := "User"
 						if t.Role == "user" {
 							if strings.TrimSpace(t.SenderName) != "" {

@@ -260,7 +260,7 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		switch cmdType {
 		case "thread.send", "thread.cancel", "thread.permission.decide",
 			"thread.queue.revise", "thread.queue.prioritize", "thread.queue.remove", "thread.queue.clear", "thread.queue.undo",
-			"thread.update",
+			"thread.update", "thread.title.generate",
 			"thread.create",
 			"workspace.file.write", "workspace.file.trash", "workspace.file.restore", "workspace.file.delete",
 			"workspace.dir.create", "workspace.git.commit", "workspace.snapshot.capture", "workspace.snapshot.restore",
@@ -385,7 +385,7 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 	case "thread.turn.delete_last":
 		return s.threadTurnDeleteLast(tc, raw)
 	case "thread.title.generate":
-		return s.threadTitleGenerate(ctx, tc, raw)
+		return s.threadTitleGenerate(ctx, ownerUserID, tc, raw)
 	case "thread.send":
 		return s.threadSend(tc, raw)
 	case "thread.cancel":

@@ -149,11 +149,11 @@ func TestBrainstormingMode_HumanOnlyMentionsBillingAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	idx.UpsertThreadShare(rec)
 
-	// 1. Plain brainstorming message from Alice: humanOnly, zero transport call, zero quota.
-	res1, err := rt.SubmitMessage(aliceTC, MessageRequest{ThreadID: "th-shared", Content: "大家觉得周末去杭州怎么样？"})
+	// 1. A historical owner chat message retains its speaker when the collaborator invokes AI.
+	_, err = rt.journal.Append(aliceTC, journal.EventTurnUserMessage, "ws-proj", "th-shared", "prior", aliceTC.Username, projection.UserMessage{
+		Content: "大家觉得周末去杭州怎么样？", SenderName: "Alice", SenderUserID: aliceTC.UserID, HumanOnly: true, IsolatedTargets: []string{},
+	})
 	require.NoError(t, err)
-	require.True(t, res1.HumanOnly)
-	require.False(t, res1.Queued)
 	require.Equal(t, 0, tr.callCount())
 
 	// 2. Plain brainstorming message from Bob cross-tenant: humanOnly, attributed to Bob, zero transport call.
@@ -234,6 +234,79 @@ func TestBrainstormingMode_HumanOnlyMentionsBillingAndIsolation(t *testing.T) {
 		tList, _ := aliceSt.ThreadTimeline("th-private")
 		return len(tList) >= 2 && tList[1].Status == "done"
 	}, 3*time.Second, 20*time.Millisecond)
+}
+
+func TestSharedThread_AutoTitleForHumanOnlyAndCollaborator(t *testing.T) {
+	rt, cs, j, proj, idx, tr, aliceTC, bobTC := setupBrainstormEnv(t)
+
+	_, err := j.Append(aliceTC, journal.EventThreadCreated, "ws-proj", "th-shared-new", "", "bob", projection.ThreadView{
+		ID: "th-shared-new", WorkspaceID: "ws-proj", Title: "新对话", Kind: "direct", AgentID: "codex", Queue: []projection.QueueItem{},
+	})
+	require.NoError(t, err)
+	_, rec, err := cs.UpsertThreadShare(aliceTC.UserID, "th-shared-new", bobTC.UserID, store.SharePermissionCollaborate)
+	require.NoError(t, err)
+	idx.UpsertThreadShare(rec)
+
+	// 1. Human-only brainstorming message gives an immediate provisional fallback title with zero agent calls.
+	res1, err := rt.SubmitMessage(bobTC, MessageRequest{
+		OwnerUserID: aliceTC.UserID,
+		ThreadID:    "th-shared-new",
+		Content:     "我们把家庭云南自驾游路线先讨论一下",
+	})
+	require.NoError(t, err)
+	require.True(t, res1.HumanOnly)
+	require.Equal(t, 0, tr.callCount())
+
+	aliceSt, err := proj.StateFor(aliceTC.UserID)
+	require.NoError(t, err)
+	th, ok := aliceSt.GetThread("th-shared-new")
+	require.True(t, ok)
+	require.Equal(t, "我们把家庭云南自驾游路线先讨论一下", th.Title)
+	require.Equal(t, projection.TitleSourceFallback, th.TitleSource)
+
+	// 2. Collaborator @codex turn completes and triggers AI auto-title under Bob's tenant with ephemeral-ro & redacted paths.
+	var titleReq RunRequest
+	var titleMu sync.Mutex
+	tr.replyFn = func(req RunRequest) (string, error) {
+		if req.Profile == ProfileTitle {
+			titleMu.Lock()
+			titleReq = req
+			titleMu.Unlock()
+			return "云南家庭自驾游路线规划", nil
+		}
+		return "大理丽江七日自驾路线建议", nil
+	}
+	res2, err := rt.SubmitMessage(bobTC, MessageRequest{
+		OwnerUserID: aliceTC.UserID,
+		ThreadID:    "th-shared-new",
+		Content:     "@codex 帮我们结合 " + filepath.Join(aliceTC.WorkspaceRoot, "proj", "plan.md") + " 整理 7 天行程",
+	})
+	require.NoError(t, err)
+	require.False(t, res2.HumanOnly)
+
+	require.Eventually(t, func() bool {
+		cur, ok := aliceSt.GetThread("th-shared-new")
+		return ok && cur.Title == "云南家庭自驾游路线规划" && cur.TitleSource == projection.TitleSourceAuto
+	}, 3*time.Second, 20*time.Millisecond)
+
+	titleMu.Lock()
+	gotReq := titleReq
+	titleMu.Unlock()
+	require.Equal(t, bobTC.UserID, gotReq.Tenant.UserID, "collaborator auto-title must execute under collaborator TC")
+	require.True(t, gotReq.Tenant.ScopedWorkspaceReadOnly)
+	require.Contains(t, gotReq.CWD, "ephemeral-ro")
+	require.NotContains(t, gotReq.Prompt, aliceTC.WorkspaceRoot, "owner host path must be redacted in cross-tenant title excerpt")
+
+	// 3. Collaborator manual regenerate via GenerateThreadTitleForOwner also succeeds.
+	tr.replyFn = func(req RunRequest) (string, error) {
+		if req.Profile == ProfileTitle {
+			return "大理丽江七日自驾攻略", nil
+		}
+		return "ok", nil
+	}
+	regenerated, err := rt.GenerateThreadTitleForOwner(t.Context(), aliceTC.UserID, bobTC, "th-shared-new")
+	require.NoError(t, err)
+	require.Equal(t, "大理丽江七日自驾攻略", regenerated)
 }
 
 func TestBtwAndShareSummary_ZeroPollutionAndPrivacy(t *testing.T) {
@@ -326,4 +399,36 @@ func TestBtwAndShareSummary_ZeroPollutionAndPrivacy(t *testing.T) {
 	require.Equal(t, "真实摘要", sumReal)
 	require.Equal(t, []string{"要点A", "要点B"}, hlReal)
 	_ = cs
+}
+
+func TestSharedOwnerKeepsDefaultAgentAndControl(t *testing.T) {
+	for _, perm := range []string{store.SharePermissionView, store.SharePermissionCollaborate} {
+		t.Run(perm, func(t *testing.T) {
+			rt, cs, _, _, idx, tr, alice, bob := setupBrainstormEnv(t)
+			_, rec, err := cs.UpsertThreadShare(alice.UserID, "th-shared", bob.UserID, perm)
+			require.NoError(t, err)
+			idx.UpsertThreadShare(rec)
+			done := make(chan struct{})
+			defer close(done)
+			tr.replyFn = func(req RunRequest) (string, error) {
+				<-done
+				return "ok", nil
+			}
+			res, err := rt.SubmitMessage(alice, MessageRequest{ThreadID: "th-shared", Content: "继续工作"})
+			require.NoError(t, err)
+			require.False(t, res.HumanOnly)
+			require.Eventually(t, func() bool { return tr.callCount() > 0 }, 3*time.Second, 10*time.Millisecond)
+			require.Equal(t, perm == store.SharePermissionCollaborate, tr.lastCall().SharedThread)
+			require.ErrorIs(t, rt.CancelAsCollaborator(alice.UserID, bob.UserID, "th-shared"), tenant.ErrForbidden)
+			_, err = rt.SubmitMessage(bob, MessageRequest{OwnerUserID: alice.UserID, ThreadID: "th-shared", Content: "@codex 打断", Interrupt: true})
+			require.ErrorIs(t, err, tenant.ErrForbidden)
+			if perm == store.SharePermissionCollaborate {
+				queued, err := rt.SubmitMessage(bob, MessageRequest{OwnerUserID: alice.UserID, ThreadID: "th-shared", Content: "@codex 等待"})
+				require.NoError(t, err)
+				require.True(t, queued.Queued)
+				_, _, err = rt.PrioritizeQueuedMessageForOwner(alice.UserID, bob, "th-shared", queued.QueueItemID, true)
+				require.ErrorIs(t, err, tenant.ErrForbidden)
+			}
+		})
+	}
 }

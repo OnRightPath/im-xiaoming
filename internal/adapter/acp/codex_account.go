@@ -138,6 +138,7 @@ func (s *AgentAuth) clearCodexProjections(tc *tenant.Context, ag *store.AgentRec
 		return nil
 	}
 	if errors.Join(remove(tc.RuntimeRoot, chat),
+		remove(tc.RuntimeRoot, filepath.Join("scoped", chat)),
 		remove(filepath.Join(s.secretsDir, "quota"), sharedDir(d, c.agent(ag)))) != nil {
 		return errors.New("已退出 Codex，但清理本地凭据副本失败")
 	}

@@ -56,7 +56,11 @@ func TestPreviewChanges_ReadOnlyScopedWorkspaceNeverWritesGitObjects(t *testing.
 		RuntimeRoot:   filepath.Join(tmp, "bob-rt"),
 	}).WithSharedWorkspace(repoDir, true)
 
-	mgr := workspace.NewManager(policy.NewGate(nil), sandbox.NewEngine(sandbox.ModeDisabled, true))
+	sb := sandbox.NewEngine(sandbox.ModeStrict, false)
+	if !sb.CanIsolate() {
+		t.Skip("scoped Git preview requires bwrap")
+	}
+	mgr := workspace.NewManager(policy.NewGate(nil), sb)
 	preview, err := mgr.PreviewChanges(t.Context(), bobTC, repoDir, "", "")
 	require.NoError(t, err)
 	require.Empty(t, preview.Version, "read-only working tree preview must not return a committable version")

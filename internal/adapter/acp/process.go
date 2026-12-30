@@ -97,9 +97,12 @@ func (a *Adapter) spawnPrepared(ctx context.Context, req actor.RunRequest, authP
 
 	nativeEnabled := req.Profile == actor.ProfileChat && a.NativeAvailable() && !isProbe(req)
 	sandboxed := false
+	if a.sandbox == nil && req.Tenant.ScopedWorkspaceRoot != "" {
+		return nil, sandbox.ErrSandboxUnavailable
+	}
 	if a.sandbox != nil {
 		mounts := buildAgentSandboxMounts(req.Tenant, req.Agent, authPolicy)
-		if nativeEnabled && !req.Tenant.IsAdmin() {
+		if nativeEnabled && !req.Tenant.DirectAdmin() {
 			if sock := a.nativeBroker.SocketPath(); sock != "" {
 				mounts = append(mounts, sandbox.MountSpec{Src: sock, Dst: sock, ReadOnly: false})
 			}

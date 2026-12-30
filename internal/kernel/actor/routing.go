@@ -55,6 +55,22 @@ func (r *Runtime) agentRoster(tc *tenant.Context, th *projection.ThreadView, all
 	return out
 }
 
+// Collaborators can chat without invoking an agent. Owners keep their default
+// routing, including group selection, while shared execution excludes isolated agents.
+func (r *Runtime) sharedTargets(ownerID int64, tc *tenant.Context, th *projection.ThreadView, prompt string) ([]*store.AgentRecord, error) {
+	targets, err := r.resolveSharedMentions(tc, th, prompt)
+	if err != nil || len(targets) > 0 || ownerID != tc.UserID {
+		return targets, err
+	}
+	targets, err = r.resolveTargetAgents(tc, th, prompt)
+	for _, ag := range targets {
+		if ag.IsIsolated() {
+			return nil, policy.ErrAgentDenied
+		}
+	}
+	return targets, err
+}
+
 // resolveSharedMentions parses explicit @agent mentions in a shared thread against ALL
 // enabled agents (plus isolated aliases), rejecting any isolated or disallowed/adminOnly
 // mention with policy.ErrAgentDenied BEFORE persisting the message.

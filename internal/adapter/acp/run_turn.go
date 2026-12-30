@@ -247,6 +247,35 @@ func (a *Adapter) RunTurn(ctx context.Context, req actor.RunRequest) (*actor.Run
 				}
 			}
 		}
+	} else if req.Profile == actor.ProfileTitle {
+		// Best-effort: lower thinking effort to the fastest advertised level for title
+		// generation so slow high-reasoning defaults do not trigger title timeouts.
+		if effortID, targetEffort := lowestEffortOption(meta); effortID != "" && targetEffort != "" {
+			_, _, curEffort := c.appliedConfig()
+			effectiveEffort := curEffort
+			if effectiveEffort == "" {
+				effectiveEffort = findConfigOptionCurrentValue(meta, effortID)
+			}
+			if targetEffort != effectiveEffort {
+				updatedMeta, optErr := c.applyTurnConfigOption(ctx, acpSID, meta, turnConfigOptionSpec{
+					label:             "thinking effort",
+					optionID:          effortID,
+					targetValue:       targetEffort,
+					ignoreNotFound:    true,
+					setAppliedLocked:  func() { c.appliedEffort = targetEffort },
+					updateMetaOnEmpty: true,
+				}, refreshMetaCache, handleConfigRPCErr)
+				if optErr == nil {
+					meta = updatedMeta
+				} else if ctx.Err() != nil {
+					endCfgWatch()
+					return nil, ctx.Err()
+				} else if !c.isAlive() {
+					endCfgWatch()
+					return nil, optErr
+				}
+			}
+		}
 	}
 	// Codex advertises fast-mode only for eligible models.
 	const speedID = "fast-mode"
@@ -429,22 +458,44 @@ func findModelConfigOptionID(m *actor.AgentMeta) string {
 }
 
 func findEffortConfigOptionID(m *actor.AgentMeta) string {
-	if m == nil {
-		return ""
+	if opt := effortConfigOption(m); opt != nil {
+		return opt.ID
 	}
-	for _, opt := range m.ConfigOptions {
-		if opt.Category == "thought_level" {
-			return opt.ID
+	return ""
+}
+
+func effortConfigOption(m *actor.AgentMeta) *actor.ConfigOption {
+	if m == nil {
+		return nil
+	}
+	for i := range m.ConfigOptions {
+		if m.ConfigOptions[i].Category == "thought_level" {
+			return &m.ConfigOptions[i]
 		}
 	}
 	for _, cid := range []string{"thought_level", "reasoning_effort", "thinking_effort", "effort"} {
-		for _, opt := range m.ConfigOptions {
-			if opt.ID == cid {
-				return opt.ID
+		for i := range m.ConfigOptions {
+			if m.ConfigOptions[i].ID == cid {
+				return &m.ConfigOptions[i]
 			}
 		}
 	}
-	return ""
+	return nil
+}
+
+func lowestEffortOption(m *actor.AgentMeta) (optionID, value string) {
+	opt := effortConfigOption(m)
+	if opt == nil || len(opt.Options) == 0 {
+		return "", ""
+	}
+	for _, wanted := range []string{"none", "off", "disabled", "minimal", "low", "fast"} {
+		for _, choice := range opt.Options {
+			if strings.EqualFold(strings.TrimSpace(choice.Value), wanted) {
+				return opt.ID, choice.Value
+			}
+		}
+	}
+	return "", ""
 }
 
 func findConfigOptionCurrentValue(m *actor.AgentMeta, id string) string {

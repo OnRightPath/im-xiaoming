@@ -124,8 +124,6 @@ func (r *Runtime) runThreadPrompt(ctx context.Context, tc *tenant.Context, threa
 }
 
 func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64, tc *tenant.Context, threadID string, item projection.QueueItem) {
-	defer r.popPendingAutoTitle(ownerUserID, threadID)
-
 	userTurnID, prompt := item.ID, item.Content
 	if hook := r.beforeRunPrompt; hook != nil {
 		hook(threadID, userTurnID)
@@ -165,13 +163,13 @@ func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64
 	var targets []*store.AgentRecord
 	var targetErr error
 	if sharedMode {
-		targets, targetErr = r.resolveSharedMentions(tc, th, prompt)
+		targets, targetErr = r.sharedTargets(ownerUserID, tc, th, prompt)
 		if targetErr != nil {
 			r.recordTurnFailure(ownerUserID, tc, th, th.AgentID, targetErr)
 			return
 		}
 		if len(targets) == 0 {
-			// Plain message in shared mode should never invoke an agent.
+			// Unaddressed collaborator message should never invoke an agent.
 			return
 		}
 	} else {
@@ -199,7 +197,7 @@ func (r *Runtime) runThreadPromptForOwner(ctx context.Context, ownerUserID int64
 		maxHops = defaultMaxAgentRelayHops
 	}
 	hopsUsed := 0
-	// In shared brainstorming mode, ONLY explicitly @mentioned agents run (no automatic relay).
+	// Do not relay shared messages to additional agents.
 	skipRelay := sharedMode || isDedicatedWhiteboardPrompt(prompt) || IsSlashCommand(prompt)
 	startedAny := false
 
@@ -584,17 +582,22 @@ func (r *Runtime) runSingleActor(
 		return actorTurnOutcome{}
 	}
 
-	// Automatically summarize a concise semantic title in the background after the first completed turn,
-	// only for the thread owner, and always release any pending auto-title entry once the turn concludes.
-	if status == "done" && ownerUserID == actorTC.UserID {
-		source := titleSource{agentID: ag.ID, turnID: turnID, revision: isolationRevision}
-		if expectedTitle, shouldTitle := r.popPendingAutoTitle(ownerUserID, th.ID); shouldTitle {
-			r.triggerAutoTitleAsync(actorTC, th.ID, expectedTitle, source)
-		} else if isPlaceholderTitle(th.Title) {
-			r.triggerAutoTitleAsync(actorTC, th.ID, th.Title, source)
+	// Automatically summarize a concise semantic title in the background after a completed turn
+	// whenever the thread still has a placeholder or provisional fallback title, unless the
+	// thread was reset while this turn was in flight.
+	if status == "done" && sessionCurrent && r.isSessionGenCurrent(ownerUserID, th.ID, sessionGen) {
+		if st, stErr := r.proj.StateFor(ownerUserID); stErr == nil {
+			if cur, ok := st.GetThread(th.ID); ok && cur.NeedsAutoTitle() {
+				source := titleSource{
+					ownerUserID: ownerUserID,
+					agentID:     ag.ID,
+					model:       modelName,
+					turnID:      turnID,
+					revision:    isolationRevision,
+				}
+				r.triggerAutoTitleAsync(actorTC, cur.ID, cur.Title, source)
+			}
 		}
-	} else {
-		r.popPendingAutoTitle(ownerUserID, th.ID)
 	}
 
 	return actorTurnOutcome{

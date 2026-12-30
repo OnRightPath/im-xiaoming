@@ -249,7 +249,7 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	}
 
 	reqID := uuid.NewString()
-	ch := c.adapter.policy.RegisterApproval(reqID, c.policyUserID(), c.threadID)
+	ch := c.adapter.policy.RegisterActorApproval(reqID, c.policyUserID(), c.tc.UserID, c.threadID)
 	defer c.adapter.policy.UnregisterApproval(reqID)
 
 	opts := make([]map[string]any, 0, len(req.Options))

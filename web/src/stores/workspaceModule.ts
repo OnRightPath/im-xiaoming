@@ -155,7 +155,7 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
     const parsedShared = parseSharedWsKey(wsId)
     if (parsedShared) {
       activeWorkspaceId.value = wsId
-      saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
+      saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId, activeSharedThreadKey: '' })
       const prefs = loadUserPrefs(deps.prefUsername())
       const remembered = prefs.activeThreadByWorkspace?.[wsId]
       const candidates = deps.sharedThreads.value
@@ -175,7 +175,7 @@ export function createWorkspaceModule(deps: WorkspaceModuleDeps) {
       return
     }
     activeWorkspaceId.value = wsId
-    saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId })
+    saveUserPrefs(deps.prefUsername(), { activeWorkspaceId: wsId, activeSharedThreadKey: '' })
     const prefs = loadUserPrefs(deps.prefUsername())
     const remembered = prefs.activeThreadByWorkspace?.[wsId]
     const candidates = projected.threads

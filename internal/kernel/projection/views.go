@@ -41,6 +41,34 @@ type DirectoryGrant struct {
 	Binding      string `json:"binding"`
 }
 
+const (
+	TitleSourcePlaceholder = "placeholder"
+	TitleSourceFallback    = "fallback"
+	TitleSourceAuto        = "auto"
+	TitleSourceManual      = "manual"
+)
+
+// IsPlaceholderTitle reports whether title is an unmodified default, localized
+// placeholder, or upload-boilerplate title that should be replaced by auto-naming.
+func IsPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return true
+	}
+	switch strings.ToLower(t) {
+	case "新对话", "新会话", "多智能体协作组", "欢迎来到 im 小明", "v1 导入会话",
+		"架构评审与实现协作组",
+		"[已上传文件]", "请查看我刚上传的文件",
+		"new thread", "new chat", "new conversation",
+		"agent collaboration group",
+		"architecture review & implementation",
+		"[uploaded files]", "please review the files i just uploaded", "please check the files i just uploaded":
+		return true
+	default:
+		return false
+	}
+}
+
 type ThreadView struct {
 	WriteNotice         string            `json:"writeNotice,omitempty"`
 	GuestPhase          string            `json:"guestPhase,omitempty"`
@@ -51,6 +79,7 @@ type ThreadView struct {
 	ID                  string            `json:"id"`
 	WorkspaceID         string            `json:"workspaceId"`
 	Title               string            `json:"title"`
+	TitleSource         string            `json:"titleSource,omitempty"`
 	Kind                string            `json:"kind"` // direct | group
 	AgentID             string            `json:"agentId"`
 	ACPSessionID        string            `json:"acpSessionId,omitempty"`
@@ -78,6 +107,22 @@ type ThreadView struct {
 	Queue               []QueueItem       `json:"queue"`
 	UpdatedAt           time.Time         `json:"updatedAt"`
 	CreatedAt           time.Time         `json:"createdAt"`
+}
+
+// NeedsAutoTitle reports whether this thread has not yet received a semantic AI
+// title or an explicit manual title and should be auto-named after a completed turn.
+func (t *ThreadView) NeedsAutoTitle() bool {
+	if t == nil || t.ScheduledJobID != "" {
+		return false
+	}
+	switch t.TitleSource {
+	case TitleSourcePlaceholder, TitleSourceFallback:
+		return true
+	case TitleSourceAuto, TitleSourceManual:
+		return false
+	default:
+		return IsPlaceholderTitle(t.Title)
+	}
 }
 
 func (t *ThreadView) clone() *ThreadView {

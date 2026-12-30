@@ -1200,7 +1200,7 @@ it('shows brainstorming hint, filters shared @mentions to callable non-isolated 
   })
   try {
     await flushPromises()
-    expect(wrapper.find('.shared-brainstorm-hint').text()).toContain('共享中 · @代理 触发 AI')
+    expect(wrapper.find('.shared-brainstorm-hint').text()).toContain('仅共享对话，AI 无法访问原目录 · @代理 触发 AI')
 
     // @ mention in shared thread only lists callable, non-isolated, non-adminOnly agents
     const input = wrapper.get('textarea')

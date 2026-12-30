@@ -65,7 +65,7 @@ func codexACPRuntimeRoot(command string) string {
 // buildAgentSandboxMounts exposes toolchains only. Credentials are prepared
 // separately so a failed publication cannot silently run with stale tokens.
 func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, authPolicy string) []sandbox.MountSpec {
-	if tc == nil || tc.IsAdmin() || ag == nil {
+	if tc == nil || tc.DirectAdmin() || ag == nil {
 		return nil
 	}
 	hostHome, err := os.UserHomeDir()
@@ -75,7 +75,7 @@ func buildAgentSandboxMounts(tc *tenant.Context, ag *store.AgentRecord, authPoli
 
 	tenantHome := filepath.Join(tc.RuntimeRoot, "home")
 	if d := sharedProvider(tc, ag, authPolicy); d != nil && !(d.ID == "codex" && personalCodex(tc, authPolicy)) {
-		tenantHome = filepath.Join(tc.RuntimeRoot, sharedDir(d, ag), "home")
+		tenantHome = filepath.Join(tc.RuntimeRoot, chatAuthDir(tc, d, ag), "home")
 	}
 
 	var mounts []sandbox.MountSpec

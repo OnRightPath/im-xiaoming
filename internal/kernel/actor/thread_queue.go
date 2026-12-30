@@ -111,6 +111,10 @@ func (r *Runtime) PrioritizeQueuedMessageForOwner(ownerUserID int64, tc *tenant.
 
 	r.mu.Lock()
 	target := r.active[key]
+	if interrupt && target != nil && tc.UserID != ownerUserID && target.triggeredByUserID != tc.UserID {
+		r.mu.Unlock()
+		return 0, false, tenant.ErrForbidden
+	}
 	r.mu.Unlock()
 
 	ev, err := r.journal.AppendForUser(ownerUserID, journal.EventTurnQueuePrioritized, th.WorkspaceID, threadID, "", tc.Username, map[string]string{
@@ -388,7 +392,6 @@ func (r *Runtime) retireActiveLocked(key string) {
 		delete(r.active, key)
 	}
 	delete(r.sessionGen, key)
-	delete(r.pendingAutoTitle, key)
 	r.mu.Unlock()
 }
 
@@ -562,6 +565,7 @@ func (r *Runtime) dequeueForOwner(ownerUserID int64, fallbackTC *tenant.Context,
 		if err != nil {
 			return queuedTurn{}, false, err
 		}
+		r.applyQuickFallbackTitle(ownerUserID, actorTC, th, next.Content)
 		return queuedTurn{QueueItem: next, agentID: th.AgentID, actorTC: actorTC}, true, nil
 	}
 }

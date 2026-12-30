@@ -95,7 +95,7 @@ func (c *connClient) nativeCall(ctx context.Context, call native.Call) (string, 
 	switch tool.Name {
 	case "workspace_status":
 		displayCWD := c.cwd
-		if c.tc != nil && !c.tc.IsAdmin() && c.tc.ScopedWorkspaceRoot != "" {
+		if c.tc != nil && c.tc.ScopedWorkspaceRoot != "" {
 			displayCWD = ""
 		}
 		result = map[string]any{

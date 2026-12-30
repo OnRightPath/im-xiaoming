@@ -332,7 +332,7 @@ func (s *Server) buildSharedBundle(tc *tenant.Context, ownBoot *projection.Boots
 		sum := ownerSummaries[ownerID][store.ShareTargetThread+":"+th.ID]
 		threadEntries = append(threadEntries, sharedThreadEntry{
 			updatedAt: th.UpdatedAt.UnixNano(),
-			view:      sanitizeSharedThreadView(th, ownerRec, wsName, perm, source, participants, sum),
+			view:      share.ThreadPayload(th, ownerRec, wsName, perm, source, participants, sum),
 		})
 	}
 
@@ -437,33 +437,6 @@ func sanitizeSharedWorkspaceView(ws *projection.WorkspaceView, owner *store.User
 	return m
 }
 
-func sanitizeSharedThreadView(th *projection.ThreadView, owner *store.UserRecord, wsName, perm, source string, sharedWith []share.ParticipantView, summary *share.SummaryView) map[string]any {
-	cp := *th
-	cp.ACPSessionID = ""
-	cp.ACPSessions = nil
-	cp.Directory = nil
-	cp.SavedTrees = nil
-	cp.PendingWrite = ""
-	cp.GuestPhase = ""
-	cp.WriteNotice = ""
-	cp.ReviewedSeq = 0
-	b, _ := json.Marshal(cp)
-	m := map[string]any{}
-	_ = json.Unmarshal(b, &m)
-	m["ownerUserId"] = owner.ID
-	m["ownerUsername"] = owner.Username
-	m["ownerName"] = share.DisplayName(owner)
-	m["workspaceName"] = wsName
-	m["sharePermission"] = perm
-	m["shareSource"] = source
-	m["isShared"] = true
-	m["sharedWith"] = sharedWith
-	if summary != nil {
-		m["summary"] = summary
-	}
-	return m
-}
-
 func addOwnerIDField(v any, ownerID int64) map[string]any {
 	b, _ := json.Marshal(v)
 	m := map[string]any{}
@@ -482,9 +455,7 @@ func filterSharedTurns(turns []*projection.TurnView) []*projection.TurnView {
 			if t == nil {
 				continue
 			}
-			cp := *t
-			cp.Patch = nil
-			out = append(out, &cp)
+			out = append(out, share.TurnSummary(t))
 		}
 	}
 	return out
@@ -536,28 +507,4 @@ func (s *Server) isOwnerWorkspaceShareable(ownerUserID int64, st *projection.Ten
 	}
 	_, canShare, _ := share.CanShareWorkspace(s.auth.TenantContext(ownerRec), wsView)
 	return canShare
-}
-
-// findNonIsolatedToolTurnID verifies that (turnID, toolCallID) belongs to a live,
-// non-isolated turn in threadID so omitting turnId can never expose isolated or deleted
-// tool I/O from the raw journal table.
-func findNonIsolatedToolTurnID(st *projection.TenantState, threadID, turnID, toolCallID string) (string, bool) {
-	if st == nil || threadID == "" || toolCallID == "" {
-		return "", false
-	}
-	safeTurns := filterSharedTurns(st.ThreadSnapshot(threadID).Turns)
-	for _, t := range safeTurns {
-		if t == nil {
-			continue
-		}
-		if turnID != "" && t.ID != turnID {
-			continue
-		}
-		for _, tc := range t.Tools {
-			if tc.ToolCallID == toolCallID {
-				return t.ID, true
-			}
-		}
-	}
-	return "", false
 }

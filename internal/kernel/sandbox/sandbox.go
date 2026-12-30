@@ -87,11 +87,17 @@ func (e *Engine) Posture(tc *tenant.Context) string {
 	if tc == nil {
 		return "blocked"
 	}
-	if tc.IsAdmin() {
+	if tc.DirectAdmin() {
 		return "admin-direct"
 	}
 	if e == nil {
 		return "blocked"
+	}
+	if tc.ScopedWorkspaceRoot != "" || tc.ScopedWorkspaceReadOnly {
+		if tc.ScopedWorkspaceRoot == "" || !e.CanIsolate() {
+			return "blocked"
+		}
+		return "bwrap"
 	}
 	if e.mode == ModeDisabled {
 		return "disabled"
@@ -391,7 +397,7 @@ func buildBwrapSpecInternal(bwrapBin string, tc *tenant.Context, safeCWD, bin st
 // whose resolved target lies outside all tenant-writable directories, preventing bwrap
 // from auto-binding arbitrary host files into the sandbox.
 func isEscapingTenantBinary(tc *tenant.Context, absBin, realBin string) bool {
-	if tc == nil || tc.IsAdmin() {
+	if tc == nil || tc.DirectAdmin() {
 		return false
 	}
 	roots := make([]string, 0, 6)

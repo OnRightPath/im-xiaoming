@@ -73,6 +73,11 @@ func (c *Context) WithSharedWorkspace(safeOwnerDir string, readOnly bool) *Conte
 	return &cp
 }
 
+// DirectAdmin allows host execution only outside a shared or ephemeral scope.
+func (c *Context) DirectAdmin() bool {
+	return c.IsAdmin() && c.ScopedWorkspaceRoot == "" && !c.ScopedWorkspaceReadOnly
+}
+
 func (c *Context) IsAdmin() bool {
 	return c != nil && strings.EqualFold(c.Role, RoleAdmin)
 }
@@ -305,7 +310,7 @@ func (c *Context) SubprocessEnv(extra map[string]string) []string {
 		} else {
 			envMap["IM_XIAOMING_WORKSPACE_ROOT"] = c.WorkspaceRoot
 		}
-		if c.IsAdmin() {
+		if c.DirectAdmin() {
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
 				envMap["HOME"] = home
 			}

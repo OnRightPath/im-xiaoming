@@ -9,13 +9,15 @@ import { useStudioStore } from './studio'
 
 const apiGetMock = vi.fn()
 const dispatchCommandMock = vi.fn()
+let capturedStatus: (connected: boolean) => void
 let capturedOnEvent: ((ev: any) => void) | null = null
 
 vi.mock('@/kernel/protocol', () => ({
   apiGet: (...args: any[]) => apiGetMock(...args),
   apiPost: vi.fn().mockResolvedValue({}),
   dispatchCommand: (...args: any[]) => dispatchCommandMock(...args),
-  SeqEventStream: vi.fn().mockImplementation((_getSeq, onEvent) => {
+  SeqEventStream: vi.fn().mockImplementation((_getSeq, onEvent, onStatus) => {
+    capturedStatus = onStatus
     capturedOnEvent = onEvent
     return { connect: vi.fn(), disconnect: vi.fn(), catchUpTo: vi.fn() }
   }),
@@ -1192,5 +1194,75 @@ describe('shareModule & studio cross-tenant isolation', () => {
     expect(rmRes.revokedCount).toBe(1)
     expect(studio.familyMembers.map((m) => m.id)).toEqual([3])
     expect(studio.ownShares.workspaces['ws-1']?.isShared).toBe(false)
+  })
+  it('restores thread-only selection across cold starts and reloads active and inactive histories after reconnect', async () => {
+    const user = { id: 2, username: 'reopen-reader', role: 'user' } as any
+    useAuthStore().user = user
+    const own = { id: 'personal', name: 'Home', path: '/home/bob', createdAt: '' }
+    const shared = {
+      workspaces: [],
+      threads: ['one', 'two', 'archived'].map((id) => ({
+        id, workspaceId: 'ws-default', ownerUserId: 1, shareSource: 'thread',
+        sharePermission: 'collaborate', title: id, archived: id === 'archived', queue: [],
+      })),
+    }
+    let seq = 5
+    apiGetMock.mockImplementation(async (url: string) => {
+      if (url === '/api/query/bootstrap') {
+        return {
+          bootstrap: {
+            seq: 10,
+            workspaces: [own, { ...own, id: 'ws-default' }, { ...own, id: 'old', archived: true }],
+            threads: [{ id: 'mine', workspaceId: 'personal' }, { id: 'stranded', workspaceId: 'old' }],
+          },
+          shared, kernel: { tenantUserId: 2 },
+        }
+      }
+      if (url === '/api/query/shared') return { shared }
+      if (url.startsWith('/api/query/thread?')) {
+        const params = new URL(url, 'https://example.org').searchParams
+        const id = params.get('id')
+        if (id === 'mine') return { seq: 10, turns: [] }
+        expect(params.get('ownerUserId')).toBe('1')
+        return { seq, turns: [{ id: id + '-msg', threadId: id, role: 'user', content: id + '-' + seq }] }
+      }
+      return {}
+    })
+    const studio = useStudioStore()
+    await studio.boot()
+    await studio.jumpToThread('one')
+    expect(studio.activeWorkspaceId).toBe('personal')
+    await studio.boot()
+    expect(studio.activeThreadId).toBe('one')
+    expect(studio.activeWorkspaceId).toBe('personal')
+    studio.shutdown()
+    setActivePinia(createPinia())
+    useAuthStore().user = user
+    const reopened = useStudioStore()
+    await reopened.boot()
+    expect(reopened.activeThreadId).toBe('one')
+    expect(reopened.activeWorkspace?.threadOnlyShare).toBe(true)
+    expect(reopened.allArchivedThreads.map(t => t.id)).toEqual(expect.arrayContaining(['archived', 'stranded']))
+    expect(reopened.archivedWorkspaceThreads.map(t => t.id)).toEqual(['archived'])
+    await reopened.jumpToThread('two')
+    expect(reopened.activeTurns[0].content).toBe('two-5')
+    capturedStatus(false)
+    seq = 620
+    capturedStatus(true)
+    await vi.waitFor(() => expect(reopened.activeTurns[0].content).toBe('two-620'))
+    await reopened.jumpToThread('one')
+    expect(reopened.activeTurns[0].content).toBe('one-620')
+    // A delta can arrive while the history GET is pending and still be queued for rendering.
+    const frame = { ownerUserId: 1, threadId: 'one', turnId: 'answer', ts: '2026-01-02T00:00:00Z' }
+    apiGetMock.mockImplementationOnce(async () => {
+      capturedOnEvent?.({ ...frame, seq: 622, kind: 'turn.text_delta', payload: { text: ' rest' } })
+      return { seq: 621, turns: [{ id: 'answer', threadId: 'one', role: 'assistant', status: 'streaming', content: 'first' }] }
+    })
+    await reopened.selectThread('one', { force: true })
+    capturedOnEvent?.({ ...frame, seq: 623, kind: 'turn.completed', payload: { status: 'done' } })
+    expect(reopened.activeTurns[0].content).toBe('first rest')
+    expect(reopened.projected.lastSeq).toBe(10)
+    await reopened.jumpToThread('mine')
+    expect(reopened.activeThreadId).toBe('mine')
   })
 })

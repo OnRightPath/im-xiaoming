@@ -1013,7 +1013,8 @@ onBeforeUnmount(() => {
                   <span v-if="uiState.pendingThreads.has(t.id)" class="unsent">{{ tr('未发送') }}</span>
               <span class="session-title">{{ t.title }}</span>
                   <span v-if="t.updatedAt" class="session-time inline-time">{{ formatShortTime(t.updatedAt) }}</span>
-                  <div class="thread-ops">
+                  <MemberAvatar v-if="!studio.isOwnThread(t)" :name="t.ownerName" :username="t.ownerUsername" :user-id="t.ownerUserId" :size="16" />
+                  <div v-else-if="t.archived" class="thread-ops">
                     <button
                       type="button"
                       class="mini-btn restore"

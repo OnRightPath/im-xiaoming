@@ -342,11 +342,10 @@ func (r *Runtime) ReviseQueueItem(tc *tenant.Context, th *projection.ThreadView,
 }
 
 // ReviseQueueItemForOwner validates queue text edits for both private and shared threads.
-// In shared Brainstorming Mode threads, queued items always target explicit @mentioned
-// non-isolated agents, so edits must keep at least one authorized non-isolated @agent mention.
+// Collaborators must retain an explicit agent mention when revising a queued request.
 func (r *Runtime) ReviseQueueItemForOwner(ownerUserID int64, tc *tenant.Context, th *projection.ThreadView, item *projection.QueueItem, text string) error {
 	if r.isThreadSharedMode(ownerUserID, tc.UserID, th) {
-		mentioned, err := r.resolveSharedMentions(tc, th, text)
+		mentioned, err := r.sharedTargets(ownerUserID, tc, th, text)
 		if err != nil {
 			return err
 		}

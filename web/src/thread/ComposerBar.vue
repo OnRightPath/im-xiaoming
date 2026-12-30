@@ -53,6 +53,13 @@ const { scheduleResize, resetHeight } = useAutoResizeTextarea(textareaEl, 210)
 
 const activeThread = computed(() => studio.activeThread)
 const isSharedThread = computed(() => studio.isActiveThreadShared)
+const isCollaborator = computed(() => Boolean(studio.activeOwnerUserId))
+const sharedHint = computed(() => {
+  if (!isCollaborator.value) return tr('共享中 · 直接发送可触发 AI')
+  if (studio.activeWorkspace?.threadOnlyShare) return tr('仅共享对话，AI 无法访问原目录 · @代理 触发 AI')
+  if (studio.activeWorkspace?.sharePermission === 'view') return tr('目录只读 · @代理 触发 AI')
+  return tr('共享中 · @代理 触发 AI')
+})
 const canEditThreadAgent = computed(() => studio.isOwnThread(activeThread.value))
 const {
   shellEl, composerWrapEl, modelTriggerEl, modelMenuStyle, usageTrigger, mobilePlusTrigger,
@@ -724,7 +731,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 
           <div v-if="isSharedThread" class="shared-brainstorm-hint" role="note">
             <Users :size="12.5" class="sbh-ic" />
-            <span class="sbh-text">{{ tr('共享中 · @代理 触发 AI') }}</span>
+            <span class="sbh-text">{{ sharedHint }}</span>
             <button
               type="button"
               class="sbh-at-btn"
@@ -741,7 +748,7 @@ function restoreQueuedDraft(threadId: string, restored: string) {
             v-model="draft"
             rows="1"
             class="composer-input" :class="{ 'has-room': isGroupThread && !studio.isMobile }"
-            :placeholder="isSharedThread ? tr('发消息，或 @代理 触发 AI…') : tr('输入指令或提问…')"
+            :placeholder="isCollaborator ? tr('发消息，或 @代理 触发 AI…') : tr('输入指令或提问…')"
             @input="onTextareaLiveInput"
             @compositionstart="onCompositionStart"
             @compositionupdate="onTextareaLiveInput"

@@ -97,6 +97,6 @@ func (r *Runtime) NativeContext(ctx context.Context, req RunRequest, th *project
 		info := r.buildWorkspaceContextInfoForOwner(ctx, ownerID, req.Tenant, th, req.CWD, crossTenant)
 		return formatWorkspaceAnchor(info, extractThreadFactsInContext(turns, ws, root, !crossTenant)), nil
 	}
-	h := promptHistory{page: page, ws: ws, root: root, recipient: turnRecipient{groupThread: th.Kind == "group", recipientID: req.Agent.ID, recipientName: req.Agent.Name}}
+	h := promptHistory{page: page, crossTenant: crossTenant, ws: ws, root: root, recipient: turnRecipient{groupThread: th.Kind == "group", recipientID: req.Agent.ID, recipientName: req.Agent.Name}}
 	return h.format(ctx, turns[max(0, len(turns)-10):], 12000)
 }

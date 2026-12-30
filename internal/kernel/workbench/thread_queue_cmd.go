@@ -39,6 +39,9 @@ func (s *Service) threadQueueRevise(ownerUserID int64, tc *tenant.Context, raw j
 		}
 		th, ok := st.GetThread(p.ThreadID)
 		if !ok || !slices.EqualFunc(th.Queue, p.Expected, func(a, b projection.QueueItem) bool {
+			if ownerUserID != tc.UserID {
+				return a.ID == b.ID && share.RedactText(a.Content) == b.Content
+			}
 			return a.ID == b.ID && a.Content == b.Content
 		}) {
 			return fmt.Errorf("%w: queue changed", policy.ErrInvalidInput)
@@ -179,7 +182,10 @@ func (s *Service) permissionDecide(ownerUserID int64, tc *tenant.Context, raw js
 	reqID := strings.TrimSpace(p.RequestID)
 	// Pre-authorize cross-tenant thread access BEFORE probing ReserveApproval when threadId
 	// is supplied, preventing unauthorized callers from using 404 vs 403 as a requestId oracle.
-	if ownerUserID != tc.UserID && strings.TrimSpace(p.ThreadID) != "" {
+	if ownerUserID != tc.UserID {
+		if strings.TrimSpace(p.ThreadID) == "" {
+			return nil, tenant.ErrForbidden
+		}
 		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, p.ThreadID, true); err != nil {
 			return nil, err
 		}
@@ -199,15 +205,9 @@ func (s *Service) permissionDecide(ownerUserID int64, tc *tenant.Context, raw js
 
 	if ownerUserID != tc.UserID {
 		// Cross-tenant collaborators can NEVER decide isolated/project/directory approvals.
-		if resv.IsRestrictedApproval() || p.Project != nil {
+		if resv.TriggeredByUserID != tc.UserID || resv.ThreadID != strings.TrimSpace(p.ThreadID) ||
+			resv.IsRestrictedApproval() || p.Project != nil {
 			return nil, tenant.ErrForbidden
-		}
-		checkThreadID := resv.ThreadID
-		if checkThreadID == "" {
-			checkThreadID = strings.TrimSpace(p.ThreadID)
-		}
-		if _, _, err := s.authorizeThreadAccess(ownerUserID, tc, checkThreadID, true); err != nil {
-			return nil, err
 		}
 	}
 
