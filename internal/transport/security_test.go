@@ -492,3 +492,68 @@ func TestTransport_OriginSchemeUploadAndRawFileHardening(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, relayResp.StatusCode)
 	require.NotContains(t, relayErrBody.String(), acctHome, "internal filesystem path must not leak in HTTP error")
 }
+
+func TestAuth_CookieSecureMatchesScheme(t *testing.T) {
+	cases := []struct {
+		name         string
+		cookieSecure bool
+		proto        string
+		useTLS       bool
+		wantSecure   bool
+	}{
+		{name: "enabled_plain_http", cookieSecure: true, wantSecure: false},
+		{name: "enabled_forwarded_https", cookieSecure: true, proto: "https", wantSecure: true},
+		{name: "enabled_forwarded_https_list", cookieSecure: true, proto: "https, http", wantSecure: true},
+		{name: "enabled_direct_tls", cookieSecure: true, useTLS: true, wantSecure: true},
+		{name: "disabled_forwarded_https", cookieSecure: false, proto: "https", wantSecure: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			cfg := config.Default()
+			cfg.DataDir = filepath.Join(tmp, "data")
+			cfg.WorkspaceBaseDir = filepath.Join(tmp, "workspaces")
+			cfg.BootstrapPass = "test-admin-pass-123"
+			cfg.CookieSecure = tc.cookieSecure
+
+			ctrl, err := store.NewControlStore(cfg.DataDir)
+			require.NoError(t, err)
+			defer ctrl.Close()
+
+			auth := transport.NewAuthService(cfg, ctrl)
+			_, err = auth.EnsureBootstrapAdmin()
+			require.NoError(t, err)
+
+			loginBody, _ := json.Marshal(map[string]string{"username": cfg.BootstrapAdmin, "password": cfg.BootstrapPass})
+			loginReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/auth/login", bytes.NewReader(loginBody))
+			if tc.proto != "" {
+				loginReq.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			if tc.useTLS {
+				loginReq.TLS = &tls.ConnectionState{}
+			}
+			loginRec := httptest.NewRecorder()
+			auth.HandleLogin(loginRec, loginReq)
+			require.Equal(t, http.StatusOK, loginRec.Code)
+			loginCookies := loginRec.Result().Cookies()
+			require.Len(t, loginCookies, 1)
+			require.Equal(t, tc.wantSecure, loginCookies[0].Secure, "login cookie Secure mismatch")
+
+			logoutReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/auth/logout", nil)
+			logoutReq.AddCookie(loginCookies[0])
+			if tc.proto != "" {
+				logoutReq.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			if tc.useTLS {
+				logoutReq.TLS = &tls.ConnectionState{}
+			}
+			logoutRec := httptest.NewRecorder()
+			auth.HandleLogout(logoutRec, logoutReq)
+			require.Equal(t, http.StatusOK, logoutRec.Code)
+			logoutCookies := logoutRec.Result().Cookies()
+			require.Len(t, logoutCookies, 1)
+			require.Equal(t, tc.wantSecure, logoutCookies[0].Secure, "logout cookie Secure mismatch")
+		})
+	}
+}

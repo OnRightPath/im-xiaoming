@@ -298,7 +298,7 @@ func (a *AuthService) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   a.cfg.CookieSecure,
+		Secure:   a.cfg.CookieSecure && requestIsHTTPS(r),
 		Expires:  exp,
 	})
 	resp := map[string]any{"user": u}
@@ -331,7 +331,7 @@ func (a *AuthService) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   a.cfg.CookieSecure,
+		Secure:   a.cfg.CookieSecure && requestIsHTTPS(r),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
