@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"im-xiaoming/internal/kernel/policy"
@@ -107,7 +108,7 @@ func (m *Manager) planCommit(ctx context.Context, tc *tenant.Context, root strin
 	return plan, nil
 }
 
-func (m *Manager) PreviewChanges(ctx context.Context, tc *tenant.Context, rootPath, from, to string) (ChangePreview, error) {
+func (m *Manager) PreviewChanges(ctx context.Context, tc *tenant.Context, rootPath, from, to string, paths ...string) (ChangePreview, error) {
 	var preview ChangePreview
 	root, _, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, "")
 	if err != nil {
@@ -139,7 +140,13 @@ func (m *Manager) PreviewChanges(ctx context.Context, tc *tenant.Context, rootPa
 	if err != nil {
 		return preview, err
 	}
-	if len(preview.Files) > 0 {
+	if len(paths) > 0 {
+		if len(paths) != 1 || !slices.Contains(preview.Files, paths[0]) {
+			return ChangePreview{}, policy.ErrInvalidInput
+		}
+		preview.Files = paths
+		preview.Diff, err = m.runGit(ctx, tc, root, nil, "--literal-pathspecs", "diff", "--unified=0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--end-of-options", from, to, "--", paths[0])
+	} else if len(preview.Files) > 0 {
 		preview.Diff, err = m.runGit(ctx, tc, root, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--end-of-options", from, to)
 	}
 	return preview, err
@@ -302,7 +309,7 @@ func (m *Manager) UndoChanges(ctx context.Context, tc *tenant.Context, rootPath,
 }
 
 func (m *Manager) UndoDirectoryChanges(ctx context.Context, tc *tenant.Context, rootPath, before, after, key string, linked bool, files ...string) error {
-	if (key != "") != (len(files) > 0) || linked && key == "" {
+	if key != "" && len(files) == 0 || linked && key == "" {
 		return policy.ErrInvalidInput
 	}
 	root, _, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, "")
@@ -321,6 +328,8 @@ func (m *Manager) UndoDirectoryChanges(ctx context.Context, tc *tenant.Context, 
 		if err = m.CheckShared(ctx, tc, root, key, linked); err != nil {
 			return err
 		}
+	}
+	if len(files) > 0 {
 		env, cleanup, err := m.temporaryIndex(tc)
 		if err != nil {
 			return err

@@ -333,12 +333,13 @@ describe('SurfaceHost safety & concurrency guards', () => {
 
   it('uses the nested workspace for file links, annotation targets and rollback', async () => {
     apiGetMock.mockImplementation((url: string) => url.includes('/file?')
-      ? { kind: 'text', content: 'example' } : { entries: [] })
+      ? { kind: 'text', content: 'example' } : { files: ['note.md'], diff: '-example' })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const { studio, wrapper } = mountHost()
     studio.projected.workspaces[1].path = '/tmp/1/nested'
     studio.projected.anchors = [{ id: 'edit', artifactId: 'file@ws-2:note.md', status: 'resolved',
       snapshotId: 'snap', kind: 'annotation', messages: [], updatedAt: '', quote: 'example' }]
-    const snap = { id: 'snap', workspaceId: 'ws-2', beforeOid: 'right', afterOid: 'after', changedFiles: [], label: '', createdAt: '' }
+    const snap = { id: 'snap', workspaceId: 'ws-2', beforeOid: 'right', afterOid: 'after', changedFiles: ['note.md'], label: '', createdAt: '' }
     studio.projected.snapshots = [snap, { ...snap, id: 'other', workspaceId: 'ws-1', beforeOid: 'wrong' }]
     studio.openFile('/tmp/1/nested/note.md')
     await flushPromises()
@@ -348,7 +349,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     await nextTick()
     await wrapper.get('.anchor-verify-card .btn-outline').trigger('click')
     await flushPromises()
-    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', snapshotId: 'snap', targetOid: 'right' })
+    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', { workspaceId: 'ws-2', snapshotId: 'snap', targetOid: 'right', files: ['note.md'] })
     expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.update', { id: 'edit', status: 'open' })
     wrapper.unmount()
   })
@@ -361,16 +362,18 @@ describe('SurfaceHost safety & concurrency guards', () => {
     onTestFinished(() => wrapper.unmount())
     studio.openFile('a.txt')
     await flushPromises()
-    await wrapper.get('.sub-ops .doc-quiet-btn').trigger('click')
     await wrapper.get('textarea.doc-editor').setValue('unsaved')
-    dispatchCommandMock.mockRejectedValueOnce(new Error('HTTP 409'))
+    version = 'v2'
+    dispatchCommandMock.mockRejectedValueOnce(Object.assign(new Error('HTTP 409'), {status: 409}))
     await wrapper.get('.sub-ops .btn-primary').trigger('click')
     await flushPromises()
-    expect(studio.lastError).toContain('409')
+    expect(wrapper.get('.disk-comparison pre').text()).toBe('disk v2')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('unsaved')
+    expect(wrapper.get('.sub-ops .btn-primary').attributes('disabled')).toBeDefined()
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
     studio.openFile('b.txt')
     await flushPromises()
-    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
-    version = 'v2'
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('disk v2')
     studio.openFile('a.txt')
     await flushPromises()
     expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('unsaved')
@@ -385,7 +388,7 @@ describe('SurfaceHost safety & concurrency guards', () => {
     })
     studio.openFile('a.txt')
     await flushPromises()
-    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('disk v2')
   })
 
   it('keeps an empty draft scoped to the original workspace and session', async ({ onTestFinished }) => {
@@ -399,15 +402,14 @@ describe('SurfaceHost safety & concurrency guards', () => {
       await flushPromises()
     }
     await open('ws-1')
-    await wrapper.get('.sub-ops .doc-quiet-btn').trigger('click')
     await wrapper.get('textarea.doc-editor').setValue('')
     await open('ws-2')
-    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('disk')
     await open('ws-1')
     expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('')
     studio.sessionEpoch++
     await open('ws-1')
-    expect(wrapper.find('textarea.doc-editor').exists()).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.doc-editor').element.value).toBe('disk')
   })
 
   it.each(['second', 'disk'])('keeps edits made during a save, including an undo to "%s"', async (text) => {
@@ -419,7 +421,6 @@ describe('SurfaceHost safety & concurrency guards', () => {
     onTestFinished(() => wrapper.unmount())
     studio.openFile('a.txt')
     await flushPromises()
-    await wrapper.get('.sub-ops .doc-quiet-btn').trigger('click')
     await wrapper.get('textarea.doc-editor').setValue('first')
     await wrapper.get('.sub-ops .btn-primary').trigger('click')
     await wrapper.get('textarea.doc-editor').setValue(text)
@@ -632,14 +633,15 @@ describe('SurfaceHost safety & concurrency guards', () => {
     await nextTick()
     await vi.advanceTimersByTimeAsync(200)
     expect(doc.props('content')).toBe('second')
-    dispatchCommandMock.mockRejectedValueOnce(new Error('HTTP 409'))
+    dispatchCommandMock.mockRejectedValueOnce(Object.assign(new Error('HTTP 409'), { status: 409 }))
     doc.vm.$emit('directEdit', 'draft')
     await flushPromises()
-    expect(studio.lastError).toContain('409')
+    expect(wrapper.get('.disk-comparison pre').text()).toBe('third')
+    expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
     expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.file.write', {
       workspaceId: 'ws-1', path: 'demo.ts', version: 'second', content: 'draft',
     })
-    expect(doc.props('content')).toBe('second')
+    expect(doc.props('content')).toBe('third')
   })
 
   it('uses pick.target.line in handleDirectDelete so earlier matching lines are preserved', async () => {

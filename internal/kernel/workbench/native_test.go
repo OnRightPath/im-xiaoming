@@ -2,6 +2,7 @@ package workbench_test
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
@@ -185,12 +186,13 @@ func TestNativeToolsWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, notes, 1)
 	id := notes.([]*projection.ScratchView)[0].ID
-	_, err = svc.NativeTool(ctx, r, "scratch_update", map[string]string{"id": id, "content": "updated"})
+	version := func() string { return strconv.FormatUint(notes.([]*projection.ScratchView)[0].Version, 10) }
+	_, err = svc.NativeTool(ctx, r, "scratch_update", map[string]string{"id": id, "version": version(), "content": "updated"})
 	require.NoError(t, err)
 	notes, err = svc.NativeTool(ctx, r, "scratch_list", nil)
 	require.NoError(t, err)
 	require.Equal(t, "updated", notes.([]*projection.ScratchView)[0].Content)
-	_, err = svc.NativeTool(ctx, r, "scratch_delete", map[string]string{"id": id})
+	_, err = svc.NativeTool(ctx, r, "scratch_delete", map[string]string{"id": id, "version": version()})
 	require.NoError(t, err)
 	notes, err = svc.NativeTool(ctx, r, "scratch_list", nil)
 	require.NoError(t, err)

@@ -92,6 +92,35 @@ func TestTransport_UniversalFileRenderingEndpoints(t *testing.T) {
 		return out
 	}
 
+	// File saving uses the same byte limit as preview, including CSV and
+	// content whose JSON representation exceeds the command body's limit.
+	for _, name := range []string{"long.txt", "long.csv"} {
+		t.Run(name, func(t *testing.T) {
+			content := bytes.Repeat([]byte("abc,def\n"), 640*1024)
+			path := filepath.Join(wsDir, name)
+			require.NoError(t, os.WriteFile(path, content, 0600))
+			meta := queryFile(name)
+			require.Equal(t, false, meta["readOnly"])
+			url := srv.URL + "/api/workspace/text?workspaceId=ws-default&path=" + name + "&version=" + meta["version"].(string)
+			save := func(data []byte) int {
+				req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "Bearer "+loginRes.Token)
+				req.Header.Set("Content-Type", "application/octet-stream")
+				resp, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				return resp.StatusCode
+			}
+			edited := append(content, []byte("\"\\\n")...)
+			require.Equal(t, http.StatusOK, save(edited))
+			require.Equal(t, http.StatusConflict, save([]byte("stale")))
+			actual, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(edited, actual))
+		})
+	}
+
 	// 1. PDF classification + raw framing headers (must NOT be X-Frame-Options: DENY!)
 	pdfMeta := queryFile("sample.pdf")
 	require.Equal(t, "pdf", pdfMeta["kind"])

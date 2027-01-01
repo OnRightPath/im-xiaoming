@@ -40,9 +40,23 @@ CREATE INDEX IF NOT EXISTS idx_events_workspace ON events(workspace_id, seq ASC)
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq ASC);
 CREATE INDEX IF NOT EXISTS idx_tool_events_turn ON events(turn_id, seq ASC) WHERE kind = 'turn.tool';
 
+CREATE INDEX IF NOT EXISTS idx_agenda_finished_id ON events(json_extract(payload_json,'$.run.itemId'), json_extract(payload_json,'$.run.id'),seq)
+ WHERE kind='agenda.run.finished';
+CREATE INDEX IF NOT EXISTS idx_agenda_attempt ON events(json_extract(payload_json,'$.run.itemId'),json_extract(payload_json,'$.run.key'),json_extract(payload_json,'$.run.attempt'))
+ WHERE kind IN ('agenda.run.claimed','agenda.run.finished');
+
 CREATE TABLE IF NOT EXISTS agenda_results (
  run_id TEXT PRIMARY KEY,
  body TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_outbox (
+ turn_id TEXT PRIMARY KEY,
+ billing_user_id INTEGER NOT NULL,
+ thread_id TEXT NOT NULL,
+ actor_id TEXT NOT NULL,
+ payload_json TEXT NOT NULL,
+ created_at DATETIME NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS projection_checkpoints (
@@ -82,14 +96,15 @@ type Engine struct {
 	legacy  legacyContext
 	dataDir string
 
-	mu        sync.RWMutex
-	closed    bool
-	logs      map[int64]*tenantLog
-	opening   map[int64]*openFlight
-	cpLocks   map[int64]*sync.Mutex
-	subs      map[int64]map[uint64]*Subscription
-	listeners []Listener
-	nextSubID atomic.Uint64
+	mu           sync.RWMutex
+	closed       bool
+	logs         map[int64]*tenantLog
+	opening      map[int64]*openFlight
+	cpLocks      map[int64]*sync.Mutex
+	subs         map[int64]map[uint64]*Subscription
+	listeners    []Listener
+	nextSubID    atomic.Uint64
+	usageRetries sync.Map // owners needing another delivery pass
 }
 
 func NewEngine(dataDir string) *Engine {

@@ -443,7 +443,17 @@ func (s *Service) Dispatch(ctx context.Context, tc *tenant.Context, cmdType stri
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "receipt": receipt}, nil
+		result := map[string]any{"ok": true, "receipt": receipt}
+		// Give queued edits the canonical fields (including generated action IDs)
+		// even when the live event has not reached the client yet.
+		if cmdType == "agenda.save" {
+			if st, err := s.proj.StateFor(tc.UserID); err == nil {
+				if item := st.AgendaItem(receipt.ItemID); item != nil && item.Version == receipt.Version {
+					result["item"] = item
+				}
+			}
+		}
+		return result, nil
 	case "schedule.upsert":
 		return s.scheduleUpsert(tc, raw)
 	case "schedule.toggle":

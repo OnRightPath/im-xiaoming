@@ -57,7 +57,7 @@ export function createWhiteboardActions({
     ui.selectionDraft = null
     const seed = makeSeed(quote, surroundingContext)
     if (!seed.quote) return
-    stage.openWhiteboard({ ...seed, workspaceId, origin })
+    stage.openWhiteboard({ ...seed, workspaceId, origin, personal: readOnlyShared })
     if (ui.isMobile) {
       ui.railOpen = false
     }

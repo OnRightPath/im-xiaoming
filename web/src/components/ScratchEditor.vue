@@ -13,7 +13,7 @@ const studio = useStudioStore()
 const epoch = studio.sessionEpoch
 const id = props.item.id
 const resume = !!scratch.edits[id]
-scratch.edits[id] ??= { title: props.item.title || '', content: props.item.content }
+scratch.edits[id] ??= { base: { ...props.item }, title: props.item.title || '', content: props.item.content }
 const fields = scratch.edits[id]
 const body = ref<HTMLTextAreaElement>()
 const saving = ref(false)
@@ -24,29 +24,48 @@ async function finish() {
   if (saving.value || epoch !== studio.sessionEpoch || !scratch.edits[id]) return
   const title = fields.title.trim()
   const content = fields.content.trim()
-  if (!title && !content) {
+  const { base } = fields
+  const patch = {
+    ...(title !== (base.title || '').trim() && title !== (props.item.title || '') ? { title } : {}),
+    ...(content !== base.content.trim() && content !== props.item.content ? { content } : {}),
+  }
+  const current = props.item
+  if ((patch.title !== undefined && (base.title || '') !== (current.title || '')) ||
+      (patch.content !== undefined && base.content !== current.content)) {
+    error.value = t('另一端已修改，草稿已保留。请核对最新内容')
+    studio.setError(error.value)
+    return
+  }
+  if (!(patch.title ?? current.title) && !(patch.content ?? current.content)) {
     error.value = t('随记不能为空')
     return
   }
   saving.value = true
   try {
-    if (title !== (props.item.title || '') || content !== props.item.content) {
-      await scratch.updateScratch(id, { title, content })
-    }
+    if (Object.keys(patch).length) await scratch.updateScratch(id, patch, current.version)
     if (epoch !== studio.sessionEpoch) return
     if (fields.title.trim() === title && fields.content.trim() === content) {
       delete scratch.edits[id]
       if (mounted) emit('done')
     }
-  } catch {
+  } catch (cause) {
     if (epoch === studio.sessionEpoch) {
-      error.value = t('保存失败')
+      error.value = (cause as { status?: number })?.status === 409
+        ? t('另一端已修改，草稿已保留。请核对最新内容') : t('保存失败')
       studio.setError(error.value)
     }
   } finally {
     saving.value = false
   }
 }
+function reviewLatest() {
+  const current = props.item
+  if (fields.title === (fields.base.title || '')) fields.title = current.title || ''
+  if (fields.content === fields.base.content) fields.content = current.content
+  fields.base = { ...current }
+  error.value = ''
+}
+
 function cancel() {
   if (saving.value) return
   delete scratch.edits[id]
@@ -77,6 +96,10 @@ onBeforeUnmount(() => {
   <div class="scratch-edit" @keydown="shortcut" @focusout="blur">
     <input v-model="fields.title" :placeholder="t('标题（可选）…')" :readonly="saving" />
     <textarea ref="body" v-model="fields.content" rows="3" :aria-label="t('随记输入框')" :readonly="saving" />
+    <div v-if="error && item.version !== fields.base.version">
+      <p>{{ item.title }} {{ item.content }}</p>
+      <button type="button" @mousedown.prevent @click="reviewLatest">{{ t('已核对，继续编辑') }}</button>
+    </div>
     <footer>
       <span role="alert">{{ error }}</span>
       <button type="button" class="btn btn-ghost btn-sm" :disabled="saving" @mousedown.prevent @click="cancel">{{ t('取消') }}</button>

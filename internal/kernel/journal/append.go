@@ -104,7 +104,7 @@ func (e *Engine) appendEvent(userID int64, item BatchEvent, after *uint64) (Even
 // AppendBatchForUser commits multiple events in a single SQLite transaction under the tenant write lock,
 // assigning strictly monotonic seq values and notifying listeners/subscribers in exact order.
 func (e *Engine) AppendBatchForUser(userID int64, items []BatchEvent) ([]Event, error) {
-	evs, _, err := e.appendBatch(userID, items, "")
+	evs, _, err := e.appendBatch(userID, items, "", nil)
 	return evs, err
 }
 
@@ -117,11 +117,11 @@ func (e *Engine) AppendMessage(userID int64, clientID string, items []BatchEvent
 		return nil, errors.New("invalid message batch")
 	}
 	receiptID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("im-xiaoming.send/"+clientID)).String()
-	_, previous, err := e.appendBatch(userID, items, receiptID)
+	_, previous, err := e.appendBatch(userID, items, receiptID, nil)
 	return previous, err
 }
 
-func (e *Engine) appendBatch(userID int64, items []BatchEvent, receiptID string) ([]Event, *Event, error) {
+func (e *Engine) appendBatch(userID int64, items []BatchEvent, receiptID string, usage *usageDelivery) ([]Event, *Event, error) {
 	if len(items) == 0 {
 		return nil, nil, nil
 	}
@@ -192,6 +192,14 @@ func (e *Engine) appendBatch(userID int64, items []BatchEvent, receiptID string)
 			return nil, nil, err
 		}
 		ev.Seq = uint64(seq)
+	}
+	if usage != nil {
+		ev := evs[0]
+		_, err = tx.Exec(`INSERT INTO usage_outbox(turn_id,billing_user_id,thread_id,actor_id,payload_json,created_at) VALUES (?,?,?,?,?,?)`,
+			ev.TurnID, usage.billingID, ev.ThreadID, ev.ActorID, string(usage.payload), ev.Timestamp)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err

@@ -425,7 +425,7 @@ func (s *Service) snapshotRestore(ctx context.Context, ownerUserID int64, tc *te
 		return nil, err
 	}
 	snap := state.FindSnapshot(p.WorkspaceID, p.SnapshotID, p.TargetOID)
-	if snap == nil || p.WholeWorkspace != (snap.BeforeOID == snap.AfterOID) {
+	if snap == nil || (p.WholeWorkspace && len(p.Files) > 0) || p.WholeWorkspace != (snap.BeforeOID == snap.AfterOID) {
 		return nil, fmt.Errorf("%w: 请重新选择快照并确认恢复范围", policy.ErrInvalidInput)
 	}
 	after := snap.AfterOID

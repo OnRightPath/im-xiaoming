@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
 	"im-xiaoming/internal/kernel/projectbroker"
 	"im-xiaoming/internal/kernel/sandbox"
@@ -24,7 +26,6 @@ import (
 
 const (
 	maxPreviewBytes          = 2 * 1024 * 1024
-	maxSnapshotRefs          = 100
 	maxAutoInitSnapshotBytes = 256 * 1024 * 1024
 	maxAutoInitSnapshotFiles = 8000
 	autoInitPreflightTimeout = 400 * time.Millisecond
@@ -233,6 +234,29 @@ func (m *Manager) WriteFileStream(tc *tenant.Context, rootPath, relPath string, 
 		return 0, tenant.ErrPathEscape
 	}
 	return tenant.AtomicWriteReaderInRoot(safeRoot, rel, r, maxBytes, 0o644)
+}
+
+func (m *Manager) WriteUniqueFileStream(
+	tc *tenant.Context,
+	rootPath, relPath string,
+	r io.Reader,
+	maxBytes int64,
+	nextFilename func(attempt int) string,
+) (string, int64, error) {
+	safeRoot, target, err := m.policy.AuthorizeWorkspacePath(tc, rootPath, relPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer m.LockWrites(safeRoot)()
+	rel, err := relInsideRoot(safeRoot, target)
+	if err != nil || rel == "." {
+		return "", 0, tenant.ErrPathEscape
+	}
+	finalRel, written, err := tenant.AtomicCreateUniqueReaderInRoot(safeRoot, rel, r, maxBytes, 0o644, nextFilename)
+	if err != nil {
+		return "", written, err
+	}
+	return filepath.ToSlash(finalRel), written, nil
 }
 
 func (m *Manager) MakeDir(tc *tenant.Context, rootPath, relPath string) error {
@@ -636,13 +660,13 @@ func (m *Manager) FinalizeTurnSnapshot(ctx context.Context, tc *tenant.Context, 
 
 	nowNano := time.Now().UnixNano()
 	refTx := fmt.Sprintf(
-		"update refs/im-xiaoming/snapshots/%020d %s\nupdate refs/im-xiaoming/snapshots/%020d %s\n",
-		nowNano, beforeOID, nowNano+1, afterOID,
+		"update refs/im-xiaoming/snapshots/%020d-before %s\nupdate refs/im-xiaoming/snapshots/%020d-after %s\n",
+		nowNano, beforeOID, nowNano, afterOID,
 	)
 	if _, err := m.runGitWithStdin(ctx, tc, safeRoot, nil, refTx, "update-ref", "--stdin"); err != nil {
 		return nil, fmt.Errorf("pin turn snapshot refs: %w", err)
 	}
-	m.pruneSnapshotRefsAsync(tc, safeRoot, maxSnapshotRefs)
+	m.pruneSnapshotRefsAsync(tc, safeRoot, journal.RetainedSnapshots)
 
 	return &TurnSnapshotResult{
 		BeforeOID:    beforeOID,
@@ -691,7 +715,7 @@ func (m *Manager) CaptureSnapshot(ctx context.Context, tc *tenant.Context, rootP
 	if _, err := m.runGit(ctx, tc, safeRoot, nil, "update-ref", ref, commitOID); err != nil {
 		return nil, fmt.Errorf("pin snapshot ref: %w", err)
 	}
-	m.pruneSnapshotRefsAsync(tc, safeRoot, maxSnapshotRefs)
+	m.pruneSnapshotRefsAsync(tc, safeRoot, journal.RetainedSnapshots)
 
 	return &SnapshotResult{OID: commitOID, Branch: strings.TrimSpace(branch)}, nil
 }
@@ -722,18 +746,41 @@ func (m *Manager) pruneSnapshotRefs(ctx context.Context, tc *tenant.Context, saf
 	if err != nil {
 		return
 	}
-	var refs []string
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			refs = append(refs, t)
+	// A manual checkpoint costs one slot, as does a complete before/after pair.
+	// Older releases used adjacent nanosecond numbers for the two refs.
+	var groups [][]string
+	var previous string
+	var legacy int64
+	for _, ref := range strings.Fields(out) {
+		name := filepath.Base(ref)
+		stamp, phase, _ := strings.Cut(name, "-")
+		number, err := strconv.ParseInt(stamp, 10, 64)
+		if err != nil || (phase != "" && phase != "before" && phase != "after") {
+			continue
 		}
+		if len(groups) > 0 && (stamp == previous || phase == "" && legacy != 0 && number == legacy+1) {
+			i := len(groups) - 1
+			groups[i] = append(groups[i], ref)
+			legacy = 0
+		} else {
+			groups = append(groups, []string{ref})
+			legacy = 0
+			if phase == "" {
+				legacy = number
+			}
+		}
+		previous = stamp
 	}
-	if len(refs) <= keep {
+	if len(groups) <= keep {
 		return
 	}
-	for _, oldRef := range refs[:len(refs)-keep] {
-		_, _ = m.runGit(ctx, tc, safeRoot, nil, "update-ref", "-d", oldRef)
+	var tx strings.Builder
+	for _, group := range groups[:len(groups)-keep] {
+		for _, ref := range group {
+			fmt.Fprintf(&tx, "delete %s\n", ref)
+		}
 	}
+	_, _ = m.runGitWithStdin(ctx, tc, safeRoot, nil, tx.String(), "update-ref", "--stdin")
 }
 
 // runGit executes git strictly through sandbox.Engine with scrubbed env and code-execution hooks disabled.

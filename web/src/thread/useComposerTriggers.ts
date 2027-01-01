@@ -79,7 +79,7 @@ export function useComposerTriggers(options: {
   })
   const slashInputHint = computed(() => {
     if (btwCommand.value !== undefined) return tr('回车私密提问')
-    if (agendaCommand.value !== undefined) return tr('回车交给小明安排')
+    if (agendaCommand.value !== undefined) return tr('回车预览个人日程')
     if (slashOpen.value && draft.value === '/' && !slashCommands.value.length) {
       return studio.probingAgent ? tr('正在获取命令…') : tr('未获取到命令列表，仍可直接输入 /命令')
     }

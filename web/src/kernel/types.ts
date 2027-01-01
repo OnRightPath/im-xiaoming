@@ -477,6 +477,7 @@ export interface AnchorView {
 }
 
 export interface ScratchView {
+  version?: number
   id: string
   workspaceId?: string
   title?: string

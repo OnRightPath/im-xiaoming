@@ -25,7 +25,7 @@ export const useScratchStore = defineStore('scratch', () => {
   const canUndo = ref(false)
   let undoAction: (() => Promise<void>) | undefined
   const sending = ref(false)
-  const edits = ref<Record<string, { title: string; content: string }>>({})
+  const edits = ref<Record<string, { title: string; content: string; base: ScratchView }>>({})
   let toastTimer: ReturnType<typeof setTimeout> | null = null
 
   function clearSession() {
@@ -92,8 +92,9 @@ export const useScratchStore = defineStore('scratch', () => {
   async function updateScratch(
     id: string,
     patch: { title?: string; content?: string; status?: string; tags?: string[]; workspaceId?: string },
+    version = allScratches.value.find(sc => sc.id === id)?.version,
   ) {
-    await dispatchCommand('scratch.update', { id, ...patch })
+    await dispatchCommand('scratch.update', { id, version, ...patch })
   }
 
   async function undo() {
@@ -114,7 +115,7 @@ export const useScratchStore = defineStore('scratch', () => {
     const epoch = studio.sessionEpoch
     const copy = { ...sc }
     try {
-      await dispatchCommand('scratch.delete', { id: sc.id })
+      await dispatchCommand('scratch.delete', { id: sc.id, version: sc.version })
       if (epoch !== studio.sessionEpoch) return
       flash(t('已删除随记'), async () => {
         await dispatchCommand('scratch.create', copy)

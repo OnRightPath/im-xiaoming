@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -187,6 +188,29 @@ func (s *Service) anchorDelete(ownerUserID int64, tc *tenant.Context, raw json.R
 	return map[string]any{"ok": true, "seq": ev.Seq}, nil
 }
 
+// Ignore unrelated journal activity, but never commit across a change to this note.
+func (s *Service) appendScratch(tc *tenant.Context, id string, version uint64, event journal.BatchEvent) (journal.Event, error) {
+	event.ActorID = tc.Username
+	for attempt := 0; attempt < 12; attempt++ {
+		state, err := s.proj.StateFor(tc.UserID)
+		if err != nil {
+			return journal.Event{}, err
+		}
+		current, seq := state.ScratchVersion(id)
+		if current == 0 && event.Kind != journal.EventScratchCreated {
+			return journal.Event{}, policy.ErrNotFound
+		}
+		if current != version {
+			return journal.Event{}, journal.ErrSequenceChanged
+		}
+		ev, err := s.journal.AppendAtSeq(tc.UserID, seq, event)
+		if !errors.Is(err, journal.ErrSequenceChanged) {
+			return ev, err
+		}
+	}
+	return journal.Event{}, journal.ErrSequenceChanged
+}
+
 func (s *Service) scratchCreate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var sc projection.ScratchView
 	if err := decodePayload(raw, &sc); err != nil {
@@ -203,10 +227,12 @@ func (s *Service) scratchCreate(tc *tenant.Context, raw json.RawMessage) (map[st
 	if sc.Status == "" {
 		sc.Status = "open"
 	}
-	ev, err := s.journal.Append(tc, journal.EventScratchCreated, sc.WorkspaceID, "", "", tc.Username, sc)
+	sc.Version = 0
+	ev, err := s.appendScratch(tc, sc.ID, 0, journal.BatchEvent{Kind: journal.EventScratchCreated, WorkspaceID: sc.WorkspaceID, Payload: sc})
 	if err != nil {
 		return nil, err
 	}
+	sc.Version = ev.Seq
 	sc.CreatedAt = ev.Timestamp
 	sc.UpdatedAt = ev.Timestamp
 	return map[string]any{"scratch": sc, "seq": ev.Seq}, nil
@@ -214,17 +240,18 @@ func (s *Service) scratchCreate(tc *tenant.Context, raw json.RawMessage) (map[st
 
 func (s *Service) scratchUpdate(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		ID          string   `json:"id"`
-		WorkspaceID *string  `json:"workspaceId,omitempty"`
-		Title       *string  `json:"title,omitempty"`
-		Content     *string  `json:"content,omitempty"`
-		Status      string   `json:"status,omitempty"`
-		Tags        []string `json:"tags,omitempty"`
+		ID          string    `json:"id"`
+		WorkspaceID *string   `json:"workspaceId,omitempty"`
+		Title       *string   `json:"title,omitempty"`
+		Content     *string   `json:"content,omitempty"`
+		Status      string    `json:"status,omitempty"`
+		Version     uint64    `json:"version"`
+		Tags        *[]string `json:"tags,omitempty"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" {
 		return nil, fmt.Errorf("%w: scratch id required", policy.ErrInvalidInput)
 	}
-	ev, err := s.journal.Append(tc, journal.EventScratchUpdated, "", "", "", tc.Username, p)
+	ev, err := s.appendScratch(tc, p.ID, p.Version, journal.BatchEvent{Kind: journal.EventScratchUpdated, Payload: p})
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +260,13 @@ func (s *Service) scratchUpdate(tc *tenant.Context, raw json.RawMessage) (map[st
 
 func (s *Service) scratchDelete(tc *tenant.Context, raw json.RawMessage) (map[string]any, error) {
 	var p struct {
-		ID string `json:"id"`
+		Version uint64 `json:"version"`
+		ID      string `json:"id"`
 	}
 	if err := decodePayload(raw, &p); err != nil || strings.TrimSpace(p.ID) == "" {
 		return nil, fmt.Errorf("%w: scratch id required", policy.ErrInvalidInput)
 	}
-	ev, err := s.journal.Append(tc, journal.EventScratchDeleted, "", "", "", tc.Username, p)
+	ev, err := s.appendScratch(tc, p.ID, p.Version, journal.BatchEvent{Kind: journal.EventScratchDeleted, Payload: p})
 	if err != nil {
 		return nil, err
 	}

@@ -1,10 +1,19 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { ThreadSwitchOrigin } from '@/chrome/ambientDirector'
-import type { CanvasLens, SnapshotView } from '@/kernel/types'
+import type { UploadedFile } from '@/kernel/upload'
+import type { CanvasLens, ScratchView, SnapshotView } from '@/kernel/types'
 import { saveUserPrefs, type UserPrefs } from '@/utils/userPrefs'
 import { useAuthStore } from './auth'
 import { useStageStore } from './stageStore'
+
+export interface ComposerDraft {
+  text: string
+  files: UploadedFile[]
+  quotes: { text: string; source: string }[]
+  caret: number
+  sources: ScratchView[]
+}
 
 export interface SelectionDraft {
   turnId?: string
@@ -40,6 +49,7 @@ export const useUiStore = defineStore('ui', () => {
   const quoteInsert = ref('')
   const quoteSource = ref('')
   const pendingThreads = ref(new Set<string>())
+  const composerDrafts = new Map<string, ComposerDraft>()
   const searchPosition = ref({ query: '', filter: 'all', index: 0, top: 0 })
 
   const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= MOBILE_BREAKPOINT : false)
@@ -249,6 +259,7 @@ export const useUiStore = defineStore('ui', () => {
     quoteInsert.value = ''
     quoteSource.value = ''
     pendingThreads.value.clear()
+    composerDrafts.clear()
     searchPosition.value = { query: '', filter: 'all', index: 0, top: 0 }
     railOpen.value = typeof window === 'undefined' || window.innerWidth >= 900
     canvasExpanded.value = false
@@ -271,7 +282,7 @@ export const useUiStore = defineStore('ui', () => {
 
   return {
     lastError,
-    editRecovery, quoteInsert, quoteSource, pendingThreads, searchPosition,
+    editRecovery, quoteInsert, quoteSource, pendingThreads, composerDrafts, searchPosition,
     isMobile,
     railOpen,
     canvasOpen,

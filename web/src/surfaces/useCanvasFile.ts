@@ -185,6 +185,10 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
     const ownerUserId = fileOwnerUserId.value ?? activeScopeOwnerUserId()
     if (!wsId || !studio.activeFilePath || isReadOnly.value) return
     if (saving.value || loadingFile.value || draftConflict.value || !hasInlineContent.value) return
+    if (new TextEncoder().encode(nextContent).byteLength > 16 * 1024 * 1024) {
+      studio.setError(tr('文本文件不能超过 16 MiB'))
+      return
+    }
     const key = fileKey.value
     const epoch = studio.sessionEpoch
     const previous = currentDraft.value ? currentDraft.value.version : baseVersion.value
@@ -207,6 +211,23 @@ export function useCanvasFile(directory: ReturnType<typeof useCanvasDirectory>) 
         fileContent.value = nextContent
       }
     } catch (e) {
+      if (epoch !== studio.sessionEpoch || key !== fileKey.value) return
+      if ((e as { status?: number })?.status === 409) {
+        // Preserve keystrokes made during the save, including an empty draft.
+        if (!drafts.has(key)) drafts.set(key, { text: nextContent, version: previous })
+        try {
+          const disk = await queryFile(wsId, studio.activeFilePath, undefined, { ownerUserId, threadId: fileThreadId.value })
+          if (epoch !== studio.sessionEpoch || fileVersion !== version || key !== fileKey.value) return
+          if (typeof disk.content === 'string' && disk.version && !disk.readOnly) {
+            showFile(disk)
+            draftDirty.value = true
+            preferSource.value = true
+            return
+          }
+        } catch {
+          // Keep the local draft on failed refresh as well.
+        }
+      }
       if (fileVersion === version) studio.setError(e instanceof Error && e.message ? e.message : tr("保存失败"))
     } finally {
       if (epoch === studio.sessionEpoch) pendingWrites.delete(key)

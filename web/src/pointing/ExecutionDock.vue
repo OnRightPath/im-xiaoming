@@ -19,6 +19,7 @@ defineProps<{
   hasInlineDiff: boolean
   showInlineDiff: boolean
   readOnly?: boolean
+  canRollback?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -72,11 +73,11 @@ const emit = defineEmits<{
           </button>
 
           <button
-            v-if="resolvedCount > 0 && !readOnly"
+            v-if="canRollback && !readOnly"
             type="button"
             class="dock-icon-btn warn"
             :disabled="running"
-            :title="tr('↶ 撤回本批改动（回滚到改前快照）')"
+            :title="tr('↶ 撤回本文件在本轮的改动')"
             @click="emit('rollback')"
           >
             <RotateCcw :size="14" />

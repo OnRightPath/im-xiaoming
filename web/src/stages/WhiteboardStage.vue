@@ -114,13 +114,34 @@ async function launchSeed() {
   busy.value = true
   quoteExpanded.value = false
   try {
-    if (seed.threadId) {
-      await studio.selectThread(seed.threadId, { persist: false, waitForHistory: true })
-      if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) wbThreadId.value = seed.threadId
-      return
+    if (seed.launch) {
+      await seed.launch
+    } else if (!seed.threadId || seed.promptId) {
+      seed.launch = startBoard(seed)
+      try {
+        await seed.launch
+      } finally {
+        seed.launch = undefined
+      }
     }
-    const wsId = studio.activeWorkspace?.id || 'ws-default'
-    if (seed.workspaceId && seed.workspaceId !== wsId) return
+    if (disposed || stage.whiteboardSeed !== seed || !seed.threadId) return
+    if (studio.activeThreadId !== seed.threadId) {
+      await studio.selectThread(seed.threadId, { persist: false, waitForHistory: true })
+    }
+    if (!disposed && stage.whiteboardSeed === seed) wbThreadId.value = seed.threadId
+  } catch (e: unknown) {
+    if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(extractErrorMessage(e, tr('操作失败')))
+  } finally {
+    if (stage.whiteboardSeed?.nonce === launchNonce) busy.value = false
+  }
+}
+
+async function startBoard(seed: NonNullable<typeof stage.whiteboardSeed>) {
+  const wsId = seed.workspaceId || studio.activeWorkspace?.id || 'ws-default'
+  if (seed.personal && !studio.projected.workspaces.some(w => w.id === wsId && !w.archived)) {
+    throw new Error(tr('没有可用于白板讲解的个人项目'))
+  }
+  if (!seed.threadId) {
     const agentId = studio.activeThread?.agentId || studio.draftAgentId
     if (!agentId) throw new Error(tr('请先选择讲解的 Agent'))
     const ag = studio.agents.find((a) => a.id === agentId)
@@ -135,22 +156,21 @@ async function launchSeed() {
       title: tr("白板讲解：{0}", [snippet]),
       persistSelection: false,
       preserveSpoke: 'whiteboard',
+      onCreated: id => { seed.threadId = id },
     })
-    if (disposed || !createdId || stage.whiteboardSeed?.nonce !== launchNonce) return
-    wbThreadId.value = createdId
-    const prompt = buildInitialWhiteboardPrompt({
-      quote: seed.quote,
-      surroundingContext: seed.surroundingContext,
-      sourceTitle: seed.sourceTitle,
-    })
-    await sendBoard(createdId, prompt)
-  } catch (e: unknown) {
-    if (!disposed && stage.whiteboardSeed?.nonce === launchNonce) studio.setError(extractErrorMessage(e, tr('操作失败')))
-  } finally {
-    if (stage.whiteboardSeed?.nonce === launchNonce) {
-      busy.value = false
-    }
+    if (stage.whiteboardSeed !== seed) return
+    if (createdId) seed.threadId = createdId
+    if (!seed.threadId) throw new Error(studio.lastError || tr('创建对话失败'))
   }
+  if (stage.activeSpoke !== 'whiteboard' && !stage.previewingWhiteboard) return
+  seed.promptId ||= makeClientId()
+  const content = buildInitialWhiteboardPrompt({
+    quote: seed.quote,
+    surroundingContext: seed.surroundingContext,
+    sourceTitle: seed.sourceTitle,
+  })
+  await dispatchCommand('thread.send', { threadId: seed.threadId, content, clientId: seed.promptId, interrupt: false })
+  seed.promptId = undefined
 }
 
 async function sendFollowUp(question: string, mode: 'normal' | 'analogy' | 'interactive' = 'normal') {
@@ -297,6 +317,13 @@ watch(
 
     <div v-if="stage.whiteboardSeed?.origin" class="wb-task">
       <button class="glass-pill-btn" type="button" :disabled="busy || sending || returning" @click="resumeTask">{{ tr('回到原任务') }}</button>
+    </div>
+    <div v-if="stage.whiteboardSeed?.personal" class="wb-task">
+      {{ tr('讲解保存在个人项目') }} · {{ studio.projected.workspaces.find(w => w.id === stage.whiteboardSeed?.workspaceId)?.name }}
+    </div>
+    <div v-if="!busy && !wbThreadId && studio.lastError" class="wb-task" role="alert">
+      {{ studio.lastError }}
+      <button type="button" class="glass-pill-btn" @click="launchSeed">{{ tr('重试') }}</button>
     </div>
     <WhiteboardPath />
     <div class="wb-body-wrap">

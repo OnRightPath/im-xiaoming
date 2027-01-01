@@ -133,6 +133,7 @@ export function reduceEvent(
     case 'scratch.created': {
       const sc: ScratchView = {
         ...p,
+        version: ev.seq,
         status: p.status || 'open',
         createdAt: p.createdAt || ev.ts,
         updatedAt: ev.ts,
@@ -149,6 +150,7 @@ export function reduceEvent(
         if (typeof p.content === 'string') sc.content = p.content
         if (p.status) sc.status = p.status
         if (Array.isArray(p.tags)) sc.tags = [...p.tags]
+        sc.version = ev.seq
         sc.updatedAt = ev.ts
       }
       break

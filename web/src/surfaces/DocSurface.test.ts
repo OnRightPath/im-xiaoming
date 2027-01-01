@@ -7,7 +7,6 @@ it('preserves newer keystrokes through save and refresh, resetting only on file 
   const wrapper = mount(DocSurface, { props: {
     filePath: 'a.md', content: 'zero', anchors: [], beforeContent: null, showInlineDiff: false,
   } })
-  await wrapper.findAll('button').find(b => b.text() === '编辑')!.trigger('click')
   const area = wrapper.get('textarea')
   await area.setValue('one')
   await area.trigger('keydown', { ctrlKey: true, key: 's' })
@@ -20,7 +19,7 @@ it('preserves newer keystrokes through save and refresh, resetting only on file 
   await wrapper.setProps({ content: 'from server' })
   expect(area.element.value).toBe('two')
   await wrapper.setProps({ filePath: 'b.md', content: 'new file' })
-  expect(wrapper.find('textarea').exists()).toBe(false)
+  expect(wrapper.get('textarea').element.value).toBe('new file')
   wrapper.unmount()
 })
 

@@ -9,7 +9,7 @@ async function parseResponse<T>(res: Response): Promise<T> {
       data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error
         : ''
-    throw new Error(errorMsg || `HTTP ${res.status}`)
+    throw Object.assign(new Error(errorMsg || `HTTP ${res.status}`), { status: res.status })
   }
   if (res.status === 204) {
     return {} as T
@@ -219,6 +219,16 @@ export async function apiGet<T = unknown>(path: string, opts?: { signal?: AbortS
 
 // Single typed Command Bus client.
 export function dispatchCommand<T = any>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
+  if (type === 'workspace.file.write' && payload.version && typeof payload.content === 'string') {
+    const query = new URLSearchParams({
+      workspaceId: String(payload.workspaceId), path: String(payload.path), version: String(payload.version),
+    })
+    if (payload.ownerUserId) query.set('ownerUserId', String(payload.ownerUserId))
+    return fetch('/api/workspace/text?' + query, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/octet-stream' },
+      body: new TextEncoder().encode(payload.content),
+    }).then(parseResponse<T>)
+  }
   return apiPost<T>('/api/cmd', { type, payload })
 }
 

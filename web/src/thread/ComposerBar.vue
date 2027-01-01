@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { useUiStore } from '@/stores/uiStore'
-import type { UploadedFile } from '@/kernel/upload'
+import { useUiStore, type ComposerDraft } from '@/stores/uiStore'
+import { isPreviewableImagePath, type UploadedFile } from '@/kernel/upload'
+import { fileRawUrl } from '@/utils/fileRenderers'
 import QuickTools from './QuickTools.vue'
 import DraftComposer from './DraftComposer.vue'
 import ComposerMentionPalette from './ComposerMentionPalette.vue'
@@ -114,6 +115,32 @@ const {
 })
 
 const draggingFiles = ref(false)
+const brokenComposerThumbs = ref<Set<string>>(new Set())
+
+watch(
+  () => [studio.activeWorkspace?.id, studio.activeWorkspaceOwnerUserId, uploadedFiles.value.length],
+  ([wsId, ownerId, count], [prevWsId, prevOwnerId]) => {
+    if (brokenComposerThumbs.value.size && (wsId !== prevWsId || ownerId !== prevOwnerId || count === 0)) {
+      brokenComposerThumbs.value = new Set()
+    }
+  },
+)
+
+function markComposerThumbBroken(path: string) {
+  if (brokenComposerThumbs.value.has(path)) return
+  const next = new Set(brokenComposerThumbs.value)
+  next.add(path)
+  brokenComposerThumbs.value = next
+}
+
+function composerThumbUrl(path: string): string {
+  if (!isPreviewableImagePath(path) || brokenComposerThumbs.value.has(path)) return ''
+  const wsId = studio.activeWorkspace?.id
+  if (!wsId) return ''
+  return fileRawUrl(wsId, path, studio.activeWorkspaceOwnerUserId)
+}
+
+const hasImageAttachment = computed(() => uploadedFiles.value.some((f) => Boolean(composerThumbUrl(f.path))))
 
 function onFileDrag(e: DragEvent) {
   const transfer = e.dataTransfer
@@ -195,10 +222,10 @@ watch(
 
 const ui = useUiStore()
 type Quote = { text: string; source: string }
-type Pending = { text: string; files: UploadedFile[]; quotes: Quote[]; caret: number; sources: ScratchView[] }
-const pending = new Map<string, Pending>()
-const composerKey = computed(() => studio.activeThreadId || 'new:' + (studio.activeWorkspace?.id || ''))
-function remember(key: string, value: Pending) {
+const pending = ui.composerDrafts
+let disposed = false
+const composerKey = computed(() => studio.activeThreadId || 'new:' + studio.activeWorkspaceKey)
+function remember(key: string, value: ComposerDraft) {
   if (value.text || value.files.length || value.quotes.length) {
     pending.set(key, value)
     ui.pendingThreads.add(key)
@@ -207,15 +234,12 @@ function remember(key: string, value: Pending) {
     ui.pendingThreads.delete(key)
   }
 }
-watch([composerKey, () => studio.sessionEpoch], ([key, epoch], [old, prior]) => {
+function stashCurrent(key: string) {
+  remember(key, { text: draft.value, files: uploadedFiles.value, quotes: quotes.value,
+    caret: textareaEl.value?.selectionStart ?? draft.value.length, sources: [...inserted.values()] })
+}
+function restoreCurrent(key: string) {
   const input = textareaEl.value
-  if (epoch !== prior) {
-    pending.clear()
-    ui.pendingThreads.clear()
-  } else {
-    remember(old, { text: draft.value, files: uploadedFiles.value, quotes: quotes.value,
-      caret: input?.selectionStart ?? draft.value.length, sources: [...inserted.values()] })
-  }
   const saved = pending.get(key)
   pending.delete(key)
   ui.pendingThreads.delete(key)
@@ -230,6 +254,14 @@ watch([composerKey, () => studio.sessionEpoch], ([key, epoch], [old, prior]) => 
   void nextTick(() => {
     if (key === composerKey.value && saved) input?.setSelectionRange(saved.caret, saved.caret)
   })
+}
+if (pending.has(composerKey.value)) restoreCurrent(composerKey.value)
+watch([composerKey, () => studio.sessionEpoch], ([key, epoch], [old, prior]) => {
+  if (epoch !== prior) {
+    pending.clear()
+    ui.pendingThreads.clear()
+  } else stashCurrent(old)
+  restoreCurrent(key)
 }, { flush: 'sync' })
 
 watch(() => ui.editRecovery, value => {
@@ -345,6 +377,8 @@ const unregisterComposerDirtyGuard = registerDirtyGuard(() =>
 )
 
 onBeforeUnmount(() => {
+  disposed = true
+  stashCurrent(composerKey.value)
   unregisterComposerDirtyGuard()
   unregisterShortcuts.forEach(unregister => unregister())
   unregisterShortcuts = []
@@ -362,7 +396,7 @@ async function submit(interrupt = false) {
   const liveRaw = el ? el.value : liveInputText.value
   const hadUncommittedIme = getIsImeComposing() || Boolean(el && el.value !== draft.value)
   const originalDraft = liveRaw || draft.value
-  const key = composerKey.value
+  let key = composerKey.value
   const included = quotes.value
   if (btwCommand.value !== undefined && draft.value === originalDraft) {
     const btwQuestion = [included.map((q) => q.text).join('').trim(), btwCommand.value].filter(Boolean).join('\n\n')
@@ -377,9 +411,18 @@ async function submit(interrupt = false) {
     btw.open(btwQuestion)
     return
   }
-  const text = agendaCommand.value !== undefined && draft.value === originalDraft
-    ? [tr("请安排日程"), agendaCommand.value, Intl.DateTimeFormat().resolvedOptions().timeZone].join("\n")
-    : (included.map(q => q.text).join('') + originalDraft).trim()
+  if (agendaCommand.value !== undefined && draft.value === originalDraft) {
+    if (!agendaCommand.value || hadUncommittedIme) return
+    // A slash command previews a personal item locally, including in shared chats.
+    stage.openSchedule({
+      text: agendaCommand.value,
+      source: { kind: 'agenda', ref: 'slash' },
+    }, studio.isMobile)
+    applyTextareaSnapshot(el, '', 0)
+    resetHeight()
+    return
+  }
+  const text = (included.map(q => q.text).join('') + originalDraft).trim()
   const workspace = studio.activeWorkspace?.id
   const epoch = studio.sessionEpoch
   const files = uploadedFiles.value.slice()
@@ -415,11 +458,12 @@ async function submit(interrupt = false) {
   }
 
   try {
-    await studio.sendMessage(finalMessage, interrupt)
+    if (studio.activeThreadId) await studio.sendMessage(finalMessage, interrupt)
+    else await studio.sendMessage(finalMessage, interrupt, undefined, undefined, id => { key = id })
     if (epoch === studio.sessionEpoch && used.length) void scratch.markUsed(used)
   } catch {
     if (epoch !== studio.sessionEpoch) return
-    if (composerKey.value !== key && !key.startsWith('new:')) {
+    if (disposed || composerKey.value !== key) {
       const current = pending.get(key)
       remember(key, { text: [originalDraft, current?.text].filter(Boolean).join('\n'), caret: originalDraft.length,
         files: [...files, ...current?.files || []], quotes: [...included, ...current?.quotes || []],
@@ -557,7 +601,7 @@ async function stashDraftToScratch() {
         if (saved && scratchText(saved) !== raw.trim()) throw new Error()
         applyTextareaSnapshot(textareaEl.value, raw + (draft.value ? '\n\n' + draft.value : ''), raw.length)
         textareaEl.value.focus({ preventScroll: true })
-        await dispatchCommand('scratch.delete', { id: item.id })
+        await dispatchCommand('scratch.delete', { id: item.id, version: item.version })
       })
     }
   } catch {
@@ -719,14 +763,62 @@ function restoreQueuedDraft(threadId: string, restored: string) {
             </div>
           </div>
           <div v-if="uploadedFiles.length" class="attach-bar">
-            <div v-for="f in uploadedFiles" :key="f.path" class="attach-chip">
-              <FileText :size="12" class="attach-ic" />
-              <button type="button" class="attach-name" :title="f.path" @click="studio.openFile(f.path)">{{ f.name }}</button>
-              <span class="attach-size mono">{{ formatFileSize(f.size) }}</span>
-              <button type="button" class="attach-rm" :title="tr('移除附件')" @click="detach(f)">
-                <X :size="11" />
-              </button>
-            </div>
+            <template v-for="f in uploadedFiles" :key="f.path">
+              <div v-if="composerThumbUrl(f.path)" class="attach-chip attach-chip--image">
+                <button
+                  type="button"
+                  class="attach-thumb-btn"
+                  :title="`${f.path} (${formatFileSize(f.size)})`"
+                  @click="studio.openFile(f.path)"
+                >
+                  <img
+                    :src="composerThumbUrl(f.path)"
+                    :alt="f.name"
+                    class="attach-thumb-img"
+                    loading="lazy"
+                    decoding="async"
+                    @error="markComposerThumbBroken(f.path)"
+                  />
+                </button>
+                <button
+                  type="button"
+                  class="attach-rm attach-rm--overlay"
+                  :title="tr('移除附件')"
+                  :aria-label="tr('移除附件')"
+                  @click="detach(f)"
+                >
+                  <X :size="11" />
+                </button>
+                <button
+                  type="button"
+                  class="attach-thumb-caption"
+                  :title="`${f.path} (${formatFileSize(f.size)})`"
+                  @click="studio.openFile(f.path)"
+                >
+                  <span class="attach-name mono">{{ f.name }}</span>
+                </button>
+              </div>
+              <div v-else class="attach-chip">
+                <FileText :size="12" class="attach-ic" />
+                <button type="button" class="attach-name" :title="f.path" @click="studio.openFile(f.path)">{{ f.name }}</button>
+                <span class="attach-size mono">{{ formatFileSize(f.size) }}</span>
+                <button type="button" class="attach-rm" :title="tr('移除附件')" :aria-label="tr('移除附件')" @click="detach(f)">
+                  <X :size="11" />
+                </button>
+              </div>
+            </template>
+            <button
+              v-if="canUpload && !uploading"
+              type="button"
+              class="attach-add-btn"
+              :class="{ 'attach-add-btn--tile': hasImageAttachment }"
+              :title="tr('继续添加文件')"
+              :aria-label="tr('继续添加文件')"
+              @click="triggerUploadPicker"
+            >
+              <Plus :size="hasImageAttachment ? 17 : 13" />
+              <span v-if="hasImageAttachment" class="attach-add-label">{{ tr('添加') }}</span>
+            </button>
           </div>
 
           <div v-if="isSharedThread" class="shared-brainstorm-hint" role="note">
@@ -1564,8 +1656,11 @@ function restoreQueuedDraft(threadId: string, restored: string) {
 .attach-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 7px;
   margin-bottom: 6px;
+  max-height: 196px;
+  overflow-y: auto;
 }
 .attach-chip {
   display: inline-flex;
@@ -1583,6 +1678,99 @@ function restoreQueuedDraft(threadId: string, restored: string) {
   box-shadow: var(--glass-inline-chip-shadow);
   color: var(--vibrancy-text-primary, var(--ink-primary));
   animation: chipPop 220ms var(--ease-spring);
+}
+.attach-chip--image {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  width: 96px;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.attach-thumb-btn {
+  display: block;
+  width: 100%;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink-muted) 10%, transparent);
+}
+.attach-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 180ms var(--ease-out);
+}
+.attach-chip--image:hover .attach-thumb-img {
+  transform: scale(1.04);
+}
+.attach-thumb-caption {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border-top: 1px solid color-mix(in srgb, var(--glass-inline-code-border) 75%, transparent);
+  text-align: left;
+}
+.attach-chip--image .attach-name {
+  max-width: 100%;
+  font-size: var(--ui-font-meta);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+}
+.attach-rm--overlay {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  background: rgba(15, 23, 42, 0.68);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: background 130ms var(--ease-out), border-color 130ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.attach-rm--overlay:hover {
+  background: var(--danger);
+  border-color: transparent;
+  color: #ffffff;
+  transform: scale(1.06);
+}
+.attach-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: calc(28px * var(--ui-scale));
+  width: calc(28px * var(--ui-scale));
+  border-radius: var(--radius-pill);
+  border: 1px dashed color-mix(in srgb, var(--glass-border) 90%, var(--ink-muted));
+  background: color-mix(in srgb, var(--glass-tint) 22%, transparent);
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  flex-shrink: 0;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.attach-add-btn:hover {
+  background: color-mix(in srgb, var(--accent-color) 11%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 52%, transparent);
+  color: var(--accent-color);
+}
+.attach-add-btn--tile {
+  flex-direction: column;
+  width: 68px;
+  height: 88px;
+  border-radius: 12px;
+}
+.attach-add-label {
+  font-size: var(--ui-font-meta);
+  font-weight: 500;
+  line-height: 1;
 }
 @keyframes chipPop {
   from { opacity: 0; transform: scale(0.88) translateY(3px); }
@@ -1667,6 +1855,16 @@ function restoreQueuedDraft(threadId: string, restored: string) {
   }
   .attach-bar {
     padding-inline: 4px;
+  }
+  .attach-chip--image {
+    width: 86px;
+  }
+  .attach-thumb-btn {
+    height: 58px;
+  }
+  .attach-add-btn--tile {
+    width: 62px;
+    height: 82px;
   }
   .composer-foot.mobile-foot {
     gap: 6px;

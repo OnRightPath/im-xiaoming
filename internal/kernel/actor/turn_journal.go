@@ -83,11 +83,5 @@ func (t turnJournal) complete(status string, usage projection.UsageEntry, contex
 		})
 		return err
 	}
-	if _, err := t.engine.AppendBatchForUser(t.userID, []journal.BatchEvent{completedEv}); err != nil {
-		return err
-	}
-	if _, err := t.engine.AppendForUser(t.billingUserID, journal.EventUsageRecorded, "", t.threadID, t.turnID, t.actorID, usage); err != nil {
-		slog.Error("failed to record cross-tenant usage", "billingUserID", t.billingUserID, "ownerUserID", t.userID, "threadID", t.threadID, "err", err)
-	}
-	return nil
+	return t.engine.CompleteSharedTurn(t.userID, t.billingUserID, completedEv, usage)
 }

@@ -48,7 +48,7 @@ func TestScheduledRunEndsBeforeManualFollowup(t *testing.T) {
 			return false
 		}
 	}
-	require.True(t, awaitStart())
+	require.False(t, awaitStart())
 	require.NoError(t, service.actor.SendMessage(user, thread.ID, "manual", false))
 	transport.proceed <- struct{}{}
 	require.True(t, awaitStart())

@@ -35,7 +35,7 @@ const emit = defineEmits<{
   toggleDiff: []
 }>()
 
-const editMode = ref(props.draftText !== undefined)
+const editMode = ref(!props.readOnly && (!props.targetLine || props.draftText !== undefined))
 const showCode = ref(false)
 const draft = ref(props.draftText ?? props.content)
 const editorText = computed({
@@ -54,7 +54,7 @@ watch(
   ([path, content, readOnly], [oldPath, oldContent]) => {
     const clean = props.draftText === undefined && draft.value === oldContent
     if (path !== oldPath || readOnly || clean) draft.value = content
-    if (path !== oldPath || readOnly) editMode.value = false
+    if (path !== oldPath || readOnly) editMode.value = !readOnly && !props.targetLine
   },
 )
 
@@ -62,6 +62,7 @@ watch(
   () => props.targetLine,
   (line) => {
     if (line && line > 0) {
+      editMode.value = false
       showCode.value = true
       void nextTick(() => {
         const row = readerEl.value?.querySelector(`[data-line="${line}"]`) as HTMLElement | null
@@ -295,6 +296,23 @@ function saveDirect() {
   emit('directEdit', draft.value)
 }
 
+function onEditorSelection(ev: MouseEvent | TouchEvent) {
+  const area = ev.currentTarget as HTMLTextAreaElement
+  if (dirty.value || area.selectionStart === area.selectionEnd) return
+  const quote = area.value.slice(area.selectionStart, area.selectionEnd).trim()
+  if (!quote) return
+  const rect = area.getBoundingClientRect()
+  const point = 'changedTouches' in ev ? ev.changedTouches[0] : ev
+  emit('pick', {
+    target: { kind: 'text', file: props.filePath, quote: quote.slice(0, 1200),
+      line: area.value.slice(0, area.selectionStart).split('\n').length, ...buildContext(quote) },
+    rect: { x: point?.clientX ?? rect.left, y: point?.clientY ?? rect.top, bottom: (point?.clientY ?? rect.top) + 12 },
+    symbolActions: symbolActions.value,
+    canDirectDelete: quote.length <= 1200 && countOccurrences(props.content, quote) === 1,
+    surroundingContext: extractSurroundingContext(props.content, quote, 1800),
+  })
+}
+
 function onTextareaKeydown(ev: KeyboardEvent) {
   runLocalShortcut(ev, 'file')
 }
@@ -343,7 +361,7 @@ function onTextareaKeydown(ev: KeyboardEvent) {
         >
           <Eye v-if="editMode" :size="12.5" />
           <Code2 v-else :size="12.5" />
-          <span>{{ editMode ? tr("完成") : tr("编辑") }}</span>
+          <span>{{ editMode ? tr("预览") : tr("编辑") }}</span>
         </button>
 
         <button
@@ -383,6 +401,8 @@ function onTextareaKeydown(ev: KeyboardEvent) {
         class="doc-sheet doc-editor mono"
         spellcheck="false"
         @keydown="onTextareaKeydown"
+        @mouseup="onEditorSelection"
+        @touchend="onEditorSelection"
       />
     </div>
 

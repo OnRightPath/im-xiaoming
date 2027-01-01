@@ -7,6 +7,169 @@ export interface UploadedFile {
   journalFailed?: boolean
 }
 
+export interface ParsedUploadAttachment {
+  path: string
+  name: string
+  isImage: boolean
+}
+
+export interface ParsedUserMessage {
+  attachments: ParsedUploadAttachment[]
+  body: string
+}
+
+// Raster formats served inline by /api/query/file/raw (mirrors backend isImageExt).
+const PREVIEWABLE_IMAGE_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.ico',
+  '.avif',
+])
+
+const UPLOAD_IMAGE_EXTS = new Set([
+  ...PREVIEWABLE_IMAGE_EXTS,
+  '.svg',
+  '.heic',
+  '.heif',
+  '.tif',
+  '.tiff',
+])
+
+const MIME_TO_IMAGE_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'image/x-icon': '.ico',
+  'image/vnd.microsoft.icon': '.ico',
+  'image/svg+xml': '.svg',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/tiff': '.tiff',
+}
+
+const UPLOAD_HEADERS = new Set([
+  '[已上传文件]',
+  '请查看我刚上传的文件',
+  '[uploaded files]',
+  'please review the files i just uploaded',
+  'please check the files i just uploaded',
+])
+
+function extractLowerExt(filePath: string): string {
+  const leaf = filePath.replace(/\\/g, '/').split('/').pop() || ''
+  const dot = leaf.lastIndexOf('.')
+  if (dot <= 0) return ''
+  return leaf.slice(dot).toLowerCase()
+}
+
+export function isPreviewableImagePath(filePath: string): boolean {
+  return PREVIEWABLE_IMAGE_EXTS.has(extractLowerExt(filePath))
+}
+
+export function isImageUploadFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const ext = extractLowerExt(file.name || '')
+  if (UPLOAD_IMAGE_EXTS.has(ext)) return true
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase()
+  return mime.startsWith('image/')
+}
+
+export function randomHex(byteLen = 4): string {
+  const bytes = new Uint8Array(byteLen)
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < byteLen; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function buildComposerUploadFilename(
+  file: Pick<File, 'name' | 'type'>,
+  makeRandomHex: (byteLen?: number) => string = randomHex,
+): string {
+  if (!isImageUploadFile(file)) return file.name
+  const ext = extractLowerExt(file.name || '')
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase()
+  const resolvedExt = UPLOAD_IMAGE_EXTS.has(ext) ? ext : (MIME_TO_IMAGE_EXT[mime] || '.png')
+  return `img-${makeRandomHex(4)}${resolvedExt}`
+}
+
+function isUploadHeaderLine(line: string): boolean {
+  const normalized = line.trim().replace(/[:：]+$/, '').toLowerCase()
+  return UPLOAD_HEADERS.has(normalized)
+}
+
+function parseAttachmentBulletPath(line: string): string | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('- ') && !trimmed.startsWith('* ')) return null
+  const inner = trimmed.slice(2).trim().replace(/^[`"' ]+|[`"' ]+$/g, '')
+  if (!inner || inner.includes('\0')) return null
+  const normalized = inner.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!normalized || normalized.startsWith('/')) return null
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized)) return null
+  const parts = normalized.split('/').filter(Boolean)
+  if (!parts.length || parts.some((seg) => seg === '..')) return null
+  return parts.join('/')
+}
+
+export function parseUserUploadedMessage(raw: string): ParsedUserMessage {
+  if (!raw) return { attachments: [], body: '' }
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  const attachments: ParsedUploadAttachment[] = []
+  const seen = new Set<string>()
+  const kept: string[] = []
+
+  let i = 0
+  while (i < lines.length) {
+    if (isUploadHeaderLine(lines[i])) {
+      let j = i + 1
+      const blockPaths: string[] = []
+      while (j < lines.length) {
+        const parsed = parseAttachmentBulletPath(lines[j])
+        if (!parsed) break
+        blockPaths.push(parsed)
+        j++
+      }
+      if (blockPaths.length > 0) {
+        for (const p of blockPaths) {
+          if (seen.has(p)) continue
+          seen.add(p)
+          const name = p.split('/').pop() || p
+          attachments.push({
+            path: p,
+            name,
+            isImage: isPreviewableImagePath(p),
+          })
+        }
+        // Skip blank separator lines immediately following the upload block.
+        while (j < lines.length && lines[j].trim() === '') j++
+        i = j
+        continue
+      }
+    }
+    kept.push(lines[i])
+    i++
+  }
+
+  if (attachments.length === 0) {
+    return { attachments: [], body: raw }
+  }
+  while (kept.length > 0 && kept[kept.length - 1].trim() === '') kept.pop()
+  while (kept.length > 0 && kept[0].trim() === '') kept.shift()
+  return {
+    attachments,
+    body: kept.join('\n'),
+  }
+}
+
 // A non-2xx response may still contain a committed prefix of a multipart upload.
 export class PartialUploadError extends Error {
   constructor(message: string, readonly uploaded: UploadedFile[], readonly journalFailed: boolean) {

@@ -54,7 +54,26 @@ func (s *Server) HandleAgendaHistory(w http.ResponseWriter, r *http.Request, tc 
 		writeDomainErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "before": cursor})
+	st, err := s.proj.StateFor(tc.UserID)
+	if err != nil {
+		writeDomainErr(w, err)
+		return
+	}
+	item := st.AgendaItem(query.Get("id"))
+	retryable := map[string]bool{}
+	for i := range runs {
+		run := &runs[i]
+		if !item.CurrentRun(run) || (run.Status != "failed" && run.Status != "cancelled") {
+			continue
+		}
+		source, err := s.journal.AgendaRetrySource(tc.UserID, item.ID, run.ID)
+		if err != nil {
+			writeDomainErr(w, err)
+			return
+		}
+		retryable[run.ID] = source != nil && source.Status == run.Status
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "before": cursor, "retryable": retryable})
 }
 
 func (s *Server) HandleAgendaResult(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {

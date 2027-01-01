@@ -1,10 +1,29 @@
 import { t as tr } from '@/i18n'
 import { onScopeDispose, ref, watch } from 'vue'
 import { apiPostForm, isAbortError, type UploadProgress } from '@/kernel/protocol'
-import { PartialUploadError, type UploadedFile } from '@/kernel/upload'
+import {
+  buildComposerUploadFilename,
+  isImageUploadFile,
+  PartialUploadError,
+  type UploadedFile,
+} from '@/kernel/upload'
 export { formatFileBytes as formatFileSize } from '@/utils/formatters'
 
 export type UploadedFileChip = UploadedFile
+
+function extractClipboardFiles(data: DataTransfer | null | undefined): File[] {
+  if (!data) return []
+  if (data.files && data.files.length > 0) return Array.from(data.files)
+  if (!data.items) return []
+  const files: File[] = []
+  for (const item of Array.from(data.items)) {
+    if (item.kind === 'file') {
+      const f = item.getAsFile()
+      if (f) files.push(f)
+    }
+  }
+  return files
+}
 
 export function useComposerUpload(opts: {
   managed?: boolean
@@ -60,9 +79,21 @@ export function useComposerUpload(opts: {
     if (!wsId || !files.length || uploading.value) return
 
     const ownerUserId = opts.getOwnerUserId?.()
+    const usedNames = new Set(uploadedFiles.value.map((f) => f.name.toLowerCase()))
+    const uploadEntries = files.map((file) => {
+      let uploadName = buildComposerUploadFilename(file)
+      if (isImageUploadFile(file)) {
+        for (let attempt = 0; attempt < 8 && usedNames.has(uploadName.toLowerCase()); attempt++) {
+          uploadName = buildComposerUploadFilename(file)
+        }
+      }
+      usedNames.add(uploadName.toLowerCase())
+      return { file, uploadName }
+    })
+
     uploading.value = true
     const totalBytesHint = files.reduce((sum, f) => sum + (f.size || 0), 0)
-    uploadingMeta.value = { count: files.length, firstName: files[0]?.name || '' }
+    uploadingMeta.value = { count: files.length, firstName: uploadEntries[0]?.uploadName || files[0]?.name || '' }
     uploadProgress.value = {
       loaded: 0,
       total: totalBytesHint,
@@ -77,10 +108,11 @@ export function useComposerUpload(opts: {
       form.append('workspaceId', wsId)
       if (ownerUserId) form.append('ownerUserId', String(ownerUserId))
       form.append('dir', 'uploads')
-      for (const f of files) {
-        form.append('files', f, f.name)
+      form.append('unique', '1')
+      for (const entry of uploadEntries) {
+        form.append('files', entry.file, entry.uploadName)
       }
-      const q = new URLSearchParams({ workspaceId: wsId, dir: 'uploads' })
+      const q = new URLSearchParams({ workspaceId: wsId, dir: 'uploads', unique: '1' })
       if (ownerUserId) q.set('ownerUserId', String(ownerUserId))
       const res = await apiPostForm<{ uploaded?: UploadedFileChip[] }>(
         `/api/workspace/upload?${q.toString()}`,
@@ -122,8 +154,8 @@ export function useComposerUpload(opts: {
 
   function onPaste(e: ClipboardEvent) {
     if (opts.canUpload && !opts.canUpload()) return
-    const files = e.clipboardData?.files
-    if (files && files.length > 0) {
+    const files = extractClipboardFiles(e.clipboardData)
+    if (files.length > 0) {
       e.preventDefault()
       void handleUploadFiles(files)
     }

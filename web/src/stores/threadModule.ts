@@ -63,6 +63,7 @@ export interface CreateThreadOptions {
    */
   preserveSpoke?: ActiveSpoke | boolean
   keepWhiteboard?: boolean
+  onCreated?: (id: string) => void
 }
 
 export function makeClientId(): string {
@@ -99,7 +100,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
 
   const pendingSends = new Set<string>()
   const poppedQueueIds = new Set<string>()
-  let retry: { threadId: string; content: string; interrupt: boolean; clientId: string } | undefined
+  const uncertainSends = new Map<string, string>()
   let loadingHistory: { threadId: string; ownerUserId?: number; deleted: Set<string>; events: JournalEvent[] } | undefined
   const MAX_CACHED_THREADS = 16
   const threadCacheOrder: string[] = []
@@ -598,6 +599,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
         }
         // Keep the committed thread, but never steal a newer navigation or
         // send the awaiting caller's prompt into the newly selected thread.
+        opts.onCreated?.(created.id)
         if (selectionChanged) return ''
         if (!preservedSpoke) {
           deps.closeSpoke()
@@ -633,13 +635,13 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     }
   }
 
-  async function sendMessage(content: string, interrupt = false, onClientId?: (id: string) => void, retryTurnId?: string) {
+  async function sendMessage(content: string, interrupt = false, onClientId?: (id: string) => void, retryTurnId?: string, onCreated?: (id: string) => void) {
     deps.clearError()
     const trimmed = content.trim()
     if (!trimmed) return
 
     const epoch = deps.sessionEpoch.value
-    const tid = activeThreadId.value || await createThread({ preserveSpoke: true })
+    const tid = activeThreadId.value || await createThread({ preserveSpoke: true, onCreated })
     if (epoch !== deps.sessionEpoch.value) return
     if (!tid) throw new Error(tr("创建对话失败"))
 
@@ -648,13 +650,17 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     const targetState = ownerUserId ? sharedState : projected
     const humanOnlyOptimistic = Boolean(ownerUserId) && !EXPLICIT_MENTION_RE.test(trimmed)
 
-    // Reuse an uncertain send's ID only for its immediate, unchanged retry.
-    const clientId = retry?.threadId === tid && retry.content === trimmed && retry.interrupt === interrupt
-      ? retry.clientId
-      : makeClientId()
-    retry = undefined
-    onClientId?.(clientId)
     const me = deps.getCurrentUser()
+    const retryKey = JSON.stringify([me?.id, ownerUserId, th?.workspaceId, tid, trimmed, interrupt, retryTurnId])
+    const prior = uncertainSends.get(retryKey)
+    const clientId = prior || makeClientId()
+    onClientId?.(clientId)
+    if (prior) {
+      uncertainSends.delete(retryKey)
+      // A late sync may already have confirmed the original send. Otherwise
+      // the journal checks the original ID atomically on resubmission.
+      if (targetState.turnsByThread[tid]?.some(turn => turn.id === prior) || th?.queue?.some(item => item.id === prior)) return
+    }
     const user = me?.username || deps.prefUsername() || 'user'
     const senderName = me?.displayName || user
     const optimisticQueued = !humanOnlyOptimistic && Boolean(th?.running)
@@ -744,7 +750,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
     } catch (e: unknown) {
       if (epoch !== deps.sessionEpoch.value || !pendingSends.has(clientId)) return
       removeOptimistic()
-      retry = { threadId: tid, content: trimmed, interrupt, clientId }
+      uncertainSends.set(retryKey, clientId)
       deps.setError((e instanceof Error ? e.message : '') || tr("发送失败"))
       throw e
     } finally {
@@ -888,7 +894,7 @@ export function createThreadModule(deps: ThreadModuleDeps) {
   function resetThreads() {
     pendingSends.clear()
     poppedQueueIds.clear()
-    retry = undefined
+    uncertainSends.clear()
     cancelHistory()
     threadLoadError.value = ''
     threadCacheOrder.length = 0

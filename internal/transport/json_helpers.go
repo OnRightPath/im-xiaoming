@@ -59,7 +59,9 @@ func classifyDomainErr(err error) (int, string) {
 		return http.StatusTooManyRequests, err.Error()
 	case errors.Is(err, store.ErrAgendaOwned):
 		return http.StatusConflict, err.Error()
-	case errors.Is(err, agenda.ErrConflict), errors.Is(err, journal.ErrSequenceChanged):
+	case errors.Is(err, journal.ErrSequenceChanged):
+		return http.StatusConflict, "内容已更新，请核对后再保存"
+	case errors.Is(err, agenda.ErrConflict):
 		return http.StatusConflict, agenda.ErrConflict.Error()
 	case errors.Is(err, projectbroker.ErrConflict), errors.Is(err, tenant.ErrFileChanged):
 		return http.StatusConflict, "项目已变化，未覆盖本地修改。请刷新并检查冲突。"

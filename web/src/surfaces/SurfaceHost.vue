@@ -156,7 +156,7 @@ const focusedAnchor = computed(
 
 async function handleDirectDelete() {
   const pick = pointing.activePick.value
-  if (!pick || pick.target.kind !== 'text' || isCanvasReadOnly.value) return
+  if (draftDirty.value || !pick || pick.target.kind !== 'text' || isCanvasReadOnly.value) return
   const next = deleteDirectTextTarget(fileContent.value, pick.target)
   if (next === null) return
   pointing.activePick.value = null
@@ -175,7 +175,7 @@ async function handlePickCommit(payload: { intent: PointIntent; note: string; ap
 
 function handleSendWhiteboard() {
   const pick = pointing.activePick.value
-  if (!pick || pick.target.kind !== 'text') return
+  if (draftDirty.value || !pick || pick.target.kind !== 'text') return
   const quote = pick.target.quote
   const ctx = pick.surroundingContext
   pointing.activePick.value = null
@@ -454,9 +454,6 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="canvas-ops">
-        <span v-if="pointing.notice.value" class="host-toast">{{ pointing.notice.value }}</span>
-        <span v-if="pointing.batchError.value" class="host-toast err">{{ pointing.batchError.value }}</span>
-
         <button v-if="showingWeb && !isCanvasReadOnly" type="button" class="inspect-toggle"
           :aria-pressed="inspect" :class="{ active: inspect || before }"
           :title="before ? tr('预览') : tr('正常浏览交互（按住 Alt 可临时点选元素）')"
@@ -475,8 +472,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="pointing.batchError.value || pointing.notice.value" class="host-toast" role="status" :class="{ err: pointing.batchError.value }">
+      {{ pointing.batchError.value || pointing.notice.value }}
+    </div>
     <div v-if="draftConflict && stage.canvasLens === 'files'" class="upload-warning" role="alert">
-      <span>{{ tr('已恢复草稿。磁盘内容已变化，请对照阅读后再保存。') }}</span>
+      <details class="disk-comparison" open>
+        <summary>{{ tr('磁盘内容已变化。请对照下方草稿合并修改，再确认保存版本。') }}</summary>
+        <pre>{{ fileContent }}</pre>
+      </details>
       <button type="button" class="btn btn-sm" :disabled="saving" @click="acceptBaseVersion">{{ tr('已核对，继续编辑') }}</button>
     </div>
     <div v-if="positionWarning && stage.canvasLens === 'files' && studio.activeFilePath" class="upload-warning" role="status">
@@ -768,9 +771,9 @@ onBeforeUnmount(() => {
                   <Check :size="12" />
                   <span>{{ tr("接受") }}</span>
                 </button>
-                <button type="button" class="btn btn-outline btn-sm" :disabled="!focusedAnchor.snapshotId || pointing.running.value" @click="pointing.rollbackSnapshot(focusedAnchor.snapshotId)">
+                <button type="button" class="btn btn-outline btn-sm" v-if="focusedAnchor.snapshotId && focusedAnchor.snapshotId === pointing.rollbackId.value" :disabled="pointing.running.value" @click="pointing.rollbackSnapshot(focusedAnchor.snapshotId)">
                   <RotateCcw :size="12" />
-                  <span>{{ tr("撤回本批") }}</span>
+                  <span>{{ tr("撤回本文件") }}</span>
                 </button>
                 <input
                   v-model="reopenNote"
@@ -802,6 +805,7 @@ onBeforeUnmount(() => {
             :anchors="pointing.fileAnchors.value"
             :open-count="pointing.openAnchors.value.length"
             :resolved-count="pointing.resolvedAnchors.value.length"
+            :can-rollback="!!pointing.rollbackId.value"
             :focused-id="pointing.focusedAnchorId.value"
             :pending-ids="pointing.pendingBatchIds.value"
             :running="pointing.running.value"
@@ -971,10 +975,9 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .host-toast {
-  position: absolute;
-  top: 100%;
-  right: 12px;
-  max-width: 90%;
+  flex: none;
+  align-self: center;
+  max-width: 96%;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 11.5px;
@@ -988,6 +991,9 @@ onBeforeUnmount(() => {
   background: var(--danger-soft);
   color: var(--danger);
 }
+.disk-comparison { min-width: 0; flex: 1; }
+.disk-comparison summary { cursor: pointer; }
+.disk-comparison pre { max-height: 22vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .upload-warning {
   display: flex;
   align-items: center;

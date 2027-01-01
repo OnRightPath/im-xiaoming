@@ -10,9 +10,8 @@ import (
 )
 
 const (
-	// Version 10 records ThreadView.CreatedSeq & CreatedByUserID for workspace share visibility;
-	// older checkpoints replay from the journal so CreatedSeq is rebuilt losslessly.
-	checkpointSchemaVersion = 10
+	// Version 11 rebuilds scratch versions from the last journal event for each note.
+	checkpointSchemaVersion = 11
 	checkpointEventInterval = 2000
 	checkpointTurnThreshold = 50
 	checkpointMinInterval   = 60 * time.Second

@@ -19,6 +19,9 @@ export interface InShellWhiteboardSeed {
   origin?: TaskAnchor
   workspaceId?: string
   threadId?: string
+  personal?: boolean
+  launch?: Promise<void>
+  promptId?: string
   quote: string
   surroundingContext?: string
   sourceTitle?: string
@@ -226,6 +229,7 @@ export const useStageStore = defineStore('stage', () => {
     openCanvas,
     closePreview,
     dialoguePreview,
+    previewingWhiteboard: computed(() => activeSpoke.value === 'canvas' && previewOrigin.value?.spoke === 'whiteboard'),
     openWhiteboard,
     openScratch,
     toggleScratch,

@@ -52,7 +52,8 @@ var (
 	leadingMentionRe  = regexp.MustCompile(`^(?:[@＠][^\s@＠]+\s+)+`)
 	titlePrefixRe     = regexp.MustCompile(`(?i)^(?:title|session\s*title|suggested\s*title|标题|会话标题|对话标题|建议标题)\s*[:：]\s*`)
 	orderedListPrefix = regexp.MustCompile(`^\d+[.、)）]\s+`)
-	hexHashFilenameRe = regexp.MustCompile(`(?i)^[0-9a-f]{24,}(\.[a-z0-9]{1,8})?$`)
+	hexHashFilenameRe   = regexp.MustCompile(`(?i)^[0-9a-f]{24,}(\.[a-z0-9]{1,8})?$`)
+	randomUploadImageRe = regexp.MustCompile(`(?i)^img-[0-9a-f]{8,}(\.[a-z0-9]{1,8})?$`)
 )
 
 type autoTitleFailure struct {
@@ -145,7 +146,7 @@ func fallbackTitleFromFilenames(names []string) string {
 	}
 	chosen := ""
 	for _, n := range names {
-		if !hexHashFilenameRe.MatchString(n) {
+		if !hexHashFilenameRe.MatchString(n) && !randomUploadImageRe.MatchString(n) {
 			chosen = n
 			break
 		}

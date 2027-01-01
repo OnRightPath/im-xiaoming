@@ -1,13 +1,18 @@
 package transport
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"im-xiaoming/internal/kernel/journal"
 	"im-xiaoming/internal/kernel/policy"
@@ -19,6 +24,8 @@ const (
 	maxUploadRequestBytes = 2 << 30 // 2 GiB total per upload request
 	maxUploadFieldBytes   = 8 * 1024
 )
+
+var randomImageFilenameRe = regexp.MustCompile(`(?i)^img-[0-9a-f]{8,}\.[a-z0-9]{1,8}$`)
 
 type uploadedFileResult struct {
 	Name          string `json:"name"`
@@ -78,6 +85,108 @@ func normalizeUploadSubDir(subDir string) (string, error) {
 	return norm, nil
 }
 
+func parseUploadBoolParam(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "0", "false":
+		return false, true
+	case "1", "true":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func isExtendedImageExt(name string) bool {
+	if isImageExt(name) {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".svg", ".heic", ".heif", ".tif", ".tiff":
+		return true
+	default:
+		return false
+	}
+}
+
+func isImageUpload(name, contentType string) bool {
+	if isExtendedImageExt(name) {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.TrimSpace(contentType)
+	}
+	return strings.HasPrefix(strings.ToLower(mediaType), "image/")
+}
+
+func resolveImageUploadExt(name, contentType string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	if isExtendedImageExt("x" + ext) {
+		return ext
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.TrimSpace(contentType)
+	}
+	switch strings.ToLower(mediaType) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/avif":
+		return ".avif"
+	case "image/bmp":
+		return ".bmp"
+	case "image/x-icon", "image/vnd.microsoft.icon":
+		return ".ico"
+	case "image/svg+xml":
+		return ".svg"
+	case "image/heic":
+		return ".heic"
+	case "image/heif":
+		return ".heif"
+	case "image/tiff":
+		return ".tiff"
+	default:
+		return ".png"
+	}
+}
+
+func randomUploadHex(nBytes int) string {
+	buf := make([]byte, nBytes)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func withRandomUploadName(name string, isImg bool, contentType string) string {
+	if isImg {
+		return "img-" + randomUploadHex(4) + resolveImageUploadExt(name, contentType)
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	if stem == "" {
+		stem = name
+		ext = ""
+	}
+	stem = truncateUTF8Bytes(stem, 180)
+	return stem + "-" + randomUploadHex(4) + ext
+}
+
 // HandleWorkspaceUpload streams authenticated multipart file uploads directly into a workspace
 // directory without buffering large files into RAM or /tmp.
 func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, tc *tenant.Context) {
@@ -99,10 +208,18 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusBadRequest, "invalid ownerUserId")
 		return
 	}
+	queryUniqueRaw := strings.TrimSpace(r.URL.Query().Get("unique"))
+	queryUnique, okUnique := parseUploadBoolParam(queryUniqueRaw)
+	if !okUnique {
+		writeErr(w, http.StatusBadRequest, "invalid unique")
+		return
+	}
 	hasQueryOwner := strings.TrimSpace(r.URL.Query().Get("ownerUserId")) != ""
+	hasQueryUnique := queryUniqueRaw != ""
 	ownerUserID := queryOwnerID
 	wsID := queryWSID
 	subDir := queryDir
+	uniqueNames := queryUnique
 	normQueryDir := ""
 	if queryDir != "" {
 		normQueryDir, err = normalizeUploadSubDir(queryDir)
@@ -230,6 +347,24 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 					writeUploadErr(w, http.StatusBadRequest, "文件字段后出现冲突的 dir 参数", results, false)
 					return
 				}
+			case "unique":
+				if val != "" {
+					parsed, ok := parseUploadBoolParam(val)
+					if !ok {
+						writeUploadErr(w, http.StatusBadRequest, "无效的 unique 参数", results, false)
+						return
+					}
+					if !resolved {
+						if hasQueryUnique && parsed != queryUnique {
+							writeUploadErr(w, http.StatusBadRequest, "表单字段 unique 与 URL 参数冲突", results, false)
+							return
+						}
+						uniqueNames = parsed
+					} else if parsed != uniqueNames {
+						writeUploadErr(w, http.StatusBadRequest, "文件字段后出现冲突的 unique 参数", results, false)
+						return
+					}
+				}
 			}
 			continue
 		}
@@ -251,19 +386,59 @@ func (s *Server) HandleWorkspaceUpload(w http.ResponseWriter, r *http.Request, t
 			writeUploadErr(w, http.StatusBadRequest, "包含非法文件名", results, false)
 			return
 		}
-		relTarget := name
-		if cleanDir != "" {
-			relTarget = cleanDir + "/" + name
-		}
 
-		// Two distinct client paths may resolve to one leaf. Preserve the
-		// committed file and report its path through the partial response.
-		if committed[relTarget] {
-			_ = part.Close()
-			writeUploadErr(w, http.StatusConflict, "同一批上传包含重名文件："+name, results, false)
-			return
+		contentType := part.Header.Get("Content-Type")
+		isImg := isImageUpload(name, contentType)
+		baseNameForSuffix := name
+		if uniqueNames && isImg && !randomImageFilenameRe.MatchString(name) {
+			name = withRandomUploadName(baseNameForSuffix, true, contentType)
 		}
-		written, writeErrVal := s.workspace.WriteFileStream(scopedTC, rootDir, relTarget, part, maxUploadFileBytes)
+		makeRelTarget := func(leaf string) string {
+			if cleanDir != "" {
+				return cleanDir + "/" + leaf
+			}
+			return leaf
+		}
+		relTarget := makeRelTarget(name)
+
+		var written int64
+		var writeErrVal error
+		if uniqueNames {
+			for committed[relTarget] {
+				name = withRandomUploadName(baseNameForSuffix, isImg, contentType)
+				relTarget = makeRelTarget(name)
+			}
+			var finalRel string
+			finalRel, written, writeErrVal = s.workspace.WriteUniqueFileStream(
+				scopedTC,
+				rootDir,
+				relTarget,
+				part,
+				maxUploadFileBytes,
+				func(_ int) string {
+					for range 16 {
+						cand := withRandomUploadName(baseNameForSuffix, isImg, contentType)
+						if !committed[makeRelTarget(cand)] {
+							return cand
+						}
+					}
+					return withRandomUploadName(baseNameForSuffix, isImg, contentType)
+				},
+			)
+			if writeErrVal == nil {
+				relTarget = finalRel
+				name = path.Base(finalRel)
+			}
+		} else {
+			// Two distinct client paths may resolve to one leaf. Preserve the
+			// committed file and report its path through the partial response.
+			if committed[relTarget] {
+				_ = part.Close()
+				writeUploadErr(w, http.StatusConflict, "同一批上传包含重名文件："+name, results, false)
+				return
+			}
+			written, writeErrVal = s.workspace.WriteFileStream(scopedTC, rootDir, relTarget, part, maxUploadFileBytes)
+		}
 		_ = part.Close()
 		if writeErrVal != nil {
 			var maxErr *http.MaxBytesError

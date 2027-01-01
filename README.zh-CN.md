@@ -33,9 +33,9 @@
 
 - **对话中枢与多代理协作** — 基于 Agent Client Protocol（ACP）接入真实代理（`Antigravity`、`OpenAI Codex`、`Kimi Code`、`Claude Code`、`Pi Agent`、`OpenCode` 及自定义 ACP 代理）。支持在同一会话中 `@代理` 点名协作、无缝热切换代理、幂等排队（`clientId`）、行内工具权限审批与结构化提问。
 - **交互式白板讲解** — 划选任意没看懂的段落，或直接发起提问，即可触发「边讲边画」分步 SVG 图解（`steps` / `draw`）、无外网沙箱交互仿真实验台（`interactive`）。
-- **所见即精修画板与「指点」** — 在对话旁直接打开 Markdown、代码、Word 文档（`.docx` 支持修订红线协同编辑）、PDF、电子表格、HTML 实时预览、Git 变更、媒体文件或沙箱终端。划选文字或点击页面元素（「指点」）即可下达精准修改指令，并通过原地红绿 Diff 一键验收。
+- **所见即精修画板与「指点」** — 在对话旁直接打开 Markdown、代码、Word 文档（`.docx` 支持修订红线协同编辑）、PDF、电子表格、HTML 实时预览、Git 变更、媒体文件或沙箱终端。划选文字或点击页面元素（「指点」）即可下达精准修改指令，并通过原地红绿 Diff 验收。可写文本打开后即可输入，Markdown 可切换预览，CSV 和 TSV 可切换源码编辑。PDF、媒体和二进制表格提供预览，网页可指点元素。
 - **随记** — 由持久化事件日志驱动的非线性灵感收件箱，随时记下念头并一键带回当前对话。
-- **[日程](docs/agenda-architecture.md)** — 管理待办、会议和长期跟进。在对话中输入 `/日程 明天下午三点提醒我开会` 可预览事项。改期时，相对提醒和准备动作随之调整。运行结果和审批留在日程里。
+- **[日程](docs/agenda-architecture.md)** — 管理待办、会议和长期跟进。在对话中输入 `/日程 明天下午三点提醒我开会` 会打开个人日程预览，核对时间、提醒后点添加才创建。改期时，相对提醒和准备动作随之调整。运行结果和审批留在日程里。
 - **事件溯源内核、沙箱隔离与原生 MCP** — 每租户独立追加式 SQLite WAL 事件日志（单调 `lastSeq` 断线续传 + 无锁 gzip 快照）、自动 Git 工作区快照（`refs/im-xiaoming/snapshots`）、Linux `bwrap` 命名空间沙箱、应用内 Coding Agent 登录与中转配置管理，以及按会话授权的原生 MCP 工具。
 
 ---
@@ -212,7 +212,7 @@ Go 服务管理工作区、会话和代理执行，Vue 工作台通过 HTTP 获�
 ### 会话一致性约束
 
 - 同一用户重试同一条 `thread.send` 时复用 `clientId`。服务端在日志中保留首次提交回执，重复请求返回 `duplicate: true`，不会再次执行、插队或中断当前任务。
-- 回合成功时，`turn.completed` 和 `usage.recorded` 在同一事务内提交；写入失败时记录 `turn.interrupted`，不自动重跑可能已修改文件的代理任务。
+- 本人执行时，`turn.completed` 和 `usage.recorded` 在同一事务内提交。共享执行时，项目所有者的完成记录与待补记用量同时提交。发起人的用量按所有者和回合去重，写入失败时定期及重启后重试，不重跑代理。
 - 全局事件序号 `lastSeq` 控制断线续传，`hydratedSeqByThread` 仅表示单个会话的历史覆盖位置。新增事件时需同步更新 [`internal/kernel/journal/event.go`](internal/kernel/journal/event.go)、[`internal/kernel/projection/reducer.go`](internal/kernel/projection/reducer.go) 与 [`web/src/kernel/projector.ts`](web/src/kernel/projector.ts)。
 
 ### 本地定向验证

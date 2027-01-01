@@ -10,16 +10,17 @@ import (
 )
 
 type Command struct {
-	RequestHash string `json:"-"`
-	RequestID   string `json:"requestId"`
-	ItemID      string `json:"itemId"`
-	Version     int    `json:"version"`
-	Item        Item   `json:"item"`
-	Operation   string `json:"operation"`
-	Position    int    `json:"position"`
-	Slot        Slot   `json:"slot"`
-	ActionID    string `json:"actionId"`
-	RunID       string `json:"runId"`
+	RequestHash string   `json:"-"`
+	RequestID   string   `json:"requestId"`
+	ItemID      string   `json:"itemId"`
+	Version     int      `json:"version"`
+	Item        Item     `json:"item"`
+	Fields      []string `json:"fields,omitempty"`
+	Operation   string   `json:"operation"`
+	Position    int      `json:"position"`
+	Slot        Slot     `json:"slot"`
+	ActionID    string   `json:"actionId"`
+	RunID       string   `json:"runId"`
 }
 
 func (state State) Edit(kind string, cmd Command, now time.Time) (*Item, error) {
@@ -31,6 +32,34 @@ func (state State) Edit(kind string, cmd Command, now time.Time) (*Item, error) 
 	switch kind {
 	case "agenda.save":
 		draft := cmd.Item
+		// Inspector edits carry a field mask. Preserve the existing full-save
+		// contract for creation, native tools and older clients.
+		if cmd.Fields != nil {
+			if previous == nil || len(cmd.Fields) == 0 {
+				return nil, errors.New("请选择要修改的事项字段")
+			}
+			draft = previous.Copy()
+			for _, field := range cmd.Fields {
+				switch field {
+				case "title":
+					draft.Title = cmd.Item.Title
+				case "description":
+					draft.Description = cmd.Item.Description
+				case "owner":
+					draft.Owner = cmd.Item.Owner
+				case "priority":
+					draft.Priority = cmd.Item.Priority
+				case "tags":
+					draft.Tags = cmd.Item.Tags
+				case "actions":
+					draft.Actions = cmd.Item.Actions
+				case "schedule":
+					draft.Schedule = cmd.Item.Schedule
+				default:
+					return nil, errors.New("无效的事项字段")
+				}
+			}
+		}
 		item.Title = strings.TrimSpace(draft.Title)
 		if item.Title == "" || len(item.Title) > 1024 || len(draft.Description) > 65536 || len(draft.Actions) > 32 {
 			return nil, errors.New("请检查事项标题、说明长度和动作数量")

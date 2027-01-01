@@ -33,6 +33,16 @@ func TestQuickFallbackTitle(t *testing.T) {
 			want: "report-2026.pdf",
 		},
 		{
+			name: "upload_only_prefers_named_file_over_random_image",
+			raw:  "请查看我刚上传的文件：\n- `uploads/img-a7f3c92e.png`\n- `uploads/需求说明.docx`",
+			want: "需求说明.docx",
+		},
+		{
+			name: "upload_only_random_image_falls_back_to_image_name",
+			raw:  "请查看我刚上传的文件：\n- `uploads/img-a7f3c92e.png`",
+			want: "img-a7f3c92e.png",
+		},
+		{
 			name: "slash_command_with_multiline_body",
 			raw:  "/swarm \n一张表复制提取数据\n一张表负责提供模板",
 			want: "一张表复制提取数据",

@@ -180,8 +180,8 @@ func (s *TenantState) applySnapshotCreatedLocked(ev journal.Event) {
 	}
 	snap.CreatedAt = ev.Timestamp
 	s.Snapshots = append(s.Snapshots, &snap)
-	if len(s.Snapshots) > maxRetainedSnapshots {
-		s.Snapshots = append([]*SnapshotView(nil), s.Snapshots[len(s.Snapshots)-maxRetainedSnapshots:]...)
+	if len(s.Snapshots) > journal.RetainedSnapshots {
+		s.Snapshots = append([]*SnapshotView(nil), s.Snapshots[len(s.Snapshots)-journal.RetainedSnapshots:]...)
 	}
 	if turn := s.turnByID[snap.TurnID]; turn != nil {
 		turn.Snapshot = &snap

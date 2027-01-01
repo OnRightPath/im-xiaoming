@@ -463,4 +463,73 @@ describe('EventTurn process rail & deliverable separation', () => {
       wrapper.unmount()
     }
   })
+
+  it('renders uploaded image thumbnails and file chips in sent user bubbles instead of raw upload boilerplate text', async () => {
+    const studio = useStudioStore()
+    studio.projected.workspaces = [{ id: 'ws-1', name: 'Demo', path: '/tmp/demo', createdAt: '' }]
+    studio.activeWorkspaceId = 'ws-1'
+    const openFileSpy = vi.spyOn(studio, 'openFile').mockImplementation(() => {})
+
+    const wrapper = mount(EventTurn, {
+      props: {
+        turn: {
+          id: 'u-upload-1',
+          threadId: 'th-1',
+          role: 'user',
+          actorId: 'user',
+          status: 'done',
+          content: '[已上传文件]\n- `uploads/img-a1b2c3d4.png`\n- `uploads/spec.pdf`\n\n请看这张截图和文档',
+          createdAt: '',
+        },
+      },
+    })
+    try {
+      const thumbCard = wrapper.get('.user-thumb-card')
+      expect(thumbCard.classes()).toContain('is-single')
+      const img = thumbCard.get('img.user-thumb-img')
+      expect(img.attributes('src')).toBe('/api/query/file/raw?workspaceId=ws-1&path=uploads%2Fimg-a1b2c3d4.png')
+      expect(thumbCard.get('.user-thumb-name').text()).toBe('img-a1b2c3d4.png')
+
+      const fileChip = wrapper.get('.user-file-chip')
+      expect(fileChip.text()).toContain('spec.pdf')
+      expect(wrapper.get('.user-body').text()).toBe('请看这张截图和文档')
+      expect(wrapper.get('.user-bubble').text()).not.toContain('[已上传文件]')
+
+      await thumbCard.trigger('click')
+      expect(openFileSpy).toHaveBeenCalledWith('uploads/img-a1b2c3d4.png')
+      await fileChip.trigger('click')
+      expect(openFileSpy).toHaveBeenCalledWith('uploads/spec.pdf')
+
+      // Broken image gracefully degrades into clickable file chip
+      await img.trigger('error')
+      await nextTick()
+      expect(wrapper.find('.user-thumb-card').exists()).toBe(false)
+      expect(wrapper.findAll('.user-file-chip')).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+    }
+
+    // Upload-only image message renders cleanly without boilerplate text
+    const imageOnly = mount(EventTurn, {
+      props: {
+        turn: {
+          id: 'u-upload-2',
+          threadId: 'th-1',
+          role: 'user',
+          actorId: 'user',
+          status: 'done',
+          content: '请查看我刚上传的文件：\n- `uploads/img-deadbeef.webp`\n- `uploads/img-12345678.jpg`',
+          createdAt: '',
+        },
+      },
+    })
+    try {
+      const thumbs = imageOnly.findAll('.user-thumb-card')
+      expect(thumbs).toHaveLength(2)
+      expect(thumbs[0].classes()).not.toContain('is-single')
+      expect(imageOnly.find('.user-body').exists()).toBe(false)
+    } finally {
+      imageOnly.unmount()
+    }
+  })
 })

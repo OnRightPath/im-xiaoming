@@ -1,12 +1,39 @@
 import { t as tr } from '@/i18n'
 import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
-import { dispatchCommand } from '@/kernel/protocol'
+import { apiGet, dispatchCommand } from '@/kernel/protocol'
 import type { Agent, AnchorView, SnapshotView } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { fileArtifactId } from '@/stores/fileAnnotations'
 import { useStudioStore } from '@/stores/studio'
 import { extractErrorMessage } from '@/utils/errorMessage'
 import { parsePointTarget, type PointIntent, type PointPick } from './types'
+
+// Git returns a zero-context diff scoped to exactly one file. Require
+// evidence for each text selection, even when several share the same line.
+function changedAnchors(anchors: AnchorView[], diff: string): string[] {
+  if (!diff) return []
+  const removed = new Map<number, string>()
+  const added: string[] = []
+  let line = 0
+  for (const row of diff.split('\n')) {
+    const hunk = /^@@ -(\d+)/.exec(row)
+    if (hunk) line = Number(hunk[1])
+    else if (line && row.startsWith('-')) removed.set(line++, row.slice(1))
+    else if (line && row.startsWith('+')) added.push(row.slice(1))
+  }
+  const oldText = [...removed.values()].join('\n')
+  const newText = added.join('\n')
+  return anchors.filter(a => {
+    const target = parsePointTarget(a)
+    if (target && target.kind !== 'text') return anchors.length === 1 && (!!removed.size || diff.includes('Binary files '))
+    const quote = (target?.quote || a.quote || '').trim()
+    const start = target?.line || a.line
+    if (!quote || newText.includes(quote)) return false
+    if (!start) return oldText.includes(quote)
+    const lines = quote.split('\n')
+    return lines.some((text, i) => text.trim() && removed.get(start + i)?.includes(text.trim()))
+  }).map(a => a.id)
+}
 
 /**
  * Shared pointing queue, before/after inline diff capture,
@@ -26,6 +53,8 @@ export function usePointing(
   const pendingUserId = ref('')
   let pendingWorkspace = ''
   let pendingArtifact = ''
+  let pendingPath = ''
+  let submitted: AnchorView[] = []
   const restoring = ref(false)
   let disposed = false
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
@@ -102,7 +131,8 @@ export function usePointing(
   function resetBatch() {
     pendingUserId.value = ''
     pendingWorkspace = ''
-    pendingArtifact = ''
+    pendingArtifact = pendingPath = ''
+    submitted = []
     pendingBatchIds.value = []
     pendingThreadId.value = ''
     applyingBatch.value = false
@@ -276,6 +306,8 @@ export function usePointing(
       }
       pendingWorkspace = workspaceId.value
       pendingArtifact = artifact
+      pendingPath = filePath
+      submitted = targets.map(a => ({ ...a }))
       pendingBatchIds.value = targets.map((a) => a.id)
       pendingThreadId.value = studio.activeThreadId
       const rawPrompt = formatAnchorPrompt(filePath, targets)
@@ -370,6 +402,32 @@ export function usePointing(
     return activeSnapshots.value.find((s) => s.id === snapshotId)
   }
 
+  async function fileDiff(snap: SnapshotView, path: string) {
+    const query = new URLSearchParams({ workspaceId: snap.workspaceId, from: snap.beforeOid, to: snap.afterOid, path })
+    if (ownerUserId.value) query.set('ownerUserId', String(ownerUserId.value))
+    if (snap.threadId) query.set('threadId', snap.threadId)
+    const preview = await apiGet<{ files: string[], diff: string }>('/api/query/git/diff?' + query)
+    return preview.files?.includes(path) ? preview.diff : ''
+  }
+
+  const rollbackCandidate = computed(() => {
+    const snap = [...activeSnapshots.value].reverse().find(s => s.workspaceId === workspaceId.value)
+    if (!snap?.beforeOid || snap.beforeOid === snap.afterOid || !snap.changedFiles?.includes(activeFilePath())) return
+    if (resolvedAnchors.value.some(a => a.snapshotId === snap.id)) return snap
+  })
+  const rollbackId = ref('')
+  watch([rollbackCandidate, activeFilePath, ownerUserId], async ([snap, path], _, cleanup) => {
+    rollbackId.value = ''
+    if (!snap || isReadOnly.value) return
+    let valid = true
+    cleanup(() => { valid = false })
+    try {
+      if (await fileDiff(snap, path) && valid) rollbackId.value = snap.id
+    } catch {
+      if (valid) batchError.value = tr('快照不可用，无法撤回')
+    }
+  }, { immediate: true, flush: 'sync' })
+
   async function rollbackSnapshot(snapshotId?: string) {
     if (running.value || isReadOnly.value) return false
     const wsId = workspaceId.value
@@ -377,16 +435,14 @@ export function usePointing(
     const artifact = artifactId.value
     const epoch = studio.sessionEpoch
     const resolved = [...resolvedAnchors.value]
-    const snap = [...activeSnapshots.value].reverse().find(s => s.workspaceId === wsId)
+    const snap = rollbackCandidate.value
     const linked = resolved.filter(a => a.snapshotId === snap?.id)
-    if (!wsId || !snap?.beforeOid || snap.beforeOid === snap.afterOid || (snapshotId && snapshotId !== snap.id) || (resolved.length && !linked.length)) {
+    if (!wsId || !snap || rollbackId.value !== snap.id || (snapshotId && snapshotId !== snap.id)) {
       batchError.value = tr("未找到可撤回的快照")
       return false
     }
-    if (snap.directoryKey) {
-      studio.inspectSnapshot(snap)
-      return false
-    }
+    const path = activeFilePath()
+    if (!window.confirm(tr('仅撤回这个文件在本轮的全部改动？') + '\n' + path)) return false
     batchError.value = ''
     restoring.value = true
     try {
@@ -394,6 +450,7 @@ export function usePointing(
         workspaceId: snap.workspaceId,
         snapshotId: snap.id,
         targetOid: snap.beforeOid,
+        files: [path],
         ...(owner ? { ownerUserId: owner } : {}),
       })
       if (epoch !== studio.sessionEpoch) return false
@@ -436,7 +493,8 @@ export function usePointing(
     const owner = ownerUserId.value
     const artifact = pendingArtifact
     const wsId = pendingWorkspace
-    const ids = [...pendingBatchIds.value]
+    const targets = submitted
+    const path = pendingPath
     const signal = studio.lastTurnCompleted
     const done = signal?.threadId === reply.threadId && signal.turnId === reply.id ? signal : null
     resetBatch()
@@ -449,20 +507,34 @@ export function usePointing(
     }
     const latestSnap = [...activeSnapshots.value].reverse()
       .find(s => s.turnId === reply.id && s.threadId === reply.threadId && s.workspaceId === wsId)
-    // An empty snapshotId cannot clear a prior link on the server. Keep
-    // reopened annotations open instead of offering a rollback to an old edit.
-    if (!latestSnap && activeAnchors.value.some(a => a.artifactId === artifact && ids.includes(a.id) && a.snapshotId)) {
+    if (!latestSnap?.beforeOid || !latestSnap.afterOid || latestSnap.beforeOid === latestSnap.afterOid ||
+        !latestSnap.changedFiles?.includes(path)) {
+      delete beforeContentByFile.value[artifact]
       if (artifactId.value === artifact) {
-        showInlineDiff.value = true
-        batchError.value = tr("本次修改没有新快照，批注仍保留为待处理，请核对文件")
+        showInlineDiff.value = false
+        batchError.value = tr('目标文件没有新快照或改动，批注仍待处理')
       }
+      return
+    }
+    applyingBatch.value = true
+    const diff = await fileDiff(latestSnap, path).catch(() => '')
+    if (disposed || epoch !== studio.sessionEpoch) return
+    applyingBatch.value = false
+    if (artifactId.value !== artifact || owner !== ownerUserId.value) return
+    const ids = changedAnchors(targets, diff).filter(id => {
+      const sent = targets.find(a => a.id === id)
+      return openAnchors.value.some(a => a.id === id && a.updatedAt === sent?.updatedAt && a.note === sent.note)
+    })
+    showInlineDiff.value = Boolean(diff)
+    if (!ids.length) {
+      batchError.value = tr('未能核实批注位置的改动，批注仍待处理')
       return
     }
     const updates = await Promise.allSettled(
       ids.map(id => dispatchCommand('anchor.update', {
         id,
         status: 'resolved',
-        ...(latestSnap?.id ? { snapshotId: latestSnap.id } : {}),
+        snapshotId: latestSnap.id,
         ...(owner ? { ownerUserId: owner } : {}),
       })),
     )
@@ -472,7 +544,7 @@ export function usePointing(
       return
     }
     showInlineDiff.value = true
-    showNotice(tr("已完成 {0} 处改动 · 原位红绿对比已展开", [ids.length]))
+    showNotice(tr('检测到 {0} 处相关改动，请核对后验收', [ids.length]))
   })
 
   return {
@@ -499,5 +571,6 @@ export function usePointing(
     deleteAnchor,
     findSnapshot,
     rollbackSnapshot,
+    rollbackId,
   }
 }

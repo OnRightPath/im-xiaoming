@@ -206,3 +206,38 @@ func TestCommitMatchesPreviewAndRefusesChanges(t *testing.T) {
 		require.Equal(t, "partial", git("show", ":b"))
 	}
 }
+
+func TestUndoSnapshotFileAndRetainPairs(t *testing.T) {
+	m, tc, root := changeFixture(t)
+	ctx := t.Context()
+	capture := func(content string) string {
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte(content), 0644))
+		tree, err := m.CaptureTree(ctx, tc, root)
+		require.NoError(t, err)
+		return tree.TreeOID
+	}
+	before := capture("old")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "other"), []byte("keep"), 0644))
+	after := capture("new")
+	snap, err := m.FinalizeTurnSnapshot(ctx, tc, root, before, after, "before", "after")
+	require.NoError(t, err)
+	preview, err := m.PreviewChanges(ctx, tc, root, snap.BeforeOID, snap.AfterOID, "a.txt")
+	require.NoError(t, err)
+	require.Equal(t, []string{"a.txt"}, preview.Files)
+	require.Contains(t, preview.Diff, "-old")
+	require.NoError(t, m.UndoDirectoryChanges(ctx, tc, root, snap.BeforeOID, snap.AfterOID, "", false, "a.txt"))
+	require.FileExists(t, filepath.Join(root, "other"))
+	content, err := os.ReadFile(filepath.Join(root, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "old", string(content))
+	m.pruneSnapshotRefs(ctx, tc, root, 1)
+	refs, err := m.runGit(ctx, tc, root, nil, "for-each-ref", "--format=%(objectname)", "refs/im-xiaoming/snapshots")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{snap.BeforeOID, snap.AfterOID}, strings.Fields(refs))
+	_, err = m.CaptureSnapshot(ctx, tc, root, "manual")
+	require.NoError(t, err)
+	m.pruneSnapshotRefs(ctx, tc, root, 1)
+	refs, err = m.runGit(ctx, tc, root, nil, "for-each-ref", "--format=%(objectname)", "refs/im-xiaoming/snapshots")
+	require.NoError(t, err)
+	require.Len(t, strings.Fields(refs), 1)
+}

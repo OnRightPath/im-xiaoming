@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -69,7 +70,17 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 			if note.ID != a["id"] {
 				continue
 			}
-			b, err := json.Marshal(a)
+			version, err := strconv.ParseUint(a["version"], 10, 64)
+			if err != nil || version == 0 {
+				return nil, policy.ErrInvalidInput
+			}
+			patch := map[string]any{"id": note.ID, "version": version}
+			for _, key := range []string{"title", "content", "status"} {
+				if value, ok := a[key]; ok {
+					patch[key] = value
+				}
+			}
+			b, err := json.Marshal(patch)
 			if err != nil {
 				return nil, err
 			}
@@ -81,7 +92,7 @@ func (s *Service) NativeTool(ctx context.Context, r actor.RunRequest, name strin
 			default:
 				return nil, policy.ErrInvalidInput
 			}
-			if len(a) < 2 {
+			if len(patch) < 3 {
 				return nil, policy.ErrInvalidInput
 			}
 			return s.scratchUpdate(r.Tenant, b)

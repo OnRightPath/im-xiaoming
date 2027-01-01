@@ -28,6 +28,7 @@ type activeRun struct {
 	triggeredByUserID int64
 	done              chan struct{}
 	background        bool
+	autoApprove       bool
 	scope             ExecutionScope
 }
 
@@ -317,8 +318,8 @@ func (r *Runtime) StartMessage(tc *tenant.Context, threadID, content string, aut
 	return r.StartScopedMessage(tc, ExecutionScope{}, threadID, content, autoApprove)
 }
 
-func (r *Runtime) StartScopedMessage(tc *tenant.Context, scope ExecutionScope, threadID, content string, _ bool) (MessageRun, error) {
-	run := &activeRun{done: make(chan struct{}), background: true, scope: scope}
+func (r *Runtime) StartScopedMessage(tc *tenant.Context, scope ExecutionScope, threadID, content string, autoApprove bool) (MessageRun, error) {
+	run := &activeRun{done: make(chan struct{}), background: true, autoApprove: autoApprove, scope: scope}
 	result, err := r.submitMessage(tc, MessageRequest{ThreadID: threadID, Content: content}, run)
 	if err != nil {
 		return MessageRun{}, err
@@ -494,7 +495,7 @@ func (r *Runtime) submitMessage(tc *tenant.Context, req MessageRequest, immediat
 	r.applyQuickFallbackTitle(ownerUserID, tc, th, content)
 
 	if run.background {
-		ctx = context.WithValue(ctx, backgroundRunKey{}, true)
+		ctx = context.WithValue(ctx, backgroundRunKey{}, run.autoApprove)
 	}
 	if run.scope.OwnerKind != "" {
 		ctx = context.WithValue(ctx, scopeContextKey{}, run.scope)

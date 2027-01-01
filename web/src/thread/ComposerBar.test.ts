@@ -49,7 +49,7 @@ it('expands the compact composer for file drags and attaches dropped files', asy
   }
 })
 
-it('sends explicit agenda requests through the dialogue', async () => {
+it('previews explicit agenda requests without sending a message or creating an item', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const studio = useStudioStore()
@@ -58,8 +58,9 @@ it('sends explicit agenda requests through the dialogue', async () => {
     const send = vi.spyOn(studio, 'sendMessage').mockResolvedValue()
     await wrapper.get('textarea').setValue('/日程 明天下午三点提醒我开会')
     await wrapper.get('.send-btn').trigger('click')
-    expect(send.mock.calls[0][0]).toContain('请安排日程\n明天下午三点提醒我开会')
-    expect(useStageStore().activeSpoke).toBe('none')
+    expect(send).not.toHaveBeenCalled()
+    expect(useStageStore().activeSpoke).toBe('schedule')
+    expect(useStageStore().scheduleSeed?.text).toBe('明天下午三点提醒我开会')
   } finally {
     wrapper.unmount()
     studio.shutdown()
@@ -380,7 +381,7 @@ it('edits in place and keeps unsaved changes after failure', async () => {
     expect(useScratchStore().edits.s.content).toBe('修改')
     await click('.scratch-edit .btn-primary')
     await flushPromises()
-    expect(cmd).toHaveBeenLastCalledWith('scratch.update', { id: 's', title: '', content: '修改' })
+    expect(cmd).toHaveBeenLastCalledWith('scratch.update', { id: 's', content: '修改' })
     expect(chat.element.value).toBe('对话')
     expect(wrapper.find('.scratch-edit').exists()).toBe(false)
   } finally { close() }
@@ -1237,6 +1238,75 @@ it('shows brainstorming hint, filters shared @mentions to callable non-isolated 
     wrapper.get('.composer-card').element.dispatchEvent(dropEvent)
     await flushPromises()
     expect(wrapper.find('.attach-chip').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    studio.shutdown()
+  }
+})
+
+it('renders image thumbnails with random filenames, quick-add tile, preview click, removal, and error fallback', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const studio = useStudioStore()
+  studio.projected.workspaces = [{ id: 'ws-img', name: 'Demo', path: '/tmp/demo', createdAt: '' }]
+  studio.activeWorkspaceId = 'ws-img'
+  const openFileSpy = vi.spyOn(studio, 'openFile').mockImplementation(() => {})
+  const post = vi.mocked(apiPostForm).mockReset()
+  post.mockImplementationOnce(async (_url, form) => {
+    const sent = form.getAll('files') as File[]
+    return {
+      uploaded: sent.map((f) => ({ name: f.name, size: f.size, path: `uploads/${f.name}` })),
+    }
+  })
+
+  const wrapper = mount(ComposerBar, {
+    global: { plugins: [pinia], stubs: { AccountQuotaStatus: true } },
+  })
+  try {
+    const input = wrapper.get('textarea')
+    const img1 = new File(['png-1'], 'image.png', { type: 'image/png' })
+    const img2 = new File(['png-2'], 'image.png', { type: 'image/png' })
+    const doc = new File(['doc'], 'spec.pdf', { type: 'application/pdf' })
+    const dataTransfer = { types: ['Files'], files: [img1, img2, doc], dropEffect: 'copy' }
+    await input.trigger('drop', { dataTransfer })
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0][0]).toContain('unique=1')
+    const sentFiles = (post.mock.calls[0][1] as FormData).getAll('files') as File[]
+    expect(sentFiles).toHaveLength(3)
+    expect(sentFiles[0].name).toMatch(/^img-[0-9a-f]{8}\.png$/)
+    expect(sentFiles[1].name).toMatch(/^img-[0-9a-f]{8}\.png$/)
+    expect(sentFiles[0].name).not.toBe(sentFiles[1].name)
+    expect(sentFiles[2].name).toBe('spec.pdf')
+
+    // Two image thumbnail cards + one regular file chip + quick-add tile
+    const imgCards = wrapper.findAll('.attach-chip--image')
+    expect(imgCards).toHaveLength(2)
+    expect(wrapper.findAll('.attach-chip')).toHaveLength(3)
+    expect(wrapper.find('.attach-add-btn--tile').exists()).toBe(true)
+
+    const firstImg = imgCards[0].get('img.attach-thumb-img')
+    expect(firstImg.attributes('src')).toBe(
+      `/api/query/file/raw?workspaceId=ws-img&path=${encodeURIComponent(`uploads/${sentFiles[0].name}`)}`,
+    )
+    expect(imgCards[0].text()).toContain(sentFiles[0].name)
+
+    // Clicking thumbnail opens full image in Canvas
+    await imgCards[0].get('.attach-thumb-btn').trigger('click')
+    expect(openFileSpy).toHaveBeenCalledWith(`uploads/${sentFiles[0].name}`)
+
+    // Broken image falls back gracefully to a regular file chip
+    await imgCards[1].get('img.attach-thumb-img').trigger('error')
+    await flushPromises()
+    expect(wrapper.findAll('.attach-chip--image')).toHaveLength(1)
+    expect(wrapper.findAll('.attach-chip')).toHaveLength(3)
+
+    // Clicking overlay remove button deletes the thumbnail from attachments
+    await wrapper.get('.attach-chip--image .attach-rm--overlay').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.attach-chip--image')).toHaveLength(0)
+    expect(wrapper.findAll('.attach-chip')).toHaveLength(2)
   } finally {
     wrapper.unmount()
     studio.shutdown()

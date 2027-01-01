@@ -35,6 +35,8 @@ export const useScheduleStore = defineStore('schedule', () => {
   const transfers = ref<Transfer[]>([])
   const error = ref('')
   const busy = ref(false)
+  let tail: Promise<void> | undefined
+  let acknowledged: AgendaItem | undefined
   let windowQuery = ''
   let serial = 0
   let retry: { key: string, id: string } | undefined
@@ -45,6 +47,7 @@ export const useScheduleStore = defineStore('schedule', () => {
     transfers.value = []
     windowQuery = error.value = ''
     retry = undefined
+    tail = acknowledged = undefined
     busy.value = false
   }, { flush: 'sync' })
 
@@ -76,21 +79,52 @@ export const useScheduleStore = defineStore('schedule', () => {
     }
   }
 
-  async function command(kind: string, item: AgendaItem, extra: Record<string, unknown> = {}) {
-    if (busy.value) return
+  async function command(kind: string, item: AgendaItem, extra: Record<string, unknown> = {},
+    mutate?: (base: AgendaItem) => AgendaItem) {
     const epoch = studio.sessionEpoch
-    const input = { itemId: item.id, version: item.version, ...(kind === 'save' ? { item: editableFields(item) } : {}), ...extra }
-    const key = JSON.stringify([kind, input])
-    if (retry?.key !== key) retry = { key, id: makeClientId() }
+    const previous = tail
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    tail = pending
     busy.value = true
     try {
-      const response = await dispatchCommand<{ receipt: AgendaReceipt }>('agenda.' + kind, { ...input, requestId: retry.id })
+      if (previous) await previous
+      if (epoch !== studio.sessionEpoch) return
+      // Only replay a field mutation on our own acknowledged save. A newer
+      // remote version must still fail the server's compare-and-swap.
+      let fields: string[] | undefined
+      let changes: Record<string, unknown> | undefined
+      if (mutate) {
+        const base = acknowledged?.id === item.id && acknowledged.version > item.version ? acknowledged : item
+        item = mutate(base)
+        const before: Record<string, unknown> = editableFields(base)
+        changes = Object.fromEntries(Object.entries(editableFields(item)).filter(
+          ([field, value]) => JSON.stringify(value) !== JSON.stringify(before[field]),
+        ))
+        fields = Object.keys(changes)
+        if (!fields.length) return { itemId: base.id, version: base.version }
+      }
+      const input = {
+        itemId: item.id, version: item.version,
+        ...(kind === 'save' ? { item: changes ?? editableFields(item), fields } : {}),
+        ...extra,
+      }
+      const key = JSON.stringify([kind, input])
+      if (retry?.key !== key) retry = { key, id: makeClientId() }
+      const response = await dispatchCommand<{ receipt: AgendaReceipt, item?: AgendaItem }>('agenda.' + kind, { ...input, requestId: retry.id })
       if (epoch !== studio.sessionEpoch) return
       retry = undefined
+      if (kind === 'save' && item.id && response.receipt) {
+        acknowledged = response.item || { ...item, version: response.receipt.version }
+      }
       if (!studio.wsConnected) await refresh(true)
       return response.receipt
     } finally {
-      if (epoch === studio.sessionEpoch) busy.value = false
+      release()
+      if (tail === pending) {
+        tail = undefined
+        busy.value = false
+      }
     }
   }
 

@@ -802,7 +802,11 @@ func (s *Server) HandleQueryGitDiff(w http.ResponseWriter, r *http.Request, tc *
 		scopedTC = tc.WithSharedWorkspace(dir, true)
 	}
 	_ = store.SharePermissionView
-	diffPreview, err := s.workspace.PreviewChanges(r.Context(), scopedTC, dir, fromOID, toOID)
+	var paths []string
+	if path := r.URL.Query().Get("path"); path != "" && fromOID != "" && toOID != "" {
+		paths = []string{path}
+	}
+	diffPreview, err := s.workspace.PreviewChanges(r.Context(), scopedTC, dir, fromOID, toOID, paths...)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

@@ -414,3 +414,22 @@ func (s *TenantState) usageSummaryLocked() UsageSummary {
 	}
 	return out
 }
+
+func (s *TenantState) ScratchVersion(id string) (version, seq uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if sc := s.Scratches[id]; sc != nil {
+		version = sc.Version
+	}
+	return version, s.LastSeq
+}
+
+func (s *TenantState) AgendaItem(id string) *agenda.Item {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if item := s.agenda.Items[id]; item != nil {
+		copy := item.Copy()
+		return &copy
+	}
+	return nil
+}

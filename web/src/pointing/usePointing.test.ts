@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useStageStore } from '@/stores/stageStore'
@@ -11,7 +12,7 @@ import { usePointing } from './usePointing'
 const dispatchCommandMock = vi.fn()
 
 vi.mock('@/kernel/protocol', () => ({
-  apiGet: vi.fn().mockResolvedValue({}),
+  apiGet: vi.fn().mockResolvedValue({ files: ['notes.md', 'doc.md'], diff: '@@ -1 +1 @@\n-q\n+edited' }),
   apiPost: vi.fn().mockResolvedValue({}),
   dispatchCommand: (...args: unknown[]) => dispatchCommandMock(...args),
   SeqEventStream: vi.fn().mockImplementation(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
@@ -20,6 +21,7 @@ vi.mock('@/kernel/protocol', () => ({
 describe('usePointing rollbackSnapshot workspace scoping', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
     dispatchCommandMock.mockReset().mockResolvedValue({})
   })
 
@@ -33,7 +35,7 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     return studio
   }
 
-  it('scopes fallback rollback strictly to the active workspace and never restores another workspace', async () => {
+  it('never restores an unlinked snapshot, including one in the active workspace', async () => {
     const studio = seedStore()
     studio.projected.snapshots = [
       { id: 'snap-a1', workspaceId: 'ws-a', beforeOid: 'aaaa111', afterOid: 'aaaa222', changedFiles: [], label: 'A', createdAt: '' },
@@ -42,12 +44,8 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
 
     const pointing = usePointing(() => 'notes.md', () => 'content')
     const ok = await pointing.rollbackSnapshot()
-    expect(ok).toBe(true)
-    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
-      workspaceId: 'ws-a',
-      snapshotId: 'snap-a1',
-      targetOid: 'aaaa111',
-    })
+    expect(ok).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
   })
 
   it('returns false when active workspace has no snapshots instead of falling back to another workspace', async () => {
@@ -78,12 +76,8 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     expect(await pointing.rollbackSnapshot('snap-b1')).toBe(false)
     expect(dispatchCommandMock).not.toHaveBeenCalled()
 
-    expect(await pointing.rollbackSnapshot('snap-a1')).toBe(true)
-    expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
-      workspaceId: 'ws-a',
-      snapshotId: 'snap-a1',
-      targetOid: 'aaaa111',
-    })
+    expect(await pointing.rollbackSnapshot('snap-a1')).toBe(false)
+    expect(dispatchCommandMock).not.toHaveBeenCalled()
   })
 
   it('separates same-path files and keeps a legacy annotation only in its original workspace', async () => {
@@ -122,7 +116,25 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     studio.activeTurns.push({ id: 'new', threadId: 'th', role: 'assistant', actorId: 'a', status: 'done', content: '', createdAt: '' })
     studio.lastTurnCompleted = { threadId: 'th', workspaceId: 'ws-a', turnId: 'new', seq: 4, status: 'done' }
     await nextTick()
-    expect(dispatchCommandMock).toHaveBeenLastCalledWith('anchor.update', { id: 'a', status: 'resolved' })
+    expect(dispatchCommandMock.mock.calls.filter(c => c[0] === 'anchor.update')).toHaveLength(0)
+    expect(pointing.beforeContent.value).toBeNull()
+  })
+
+  it('only resolves selections with matching file and removed text', async () => {
+    const studio = seedStore()
+    const p = usePointing(() => 'notes.md', () => 'q and keep')
+    studio.activeThreadId = 'th'
+    studio.projected.anchors = ['q', 'keep'].map(quote => ({
+      id: quote, artifactId: p.artifactId.value, quote, kind: 'annotation', status: 'open', messages: [], updatedAt: '',
+    }))
+    for (const path of ['other.md', 'notes.md']) {
+      await p.applyOpenBatch()
+      studio.projected.snapshots = [{ id: path, threadId: 'th', turnId: path, workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [path], label: '', createdAt: '' }]
+      studio.activeTurns.push({ id: path, threadId: 'th', role: 'assistant', actorId: 'agent', status: 'done', content: '', createdAt: '' })
+      await flushPromises()
+      const updated = dispatchCommandMock.mock.calls.filter(c => c[0] === 'anchor.update')
+      expect(updated.map(c => c[1].id)).toEqual(path === 'notes.md' ? ['q'] : [])
+    }
   })
 
   it('keeps a reopened annotation open if a new edit cannot replace its old snapshot link', async () => {
@@ -162,9 +174,9 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     await nextTick()
     expect(pointing.applyingBatch.value).toBe(true)
     expect(dispatchCommandMock).toHaveBeenCalledTimes(1)
-    studio.projected.snapshots = [{ id: 'correct', threadId: 'th', turnId: 'reply', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [], label: '', createdAt: '' }]
+    studio.projected.snapshots = [{ id: 'correct', threadId: 'th', turnId: 'reply', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: ['notes.md'], label: '', createdAt: '' }]
     studio.projected.turnsByThread.th = [earlier, { ...earlier, role: 'user', id: userId }, { ...earlier, id: 'reply' }]
-    await nextTick()
+    await flushPromises()
     expect(dispatchCommandMock).toHaveBeenLastCalledWith('anchor.update', { id: 'edit', status: 'resolved', snapshotId: 'correct' })
     expect(pointing.applyingBatch.value).toBe(false)
   })
@@ -173,15 +185,17 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
     const studio = seedStore()
     const pointing = usePointing(() => 'notes.md', () => 'content')
     studio.projected.anchors = [{ id: 'a', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'text', status: 'resolved', snapshotId: 'old', messages: [], updatedAt: '' }]
-    const old = { id: 'old', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: [], label: '', createdAt: '' }
+    const old = { id: 'old', workspaceId: 'ws-a', beforeOid: 'abc', afterOid: 'xyz', changedFiles: ['notes.md', 'other.md'], label: '', createdAt: '' }
     studio.projected.snapshots = [old, { ...old, id: 'new' }]
     expect(await pointing.rollbackSnapshot('old')).toBe(false)
     expect(await pointing.rollbackSnapshot('new')).toBe(false)
     expect(dispatchCommandMock).not.toHaveBeenCalled()
     studio.projected.snapshots = [old]
+    await flushPromises()
     const first = pointing.rollbackSnapshot('old')
     expect(await pointing.rollbackSnapshot('old')).toBe(false)
     expect(await first).toBe(true)
+    expect(dispatchCommandMock.mock.calls[0][1].files).toEqual(['notes.md'])
     expect(dispatchCommandMock.mock.calls.map(c => c[0])).toEqual(['workspace.snapshot.restore', 'anchor.update'])
   })
 
@@ -312,14 +326,17 @@ describe('usePointing rollbackSnapshot workspace scoping', () => {
       { id: 'a-res', artifactId: pointing.artifactId.value, kind: 'annotation', quote: 'hello', status: 'resolved', snapshotId: 's-shared', messages: [], updatedAt: '' },
     ]
     studio.sharedState.snapshots = [
-      { id: 's-shared', workspaceId: 'ws-rw', beforeOid: '111aaa', afterOid: '222bbb', changedFiles: [], label: '', createdAt: '' },
+      { id: 's-shared', workspaceId: 'ws-rw', beforeOid: '111aaa', afterOid: '222bbb', changedFiles: ['doc.md'], label: '', createdAt: '' },
     ]
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
     dispatchCommandMock.mockReset().mockResolvedValue({})
+    await flushPromises()
     expect(await pointing.rollbackSnapshot('s-shared')).toBe(true)
     expect(dispatchCommandMock).toHaveBeenCalledWith('workspace.snapshot.restore', {
       workspaceId: 'ws-rw',
       snapshotId: 's-shared',
       targetOid: '111aaa',
+      files: ['doc.md'],
       ownerUserId: 15,
     })
     expect(dispatchCommandMock).toHaveBeenCalledWith('anchor.update', {

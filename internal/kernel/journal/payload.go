@@ -1,5 +1,8 @@
 package journal
 
+// RetainedSnapshots counts complete checkpoints or before/after pairs.
+const RetainedSnapshots = 100
+
 type FileMutation struct {
 	Op      string `json:"op"`
 	Path    string `json:"path"`

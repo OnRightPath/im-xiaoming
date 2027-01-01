@@ -5,6 +5,18 @@ export function appendDownloadParam(rawUrl: string): string {
   return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}download=1`
 }
 
+export function fileRawUrl(
+  workspaceId: string,
+  path: string,
+  ownerUserId?: number,
+  threadId?: string,
+): string {
+  const params = new URLSearchParams({ workspaceId, path })
+  if (ownerUserId) params.set('ownerUserId', String(ownerUserId))
+  if (threadId) params.set('threadId', threadId)
+  return `/api/query/file/raw?${params.toString()}`
+}
+
 export function fileDownloadUrl(
   workspaceId: string,
   path: string,

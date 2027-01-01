@@ -71,6 +71,12 @@ const schedule = useScheduleStore()
 const studio = useStudioStore()
 const stage = useStageStore()
 
+let titleBase = props.item.title
+let descBase = props.item.description || ''
+let dateBase = ''
+let initialDate = ''
+let actionBase = ''
+let saveSerial = 0
 const titleDraft = ref(props.item.title)
 const descDraft = ref(props.item.description || '')
 const descMode = ref<'edit' | 'preview'>(props.item.description ? 'preview' : 'edit')
@@ -79,6 +85,7 @@ const descEl = ref<HTMLTextAreaElement | null>(null)
 
 const savingStatus = ref<'' | 'saving' | 'saved'>('')
 const error = ref('')
+const textConflict = ref<'title' | 'description'>()
 const deleting = ref(false)
 const datePopoverOpen = ref(false)
 const prioPopoverOpen = ref(false)
@@ -100,6 +107,7 @@ const actionDraft = ref<AgendaAction | null>(null)
 
 // Run history state
 const earlier = ref<AgendaRun[]>([])
+const retryable = ref<Record<string, boolean>>({})
 const legacy = ref<ScheduledRun[]>([])
 const before = ref<number>()
 const loading = ref(false)
@@ -139,6 +147,32 @@ const runs = computed(() => {
   })
 })
 
+function dateVersion() {
+  return JSON.stringify([props.item.schedule, props.item.series, props.entry?.position, props.entry?.slot, props.entry?.status])
+}
+
+function dateInput() {
+  return JSON.stringify([slotDraft.value, repeatDraft.value, everyDraft.value, tzDraft.value, moveScope.value])
+}
+
+function conflict(latest?: string) {
+  savingStatus.value = ''
+  error.value = tr('另一端已修改，草稿已保留。请核对最新内容') + (latest === undefined ? '' : ' · ' + latest)
+}
+
+function reviewText(useServer: boolean) {
+  if (textConflict.value === 'title') {
+    titleBase = props.item.title
+    if (useServer) titleDraft.value = titleBase
+    else titleEl.value?.focus()
+  } else {
+    descBase = props.item.description || ''
+    if (useServer) descDraft.value = descBase
+    else descEl.value?.focus()
+  }
+  textConflict.value = undefined
+}
+
 function syncSlotPopover() {
   const current = props.entry?.slot || props.item.schedule.slot
   slotDraft.value = { start: current.start || '', end: current.end || '', due: current.due || '' }
@@ -147,9 +181,16 @@ function syncSlotPopover() {
   everyDraft.value = props.item.schedule.every || 1
   tzDraft.value = props.item.schedule.timezone || localZone
   moveScope.value = isRepeatingOccurrence.value ? 'move' : 'all'
+  dateBase = dateVersion()
+  initialDate = dateInput()
 }
 
 watch(() => props.item.id, () => {
+  saveSerial++
+  textConflict.value = undefined
+  savingStatus.value = ''
+  titleBase = props.item.title
+  descBase = props.item.description || ''
   titleDraft.value = props.item.title
   descDraft.value = props.item.description || ''
   descMode.value = props.item.description ? 'preview' : 'edit'
@@ -161,6 +202,7 @@ watch(() => props.item.id, () => {
   editingActionIndex.value = null
   actionDraft.value = null
   earlier.value = []
+  retryable.value = {}
   legacy.value = []
   before.value = undefined
   result.value = undefined
@@ -168,17 +210,17 @@ watch(() => props.item.id, () => {
 })
 
 watch(() => [props.item.version, props.entry?.position], () => {
-  if (typeof document === 'undefined' || document.activeElement !== titleEl.value) {
-    titleDraft.value = props.item.title
+  if (titleDraft.value === titleBase && (typeof document === 'undefined' || document.activeElement !== titleEl.value)) {
+    titleDraft.value = titleBase = props.item.title
   }
-  if (typeof document === 'undefined' || document.activeElement !== descEl.value) {
-    descDraft.value = props.item.description || ''
+  if (descDraft.value === descBase && (typeof document === 'undefined' || document.activeElement !== descEl.value)) {
+    descDraft.value = descBase = props.item.description || ''
   }
   if (!datePopoverOpen.value) syncSlotPopover()
 })
 
-function cloneItem(): AgendaItem {
-  const copy = JSON.parse(JSON.stringify(props.item)) as AgendaItem
+function cloneItem(item: AgendaItem): AgendaItem {
+  const copy = JSON.parse(JSON.stringify(item)) as AgendaItem
   copy.actions = copy.actions || []
   copy.tags = copy.tags || []
   return copy
@@ -192,18 +234,24 @@ function cleanActionNumbers(item: AgendaItem): AgendaItem {
 
 async function saveMutated(mutate: (draft: AgendaItem) => void, message?: string) {
   error.value = ''
+  const serial = ++saveSerial
+  const id = props.item.id
   savingStatus.value = 'saving'
   try {
-    const draft = cloneItem()
-    mutate(draft)
-    const receipt = await schedule.command('save', cleanActionNumbers(draft))
-    if (receipt) {
+    const receipt = await schedule.command('save', props.item, {}, base => {
+      const draft = cloneItem(base)
+      mutate(draft)
+      return cleanActionNumbers(draft)
+    })
+    if (id !== props.item.id) return
+    if (receipt && serial === saveSerial) {
       savingStatus.value = 'saved'
       if (message) emit('toast', message)
-      setTimeout(() => { if (savingStatus.value === 'saved') savingStatus.value = '' }, 1400)
+      setTimeout(() => { if (serial === saveSerial && savingStatus.value === 'saved') savingStatus.value = '' }, 1400)
     }
     return receipt
   } catch (cause) {
+    if (id !== props.item.id) return
     savingStatus.value = ''
     error.value = extractErrorMessage(cause, String(cause))
   }
@@ -211,27 +259,39 @@ async function saveMutated(mutate: (draft: AgendaItem) => void, message?: string
 
 async function commitTitle() {
   const trimmed = titleDraft.value.trim()
-  if (!trimmed) {
-    titleDraft.value = props.item.title
+  if (!trimmed || trimmed === titleBase || trimmed === props.item.title) {
+    titleDraft.value = titleBase = props.item.title
     return
   }
-  if (trimmed === props.item.title) return
-  await saveMutated(d => { d.title = trimmed })
+  if (props.item.title !== titleBase) {
+    textConflict.value = 'title'
+    return
+  }
+  if (await saveMutated(d => { d.title = trimmed })) titleBase = trimmed
 }
 
 async function commitDesc() {
-  if (descDraft.value === (props.item.description || '')) return
-  await saveMutated(d => { d.description = descDraft.value })
+  const value = descDraft.value
+  const current = props.item.description || ''
+  if (value === descBase || value === current) {
+    descDraft.value = descBase = current
+    return
+  }
+  if (current !== descBase) {
+    textConflict.value = 'description'
+    return
+  }
+  if (await saveMutated(d => { d.description = value })) descBase = value
 }
 
 function setOwner(owner: string) {
-  if (props.item.owner === owner) return
+  if (props.item.owner === owner && !schedule.busy) return
   void saveMutated(d => { d.owner = owner })
 }
 
 function setPriority(priority: AgendaPriority) {
   prioPopoverOpen.value = false
-  if (normalizePriority(props.item.priority) === priority) return
+  if (normalizePriority(props.item.priority) === priority && !schedule.busy) return
   void saveMutated(d => { d.priority = priority })
 }
 
@@ -242,12 +302,11 @@ function addTag() {
   if (!clean) return
   const existing = props.item.tags || []
   if (existing.includes(clean)) return
-  void saveMutated(d => { d.tags = [...existing, clean] })
+  void saveMutated(d => { d.tags = [...new Set([...d.tags!, clean])] })
 }
 
 function removeTag(tag: string) {
-  const next = (props.item.tags || []).filter(t => t !== tag)
-  void saveMutated(d => { d.tags = next })
+  void saveMutated(d => { d.tags = d.tags!.filter(t => t !== tag) })
 }
 
 function applyPresetDate(dayKey: string) {
@@ -269,6 +328,11 @@ function toggleAllDay() {
 }
 
 async function saveSchedulePopover() {
+  if (dateInput() === initialDate) {
+    datePopoverOpen.value = false
+    return
+  }
+  if (dateVersion() !== dateBase) return conflict(slotLabel.value)
   const cleanedSlot: AgendaSlot = {
     ...(slotDraft.value.start ? { start: slotDraft.value.start } : {}),
     ...(slotDraft.value.end ? { end: slotDraft.value.end } : {}),
@@ -301,6 +365,7 @@ async function saveSchedulePopover() {
 }
 
 async function clearSchedule() {
+  if (dateVersion() !== dateBase) return conflict(slotLabel.value)
   const receipt = await saveMutated(d => {
     d.schedule = { slot: {}, timezone: d.schedule.timezone || localZone, repeat: '', every: 1 }
   }, tr('已清除时间'))
@@ -308,6 +373,7 @@ async function clearSchedule() {
 }
 
 async function skipOccurrence() {
+  if (dateVersion() !== dateBase) return conflict(slotLabel.value)
   if (!props.entry) return
   error.value = ''
   try {
@@ -365,6 +431,7 @@ function startEditAction(index: number) {
     actionDraft.value = null
     return
   }
+  actionBase = JSON.stringify(actions.value[index])
   editingActionIndex.value = index
   actionDraft.value = JSON.parse(JSON.stringify(actions.value[index])) as AgendaAction
 }
@@ -373,6 +440,13 @@ async function saveActionDraft() {
   if (!actionDraft.value) return
   const draftAct = actionDraft.value
   const idx = editingActionIndex.value
+  if (idx !== null && idx >= 0) {
+    if (actionBase !== JSON.stringify(actions.value[idx])) return conflict()
+    if (actionBase === JSON.stringify(draftAct)) {
+      editingActionIndex.value = actionDraft.value = null
+      return
+    }
+  }
   const receipt = await saveMutated(d => {
     if (idx === -1 || idx === null) d.actions.push(draftAct)
     else d.actions.splice(idx, 1, draftAct)
@@ -427,8 +501,10 @@ function when(value?: string) {
 }
 
 function canRetry(run: AgendaRun) {
-  return (run.status === 'failed' || run.status === 'cancelled' || (run.status === 'uncertain' && recent.value.has(run.id))) &&
-    actions.value.some(a => a.id === run.actionId)
+  if (props.item.done || props.item.deleted || !actions.value.some(a => a.id === run.actionId && a.revision === run.revision)) return false
+  if (runs.value.some(r => r.key === run.key && r.attempt > run.attempt)) return false
+  if (!recent.value.has(run.id)) return retryable.value[run.id] === true
+  return run.status === 'failed' || run.status === 'cancelled' || run.status === 'uncertain'
 }
 
 async function perform(task: () => Promise<unknown>) {
@@ -446,11 +522,14 @@ async function perform(task: () => Promise<unknown>) {
 
 function loadMore() {
   void perform(async () => {
+    const id = props.item.id
     const count = runs.value.length
     do {
-      const data = await apiGet<{ runs: AgendaRun[]; before: number }>(
+      const data = await apiGet<{ runs: AgendaRun[]; before: number; retryable?: Record<string, boolean> }>(
         '/api/query/agenda/history?id=' + encodeURIComponent(props.item.id) + '&before=' + (before.value || 0),
       )
+      if (id !== props.item.id) return
+      Object.assign(retryable.value, data.retryable)
       earlier.value.push(...data.runs)
       before.value = data.before
     } while (before.value && runs.value.length === count)
@@ -694,6 +773,12 @@ function followSource() {
 
     <div class="sch-insp-scroll">
       <p v-if="error" class="sch-error-inline" role="alert">{{ error }}</p>
+      <div v-if="textConflict" class="sch-error-inline" role="alert">
+        <p>{{ tr('另一端已修改，草稿已保留。请核对最新内容') }}</p>
+        <p>{{ textConflict === 'title' ? item.title : item.description }}</p>
+        <button class="sch-ghost-btn sm" type="button" @click="reviewText(true)">{{ tr('采用最新内容') }}</button>
+        <button class="sch-ghost-btn sm" type="button" @click="reviewText(false)">{{ tr('已核对，继续编辑') }}</button>
+      </div>
 
       <textarea
         ref="titleEl"

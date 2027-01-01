@@ -146,6 +146,10 @@ watch(() => [action.value.scheduleKind, action.value.runAt, action.value.interva
         <textarea v-model.trim="agent.prompt" rows="3" required />
       </label>
       <label class="sch-check-inline">
+        <input v-model="agent.autoApprove" type="checkbox" />
+        {{ tr('自动允许本次工具请求，不授予永久权限') }}
+      </label>
+      <label class="sch-check-inline">
         <input v-model="action.watch" type="checkbox" @change="action.concurrencyPolicy = 'forbid'" />
         <span>{{ tr('持续关注，仅在发现变化时通知') }}</span>
       </label>

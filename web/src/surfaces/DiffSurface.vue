@@ -14,6 +14,7 @@ const changedFiles = ref<string[]>([])
 const restoreFiles = ref<string[]>([])
 const commitMsg = ref('')
 const previewVersion = ref('')
+const verifiedSnapshot = ref('')
 const busy = ref(false)
 const feedback = ref('')
 const snapMenuOpen = ref(false)
@@ -77,6 +78,7 @@ let request: AbortController | undefined
 let context = 0
 
 async function refresh() {
+  verifiedSnapshot.value = ''
   previewVersion.value = ''
   restoreFiles.value = []
   changedFiles.value = []
@@ -117,6 +119,7 @@ async function refresh() {
     gitStatus.value = status.status
     previewVersion.value = diff.version || ''
     changedFiles.value = diff.files || []
+    if (snap && (snap.beforeOid === snap.afterOid || changedFiles.value.length)) verifiedSnapshot.value = snap.id
     diffLines.value = diff.diff ? String(diff.diff).split('\n') : []
   } catch (e: unknown) {
     if (!ctrl.signal.aborted) feedback.value = extractErrorMessage(e, tr('操作失败'))
@@ -164,11 +167,12 @@ function commitAll() {
 
 function rollbackActive() {
   const targetOid = selected.value?.beforeOid
-  if (!targetOid) return
+  if (!targetOid || selected.value?.id !== verifiedSnapshot.value) return
   const wholeWorkspace = targetOid === selected.value?.afterOid
   if (wholeWorkspace && !window.confirm(tr("恢复整个工作区？将先备份当前文件，再恢复到所选快照。"))) return
   const files = selected.value?.directoryKey ? [...restoreFiles.value] : undefined
   if (files && !files.length) return
+  if (!wholeWorkspace && !window.confirm(tr('确认撤回以下文件在本轮的全部改动？') + '\n' + (files || changedFiles.value).join('\n'))) return
   return runAction('workspace.snapshot.restore', {
     snapshotId: selected.value?.id, targetOid, wholeWorkspace, ...(files ? { files } : {}),
   }, () => files ? tr("已撤回所选文件") : tr("已回滚至 {0}", [targetOid.slice(0, 7)]))
@@ -268,7 +272,7 @@ onBeforeUnmount(() => {
       <div class="diff-inner">
         <div v-if="selected" class="snap-banner">
           <span>{{ selected.directoryKey ? selected.label : tr("回合快照") }} <code class="mono">{{ selected.afterOid?.slice(0, 7) }}</code></span>
-          <button v-if="!isReadOnly" type="button" class="btn btn-outline btn-sm" :disabled="busy || (!!selected.directoryKey && !restoreFiles.length)" @click="rollbackActive">
+          <button v-if="!isReadOnly && verifiedSnapshot === selected.id" type="button" class="btn btn-outline btn-sm" :disabled="busy || (!!selected.directoryKey && !restoreFiles.length)" @click="rollbackActive">
             <RotateCcw :size="12" />
             <span>{{ selected.directoryKey ? tr("撤回所选文件") : selected.beforeOid === selected.afterOid ? tr("恢复整个工作区") : tr("撤回本批") }}</span>
           </button>

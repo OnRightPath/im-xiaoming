@@ -94,6 +94,116 @@ func AtomicWriteReaderInRoot(rootDir, relPath string, r io.Reader, maxBytes int6
 	return atomicWrite(rootDir, relPath, r, maxBytes, perm, nil)
 }
 
+func isLinkUnsupported(err error) bool {
+	return errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.EXDEV) ||
+		errors.Is(err, syscall.ENOSYS)
+}
+
+// AtomicCreateUniqueReaderInRoot streams up to maxBytes from r into a temporary sibling file
+// inside rootDir and links it to initialRelPath or the first unused sibling leaf returned by
+// nextFilename, never overwriting an existing file.
+func AtomicCreateUniqueReaderInRoot(
+	rootDir, initialRelPath string,
+	r io.Reader,
+	maxBytes int64,
+	perm os.FileMode,
+	nextFilename func(attempt int) string,
+) (string, int64, error) {
+	rel, err := sanitizeRelPath(initialRelPath)
+	if err != nil || rel == "." {
+		return "", 0, ErrPathEscape
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return "", 0, err
+	}
+	defer root.Close()
+
+	parent := filepath.Dir(rel)
+	if parent != "." && parent != "" {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return "", 0, err
+		}
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", 0, err
+	}
+	tmpName := ".cb-tmp-" + hex.EncodeToString(rnd[:])
+	tmpRel := tmpName
+	if parent != "." && parent != "" {
+		tmpRel = filepath.Join(parent, tmpName)
+	}
+
+	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return "", 0, err
+	}
+	defer root.Remove(tmpRel)
+
+	src := r
+	if maxBytes > 0 {
+		src = io.LimitReader(r, maxBytes+1)
+	}
+	written, err := io.Copy(f, src)
+	if err != nil {
+		_ = f.Close()
+		return "", 0, err
+	}
+	if maxBytes > 0 && written > maxBytes {
+		_ = f.Close()
+		return "", written, fmt.Errorf("%w (> %d bytes)", ErrFileTooLarge, maxBytes)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return "", 0, err
+	}
+	if err := f.Close(); err != nil {
+		return "", 0, err
+	}
+
+	const maxAttempts = 32
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		cand := rel
+		if attempt > 0 {
+			if nextFilename == nil {
+				return "", 0, os.ErrExist
+			}
+			leaf := strings.TrimSpace(nextFilename(attempt))
+			if leaf == "" || leaf == "." || leaf == ".." || strings.ContainsAny(leaf, `/\`) || strings.ContainsRune(leaf, 0) {
+				return "", 0, ErrPathEscape
+			}
+			if parent != "." && parent != "" {
+				cand = filepath.Join(parent, leaf)
+			} else {
+				cand = leaf
+			}
+		}
+		if err := root.Link(tmpRel, cand); err == nil {
+			return cand, written, nil
+		} else if errors.Is(err, os.ErrExist) {
+			continue
+		} else if isLinkUnsupported(err) {
+			if _, statErr := root.Lstat(cand); statErr == nil {
+				continue
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return "", 0, statErr
+			}
+			if rErr := root.Rename(tmpRel, cand); rErr != nil {
+				return "", 0, rErr
+			}
+			return cand, written, nil
+		} else {
+			return "", 0, err
+		}
+	}
+	return "", 0, os.ErrExist
+}
+
 func FileVersion(data []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }

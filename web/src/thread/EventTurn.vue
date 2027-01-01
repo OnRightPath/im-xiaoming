@@ -2,17 +2,19 @@
 import { turnStopLabel } from '@/kernel/turnStatus'
 import { useUiStore } from '@/stores/uiStore'
 import { t as tr } from '@/i18n'
-import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
-import { Check, Copy, GitBranch, Loader2, Pencil, Quote, RotateCw, Send, Trash2 } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { Check, Copy, FileText, GitBranch, Loader2, Pencil, Quote, RotateCw, Send, Trash2 } from 'lucide-vue-next'
 import AgentIcon from '@/components/AgentIcon.vue'
 import MemberAvatar from '@/components/MemberAvatar.vue'
 import { hasMathDelimiters, renderMathText, renderStreamingMarkdownBlocks } from '@/kernel/markdown'
 import { isAskQuestionTool, resolveToolAskCards, resolveTurnAskCards } from '@/kernel/askQuestion'
 import { computeTurnLayout } from '@/kernel/turnLayout'
+import { isPreviewableImagePath, parseUserUploadedMessage } from '@/kernel/upload'
 import { splitTurnSegments, type WhiteboardData } from '@/kernel/whiteboard'
 import type { TurnView } from '@/kernel/types'
 import { useAuthStore } from '@/stores/auth'
 import { useStudioStore } from '@/stores/studio'
+import { fileRawUrl } from '@/utils/fileRenderers'
 import { extractCleanSelectionText, extractSurroundingContext } from '@/utils/selectionText'
 import { createSelectionCapture } from '@/utils/selectionCapture'
 import { useCopyFeedback } from '@/utils/useCopyFeedback'
@@ -239,9 +241,47 @@ const displayUserText = computed(() => {
   return raw
 })
 
-const userHasMath = computed(() => hasMathDelimiters(displayUserText.value))
+const parsedUserMessage = computed(() =>
+  props.turn.role === 'user' ? parseUserUploadedMessage(displayUserText.value) : { attachments: [], body: '' },
+)
+const userAttachments = computed(() => parsedUserMessage.value.attachments)
+const userBodyText = computed(() => parsedUserMessage.value.body)
+
+const brokenUserThumbs = ref<Set<string>>(new Set())
+watch(
+  () => [props.turn.id, props.turn.content, studio.activeWorkspace?.id, studio.activeOwnerUserId],
+  () => {
+    if (brokenUserThumbs.value.size) brokenUserThumbs.value = new Set()
+  },
+)
+
+function markUserThumbBroken(path: string) {
+  if (brokenUserThumbs.value.has(path)) return
+  const next = new Set(brokenUserThumbs.value)
+  next.add(path)
+  brokenUserThumbs.value = next
+}
+
+function userThumbUrl(path: string): string {
+  if (!isPreviewableImagePath(path) || brokenUserThumbs.value.has(path)) return ''
+  const wsId = studio.activeThread?.workspaceId || studio.activeWorkspace?.id
+  if (!wsId) return ''
+  const ownerUserId = studio.activeWorkspaceOwnerUserId ?? studio.activeOwnerUserId
+  const isThreadOnly = Boolean(
+    studio.activeWorkspace?.threadOnlyShare ||
+    (studio.activeThread?.shareSource === 'thread' && !studio.activeWorkspaceOwnerUserId),
+  )
+  const threadId = isThreadOnly && studio.activeThread?.id ? studio.activeThread.id : undefined
+  return fileRawUrl(wsId, path, ownerUserId, threadId)
+}
+
+const userPreviewableImageCount = computed(() =>
+  userAttachments.value.filter((att) => Boolean(userThumbUrl(att.path))).length,
+)
+
+const userHasMath = computed(() => hasMathDelimiters(userBodyText.value))
 const renderedUserHtml = computed(() =>
-  userHasMath.value ? renderMathText(displayUserText.value) : '',
+  userHasMath.value ? renderMathText(userBodyText.value) : '',
 )
 
 function quoteTurnContent() {
@@ -392,6 +432,48 @@ onBeforeUnmount(() => {
             {{ tr('从这里分支并发送') }}
           </button>
         </div>
+      </div>
+      <div
+        v-else-if="userAttachments.length"
+        class="msg-card user-bubble has-attachments"
+        :class="{ 'peer-bubble': isPeerUserMsg }"
+      >
+        <div class="user-attach-list">
+          <template v-for="att in userAttachments" :key="att.path">
+            <button
+              v-if="userThumbUrl(att.path)"
+              type="button"
+              class="user-thumb-card"
+              :class="{ 'is-single': userPreviewableImageCount === 1 }"
+              :title="att.path"
+              @click="studio.openFile(att.path)"
+            >
+              <span class="user-thumb-frame">
+                <img
+                  :src="userThumbUrl(att.path)"
+                  :alt="att.name"
+                  class="user-thumb-img"
+                  loading="lazy"
+                  decoding="async"
+                  @error="markUserThumbBroken(att.path)"
+                />
+              </span>
+              <span class="user-thumb-name mono">{{ att.name }}</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="user-file-chip"
+              :title="att.path"
+              @click="studio.openFile(att.path)"
+            >
+              <FileText :size="12" class="user-file-ic" />
+              <span class="user-file-name mono">{{ att.name }}</span>
+            </button>
+          </template>
+        </div>
+        <div v-if="userBodyText && userHasMath" class="user-body math-text" v-html="renderedUserHtml" />
+        <div v-else-if="userBodyText" class="user-body">{{ userBodyText }}</div>
       </div>
       <div v-else-if="userHasMath" class="msg-card user-bubble math-text" :class="{ 'peer-bubble': isPeerUserMsg }" v-html="renderedUserHtml" />
       <div v-else class="msg-card user-bubble" :class="{ 'peer-bubble': isPeerUserMsg }">{{ displayUserText }}</div>
@@ -670,6 +752,108 @@ onBeforeUnmount(() => {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.user-bubble.has-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  white-space: normal;
+}
+.user-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.user-attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.user-thumb-card {
+  display: inline-flex;
+  flex-direction: column;
+  width: 116px;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  text-align: left;
+  background: color-mix(in srgb, var(--glass-bg-dialog) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--glass-bubble-border) 88%, transparent);
+  box-shadow: 0 2px 8px -3px rgba(15, 23, 42, 0.14);
+  transition: transform 160ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.user-thumb-card.is-single {
+  width: auto;
+  min-width: 132px;
+  max-width: 240px;
+}
+.user-thumb-card:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent-color) 48%, var(--glass-bubble-border));
+}
+.user-thumb-frame {
+  display: block;
+  width: 100%;
+  height: 78px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink-muted) 10%, transparent);
+}
+.user-thumb-card.is-single .user-thumb-frame {
+  height: auto;
+  max-height: 168px;
+}
+.user-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.user-thumb-card.is-single .user-thumb-img {
+  max-height: 168px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  margin: 0 auto;
+}
+.user-thumb-name {
+  display: block;
+  width: 100%;
+  padding: 4px 7px;
+  font-size: var(--ui-font-meta);
+  line-height: 1.3;
+  color: var(--vibrancy-text-secondary, var(--ink-secondary));
+  border-top: 1px solid color-mix(in srgb, var(--glass-border) 60%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: var(--ui-font-sub);
+  color: var(--vibrancy-text-primary, var(--ink-primary));
+  background: color-mix(in srgb, var(--glass-bg-dialog) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--glass-bubble-border) 88%, transparent);
+  transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.user-file-chip:hover {
+  border-color: color-mix(in srgb, var(--accent-color) 48%, var(--glass-bubble-border));
+  color: var(--accent-color);
+}
+.user-file-ic {
+  color: var(--link-color);
+  flex-shrink: 0;
+}
+.user-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
 }
 
 .turn-assistant {

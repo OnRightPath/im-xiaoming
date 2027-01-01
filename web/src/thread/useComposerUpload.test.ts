@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { effectScope, ref } from 'vue'
 import { expect, it, vi } from 'vitest'
-import { PartialUploadError } from '@/kernel/upload'
+import {
+  buildComposerUploadFilename,
+  isPreviewableImagePath,
+  parseUserUploadedMessage,
+  PartialUploadError,
+} from '@/kernel/upload'
 import { apiPostForm } from '@/kernel/protocol'
 import { useComposerUpload } from './useComposerUpload'
 
@@ -81,4 +86,87 @@ it('forwards ownerUserId in query & FormData for shared workspaces and blocks up
   expect(pasteEv.preventDefault).not.toHaveBeenCalled()
   expect(post).toHaveBeenCalledTimes(1)
   scope.stop()
+})
+
+it('assigns random filenames to uploaded & pasted images and sends unique=1', async () => {
+  const scope = effectScope()
+  const post = vi.mocked(apiPostForm).mockReset()
+  post.mockImplementation(async (_url, form) => {
+    const sent = form.getAll('files') as File[]
+    return {
+      uploaded: sent.map((f) => ({ name: f.name, path: `uploads/${f.name}`, size: f.size })),
+    }
+  })
+
+  const upload = scope.run(() => useComposerUpload({
+    getWorkspaceId: () => 'ws-1',
+    onError: vi.fn(),
+  }))!
+
+  const shotA = new File(['aaa'], 'image.png', { type: 'image/png' })
+  const shotB = new File(['bbb'], 'image.png', { type: 'image/png' })
+  await upload.handleUploadFiles([shotA, shotB])
+
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(post.mock.calls[0][0]).toContain('unique=1')
+  const form1 = post.mock.calls[0][1] as FormData
+  expect(form1.get('unique')).toBe('1')
+  const sent1 = form1.getAll('files') as File[]
+  expect(sent1).toHaveLength(2)
+  expect(sent1[0].name).toMatch(/^img-[0-9a-f]{8}\.png$/)
+  expect(sent1[1].name).toMatch(/^img-[0-9a-f]{8}\.png$/)
+  expect(sent1[0].name).not.toBe(sent1[1].name)
+
+  // Clipboard paste via DataTransfer.items fallback (when clipboardData.files is empty)
+  const itemImg = new File(['ccc'], '', { type: 'image/webp' })
+  const pasteEv = {
+    clipboardData: {
+      files: [],
+      items: [{ kind: 'file', getAsFile: () => itemImg }],
+    },
+    preventDefault: vi.fn(),
+  } as unknown as ClipboardEvent
+  upload.onPaste(pasteEv)
+  expect(pasteEv.preventDefault).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  const sent2 = (post.mock.calls[1][1] as FormData).getAll('files') as File[]
+  expect(sent2[0].name).toMatch(/^img-[0-9a-f]{8}\.webp$/)
+  expect(upload.uploadedFiles.value).toHaveLength(3)
+  scope.stop()
+})
+
+it('parses upload blocks from user messages and builds safe image filenames', () => {
+  expect(buildComposerUploadFilename({ name: 'report.pdf', type: 'application/pdf' }, () => 'a1b2c3d4')).toBe('report.pdf')
+  expect(buildComposerUploadFilename({ name: 'image.png', type: 'image/png' }, () => 'a1b2c3d4')).toBe('img-a1b2c3d4.png')
+  expect(buildComposerUploadFilename({ name: 'PHOTO.JPG', type: '' }, () => 'deadbeef')).toBe('img-deadbeef.jpg')
+  expect(buildComposerUploadFilename({ name: '', type: 'image/jpeg; charset=binary' }, () => '00112233')).toBe('img-00112233.jpg')
+
+  expect(isPreviewableImagePath('uploads/img-a1b2c3d4.png')).toBe(true)
+  expect(isPreviewableImagePath('uploads/icon.svg')).toBe(false)
+  expect(isPreviewableImagePath('uploads/spec.pdf')).toBe(false)
+
+  expect(parseUserUploadedMessage('[已上传文件]\n- `uploads/img-a1b2c3d4.png`\n- `uploads/spec.pdf`\n\n帮我看看')).toEqual({
+    attachments: [
+      { path: 'uploads/img-a1b2c3d4.png', name: 'img-a1b2c3d4.png', isImage: true },
+      { path: 'uploads/spec.pdf', name: 'spec.pdf', isImage: false },
+    ],
+    body: '帮我看看',
+  })
+
+  expect(parseUserUploadedMessage('/review\n\n请查看我刚上传的文件：\n- `uploads/img-12345678.webp`')).toEqual({
+    attachments: [
+      { path: 'uploads/img-12345678.webp', name: 'img-12345678.webp', isImage: true },
+    ],
+    body: '/review',
+  })
+
+  // Header without valid bullets or unsafe traversal paths stays plain text
+  expect(parseUserUploadedMessage('[已上传文件]\n没有列表项')).toEqual({
+    attachments: [],
+    body: '[已上传文件]\n没有列表项',
+  })
+  expect(parseUserUploadedMessage('[Uploaded files]\n- `../etc/passwd`\n- `javascript:alert(1)`\n\nhi')).toEqual({
+    attachments: [],
+    body: '[Uploaded files]\n- `../etc/passwd`\n- `javascript:alert(1)`\n\nhi',
+  })
 })

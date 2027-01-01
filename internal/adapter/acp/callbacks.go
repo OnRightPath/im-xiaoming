@@ -230,22 +230,20 @@ func (c *connClient) RequestPermission(ctx context.Context, req sdk.RequestPermi
 	if c.noHostTools || (c.agent.IsIsolated() && (t == nil || t.req.Profile != actor.ProfileChat)) {
 		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
+
 	if t != nil && t.req.Profile == actor.ProfileChat {
-		var always sdk.PermissionOptionId
-		for _, opt := range req.Options {
-			if opt.Kind == sdk.PermissionOptionKindAllowAlways {
-				always = opt.OptionId
-			}
-			if opt.Kind == sdk.PermissionOptionKindAllowOnce && opt.OptionId != "" {
-				return sdk.RequestPermissionResponse{
-					Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId}},
-				}, nil
+		if t.req.AutoApprove {
+			for _, opt := range req.Options {
+				if opt.Kind == sdk.PermissionOptionKindAllowOnce && opt.OptionId != "" {
+					return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId}}}, nil
+				}
 			}
 		}
-		if always != "" {
-			return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: always}}}, nil
+		// Legacy jobs have no interactive approval surface. Agenda and chat
+		// can display the options, including persistent choices, to the user.
+		if (t.req.Background && t.req.Scope.OwnerKind != "agenda") || c.adapter == nil || c.adapter.policy == nil {
+			return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 		}
-		return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{Cancelled: &sdk.RequestPermissionOutcomeCancelled{}}}, nil
 	}
 
 	reqID := uuid.NewString()

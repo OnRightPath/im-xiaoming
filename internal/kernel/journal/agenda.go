@@ -1,7 +1,9 @@
 package journal
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"im-xiaoming/internal/kernel/agenda"
 )
@@ -74,4 +76,40 @@ func (engine *Engine) AgendaHistory(userID int64, itemID string, before uint64) 
 		}
 	}
 	return runs, 0, rows.Err()
+}
+
+// AgendaRetrySource checks durable history, including attempts that have
+// rolled out of the bounded projection. The caller commits with AppendAtSeq.
+func (engine *Engine) AgendaRetrySource(userID int64, itemID, runID string) (*agenda.Run, error) {
+	log, err := engine.acquireLog(userID)
+	if err != nil {
+		return nil, err
+	}
+	defer engine.releaseLog(log)
+	var payload []byte
+	err = log.db.QueryRow(`WITH previous AS (
+ SELECT payload_json AS body FROM events WHERE kind='agenda.run.finished'
+ AND json_extract(payload_json,'$.run.itemId')=? AND json_extract(payload_json,'$.run.id')=?
+ ORDER BY seq DESC LIMIT 1
+ )
+ SELECT body FROM previous WHERE NOT EXISTS (
+ SELECT 1 FROM events WHERE kind IN ('agenda.run.claimed','agenda.run.finished')
+ AND json_extract(payload_json,'$.run.itemId')=?
+ AND json_extract(payload_json,'$.run.key')=json_extract(body,'$.run.key')
+ AND json_extract(payload_json,'$.run.attempt')>json_extract(body,'$.run.attempt')
+ )`, itemID, runID, itemID).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var fact agenda.Fact
+	if err := json.Unmarshal(payload, &fact); err != nil {
+		return nil, err
+	}
+	if run := fact.Run; run != nil && (run.Status == "failed" || run.Status == "cancelled" || run.Status == "uncertain") {
+		return run, nil
+	}
+	return nil, nil
 }

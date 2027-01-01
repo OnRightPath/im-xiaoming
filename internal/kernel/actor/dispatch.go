@@ -450,6 +450,9 @@ func (r *Runtime) runSingleActor(
 	defer cancelStream()
 	stream := newTurnStream(log, r.policy, cancelStream)
 	scope, _ := ctx.Value(scopeContextKey{}).(ExecutionScope)
+	autoApprove, background := ctx.Value(backgroundRunKey{}).(bool)
+	background = background || scope.RunID != ""
+	autoApprove = !background || autoApprove
 	if guest != nil {
 		last := ""
 		guest.Progress = func(phase string) {
@@ -465,7 +468,7 @@ func (r *Runtime) runSingleActor(
 		SharedWorkspaceWritable: writable,
 		WorkspaceID:             th.WorkspaceID,
 		PeerGuide:               formatAgentCollaborationGuide(ag.ID, callablePeers),
-		Background:              ctx.Value(backgroundRunKey{}) == true || scope.RunID != "",
+		Background:              background,
 		Scope:                   scope,
 		IsolationRevision:       isolationRevision,
 		Guest:                   guest,
@@ -479,14 +482,15 @@ func (r *Runtime) runSingleActor(
 		Prompt:                  prompts.current,
 		FreshSessionPrompt:      prompts.fresh,
 		buildFresh:              prompts.buildFresh,
-		PermissionProfile:       sandbox.Automatic, AutoApprove: true,
-		Mode:           th.Mode,
-		Model:          modelName,
-		ThinkingEffort: effort,
-		FastMode:       fastMode,
+		PermissionProfile:       sandbox.Automatic,
+		AutoApprove:             autoApprove,
+		Mode:                    th.Mode,
+		Model:                   modelName,
+		ThinkingEffort:          effort,
+		FastMode:                fastMode,
 		OnEvent: func(ev StreamEvent) {
 			stream.onEvent(ev)
-			if ev.Type == "permission_request" && streamCtx.Err() == nil && r.policy != nil {
+			if autoApprove && ev.Type == "permission_request" && streamCtx.Err() == nil && r.policy != nil {
 				data, _ := ev.Data.(map[string]any)
 				id, _ := data["requestId"].(string)
 				options, _ := data["options"].([]map[string]any)
@@ -638,18 +642,14 @@ func (r *Runtime) ApprovePendingToolsForOwner(ownerUserID int64, actorTC *tenant
 }
 
 func automaticToolOption(options []map[string]any) string {
-	var always string
 	for _, opt := range options {
 		id, _ := opt["optionId"].(string)
 		if id == "" {
 			continue
 		}
-		switch opt["kind"] {
-		case "allow_once":
+		if opt["kind"] == "allow_once" {
 			return id
-		case "allow_always":
-			always = id
 		}
 	}
-	return always
+	return ""
 }

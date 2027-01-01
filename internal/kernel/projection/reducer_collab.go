@@ -83,6 +83,7 @@ func (s *TenantState) applyScratchCreatedLocked(ev journal.Event) {
 		sc.Status = "open"
 	}
 	sc.CreatedAt = ev.Timestamp
+	sc.Version = ev.Seq
 	sc.UpdatedAt = ev.Timestamp
 	if s.Scratches == nil {
 		s.Scratches = make(map[string]*ScratchView)
@@ -116,6 +117,7 @@ func (s *TenantState) applyScratchUpdatedLocked(ev journal.Event) {
 		if p.Tags != nil {
 			sc.Tags = append([]string(nil), p.Tags...)
 		}
+		sc.Version = ev.Seq
 		sc.UpdatedAt = ev.Timestamp
 	}
 }

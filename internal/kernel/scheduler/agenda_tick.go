@@ -153,14 +153,17 @@ func advanceDue(item agenda.Item, action *agenda.Action, due store.AgendaDue, ru
 	return nil
 }
 
-func prepareManualRun(state agenda.State, item agenda.Item, cmd agenda.Command, run *agenda.Run) error {
+func (s *Service) prepareManualRun(userID int64, state agenda.State, item agenda.Item, cmd agenda.Command, run *agenda.Run) error {
 	if cmd.Version != item.Version {
 		return agenda.ErrConflict
 	}
 	if cmd.RunID == "" {
 		return nil
 	}
-	previous := state.FindRun(item.ID, cmd.RunID)
+	previous, err := s.journal.AgendaRetrySource(userID, item.ID, cmd.RunID)
+	if err != nil {
+		return err
+	}
 	if previous == nil || previous.ActionID != run.ActionID || !item.CurrentRun(previous) {
 		return agenda.ErrConflict
 	}
@@ -208,7 +211,7 @@ func (s *Service) claimAgenda(tc *tenant.Context, cmd agenda.Command, due *store
 			if err := advanceDue(item, action, *due, &run, state.Consumed, s.agendaBootTime); err != nil {
 				return "", agenda.Fact{}, err
 			}
-		} else if err := prepareManualRun(state, item, cmd, &run); err != nil {
+		} else if err := s.prepareManualRun(tc.UserID, state, item, cmd, &run); err != nil {
 			return "", agenda.Fact{}, err
 		}
 		for _, prior := range state.Runs[item.ID] {

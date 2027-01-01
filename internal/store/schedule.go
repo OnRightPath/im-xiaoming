@@ -52,7 +52,7 @@ type AgentTurnPayload struct {
 	Prompt            string `json:"prompt"`
 	SessionMode       string `json:"sessionMode,omitempty"`       // new_thread | reuse
 	ThreadID          string `json:"threadId,omitempty"`          // bound thread when sessionMode == reuse
-	AutoApprove       bool   `json:"autoApprove,omitempty"`       // true: auto-approve tools; false: deny interactive approvals
+	AutoApprove       bool   `json:"autoApprove,omitempty"`       // true permits allow_once only; otherwise require approval or deny
 	KeepRecentThreads int    `json:"keepRecentThreads,omitempty"` // auto-archive older scheduled threads beyond N
 }
 

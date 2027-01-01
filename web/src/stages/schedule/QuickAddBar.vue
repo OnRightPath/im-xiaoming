@@ -92,6 +92,12 @@ const showPreview = computed(() =>
 watch(() => props.seed, seed => {
   if (!seed) return
   const draft = newItem(seed)
+  if (seed.source?.kind === 'agenda' && seed.source.ref === 'slash') {
+    resetFields()
+    text.value = seed.text || ''
+    void nextTick(() => inputEl.value?.focus())
+    return
+  }
   text.value = draft.title || seed.text || ''
   const slot = draft.schedule.slot
   const primary = slot.start || slot.due || ''
@@ -108,7 +114,7 @@ function closePopovers() {
   prioMenuOpen.value = false
 }
 
-function resetForm() {
+function resetFields() {
   text.value = ''
   manualDate.value = ''
   manualTime.value = ''
@@ -117,6 +123,10 @@ function resetForm() {
   manualRemind.value = null
   aiMode.value = false
   closePopovers()
+}
+
+function resetForm() {
+  resetFields()
   if (props.seed) emit('clearSeed')
 }
 
@@ -130,7 +140,7 @@ function submit() {
   }
 
   let item: AgendaItem
-  if (props.seed) {
+  if (props.seed && !(props.seed.source?.kind === 'agenda' && props.seed.source.ref === 'slash')) {
     item = newItem(props.seed)
     const p = parsed.value
     item.title = (p?.title || raw).slice(0, 240)
@@ -308,7 +318,7 @@ defineExpose({ focus: () => inputEl.value?.focus() })
 
       <div v-if="showPreview" class="sch-nlp-bar">
         <span v-if="seed" class="sch-chip accent">
-          {{ tr('来自草稿') }}
+          {{ seed.source?.ref === 'slash' ? tr('个人日程 · 待确认') : tr('来自草稿') }}
           <button type="button" class="sch-chip-x" :aria-label="tr('取消')" @click="resetForm"><X :size="11" /></button>
         </span>
         <span v-if="aiMode" class="sch-chip ai">

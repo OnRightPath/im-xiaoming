@@ -243,6 +243,9 @@ func Build(cfg config.Config) (*Container, error) {
 	srv.InitShareHub(shareIdx)
 	addCleanup(func() { srv.CloseShareHub() })
 	for _, user := range users {
+		if err := j.RecoverUsage(user.ID); err != nil {
+			slog.Warn("usage recovery pending", "owner", user.ID, "err", err)
+		}
 		if user.Disabled {
 			continue
 		}
@@ -306,6 +309,9 @@ func startIdleReaper(stopCh <-chan struct{}, doneCh chan<- struct{}, ctrl *store
 					if curTTL := acpAdapter.IdleTTL(); curTTL > 0 {
 						acpAdapter.EvictIdle(curTTL)
 					}
+				}
+				if j != nil {
+					j.RetryPendingUsage()
 				}
 				if j != nil && journalTTL > 0 {
 					j.EvictIdle(journalTTL)

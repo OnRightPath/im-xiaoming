@@ -287,6 +287,149 @@ func TestTransport_WorkspaceCreateFolderAndUpload(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "first", string(data))
 	})
+
+	t.Run("unique=1 assigns random image names and avoids overwriting across batches", func(t *testing.T) {
+		uploadUnique := func(files []struct {
+			name string
+			body string
+		}) (int, []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+			Size int64  `json:"size"`
+		}) {
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			require.NoError(t, mw.WriteField("workspaceId", wsID))
+			require.NoError(t, mw.WriteField("dir", "uploads"))
+			require.NoError(t, mw.WriteField("unique", "1"))
+			for _, f := range files {
+				part, err := mw.CreateFormFile("files", f.name)
+				require.NoError(t, err)
+				_, err = io.WriteString(part, f.body)
+				require.NoError(t, err)
+			}
+			require.NoError(t, mw.Close())
+			req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/workspace/upload?workspaceId="+wsID+"&dir=uploads&unique=1", &body)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer "+loginRes.Token)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			var out struct {
+				OK       bool `json:"ok"`
+				Uploaded []struct {
+					Name string `json:"name"`
+					Path string `json:"path"`
+					Size int64  `json:"size"`
+				} `json:"uploaded"`
+			}
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+			return resp.StatusCode, out.Uploaded
+		}
+
+		// Same-batch duplicate clipboard images both succeed with distinct random names.
+		status, firstBatch := uploadUnique([]struct {
+			name string
+			body string
+		}{
+			{name: "image.png", body: "png-one"},
+			{name: "image.png", body: "png-two"},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, firstBatch, 2)
+		require.NotEqual(t, firstBatch[0].Path, firstBatch[1].Path)
+		for _, item := range firstBatch {
+			require.True(t, strings.HasPrefix(item.Name, "img-"), "expected random img- prefix, got %q", item.Name)
+			require.True(t, strings.HasSuffix(item.Name, ".png"))
+			require.Equal(t, "uploads/"+item.Name, item.Path)
+		}
+
+		// Subsequent upload of image.png gets a third distinct random name without overwriting earlier images.
+		status, secondBatch := uploadUnique([]struct {
+			name string
+			body string
+		}{
+			{name: "image.png", body: "png-three"},
+		})
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, secondBatch, 1)
+		require.NotEqual(t, firstBatch[0].Path, secondBatch[0].Path)
+		require.NotEqual(t, firstBatch[1].Path, secondBatch[0].Path)
+
+		got1, err := os.ReadFile(filepath.Join(expectedWsPath, filepath.FromSlash(firstBatch[0].Path)))
+		require.NoError(t, err)
+		require.Equal(t, "png-one", string(got1))
+		got2, err := os.ReadFile(filepath.Join(expectedWsPath, filepath.FromSlash(firstBatch[1].Path)))
+		require.NoError(t, err)
+		require.Equal(t, "png-two", string(got2))
+		got3, err := os.ReadFile(filepath.Join(expectedWsPath, filepath.FromSlash(secondBatch[0].Path)))
+		require.NoError(t, err)
+		require.Equal(t, "png-three", string(got3))
+
+		// Pre-randomized image name is preserved when free, and re-randomized on disk collision.
+		status, fixed1 := uploadUnique([]struct {
+			name string
+			body string
+		}{{name: "img-deadbeef.png", body: "fixed-a"}})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "uploads/img-deadbeef.png", fixed1[0].Path)
+
+		status, fixed2 := uploadUnique([]struct {
+			name string
+			body string
+		}{{name: "img-deadbeef.png", body: "fixed-b"}})
+		require.Equal(t, http.StatusOK, status)
+		require.NotEqual(t, "uploads/img-deadbeef.png", fixed2[0].Path)
+		require.True(t, strings.HasPrefix(fixed2[0].Name, "img-"))
+		gotFixedA, err := os.ReadFile(filepath.Join(expectedWsPath, "uploads", "img-deadbeef.png"))
+		require.NoError(t, err)
+		require.Equal(t, "fixed-a", string(gotFixedA))
+		gotFixedB, err := os.ReadFile(filepath.Join(expectedWsPath, filepath.FromSlash(fixed2[0].Path)))
+		require.NoError(t, err)
+		require.Equal(t, "fixed-b", string(gotFixedB))
+
+		// Non-image files keep original name on first upload and append random suffix on collision.
+		status, txt1 := uploadUnique([]struct {
+			name string
+			body string
+		}{{name: "notes.txt", body: "v1"}})
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "uploads/notes.txt", txt1[0].Path)
+
+		status, txt2 := uploadUnique([]struct {
+			name string
+			body string
+		}{{name: "notes.txt", body: "v2"}})
+		require.Equal(t, http.StatusOK, status)
+		require.NotEqual(t, "uploads/notes.txt", txt2[0].Path)
+		require.True(t, strings.HasPrefix(txt2[0].Name, "notes-"))
+		require.True(t, strings.HasSuffix(txt2[0].Name, ".txt"))
+		gotV1, err := os.ReadFile(filepath.Join(expectedWsPath, "uploads", "notes.txt"))
+		require.NoError(t, err)
+		require.Equal(t, "v1", string(gotV1))
+		gotV2, err := os.ReadFile(filepath.Join(expectedWsPath, filepath.FromSlash(txt2[0].Path)))
+		require.NoError(t, err)
+		require.Equal(t, "v2", string(gotV2))
+
+		// Conflicting late unique field after file part must be rejected cleanly.
+		var lateBuf bytes.Buffer
+		lateMw := multipart.NewWriter(&lateBuf)
+		lp, err := lateMw.CreateFormFile("files", "late-check.txt")
+		require.NoError(t, err)
+		_, err = io.WriteString(lp, "ok")
+		require.NoError(t, err)
+		require.NoError(t, lateMw.WriteField("unique", "0"))
+		require.NoError(t, lateMw.Close())
+		lateReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/workspace/upload?workspaceId="+wsID+"&dir=uploads&unique=1", &lateBuf)
+		require.NoError(t, err)
+		lateReq.Header.Set("Authorization", "Bearer "+loginRes.Token)
+		lateReq.Header.Set("Content-Type", lateMw.FormDataContentType())
+		lateResp, err := http.DefaultClient.Do(lateReq)
+		require.NoError(t, err)
+		_ = lateResp.Body.Close()
+		require.Equal(t, http.StatusBadRequest, lateResp.StatusCode)
+	})
 }
 
 // [T-20] Reconnecting to /api/stream with afterSeq ahead of snapshotSeq must emit EventControlResync

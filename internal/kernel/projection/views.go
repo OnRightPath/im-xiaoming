@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	maxRetainedSnapshots  = 100
 	maxSlimToolTitleRunes = 240
 	maxSlimThinkingBytes  = 4096
 	maxSlimSnapshotFiles  = 20
@@ -525,6 +524,7 @@ func (a *AnchorView) clone() *AnchorView {
 }
 
 type ScratchView struct {
+	Version     uint64    `json:"version"`
 	ID          string    `json:"id"`
 	WorkspaceID string    `json:"workspaceId,omitempty"`
 	Title       string    `json:"title,omitempty"`

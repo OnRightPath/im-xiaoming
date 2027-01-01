@@ -130,6 +130,7 @@ func (s *Server) registerRoutes() {
 
 	// Single Typed Command Bus, File Upload, & Ephemeral /btw SSE
 	s.mux.HandleFunc("/api/cmd", s.auth.RequireAuth(s.HandleCommand))
+	s.mux.HandleFunc("/api/workspace/text", s.auth.RequireAuth(s.HandleSaveText))
 	s.mux.HandleFunc("/api/workspace/upload", s.auth.RequireAuth(s.HandleWorkspaceUpload))
 	s.mux.HandleFunc("/api/remote/manage", s.auth.RequireAuth(s.manageRemote))
 	s.mux.HandleFunc("/api/remote/exchange", s.exchangeRemote)
