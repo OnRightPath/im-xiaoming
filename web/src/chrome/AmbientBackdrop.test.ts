@@ -363,4 +363,21 @@ describe('AmbientBackdrop radial conversation-switch wave & secondary resonance'
       outside.remove()
     }
   })
+
+  it('keeps bottom-left night aurora bounded and static on mobile/touch to prevent GPU flicker', async () => {
+    const fsMod: any = await import(/* @vite-ignore */ `${'node:'}fs`)
+    const urlMod: any = await import(/* @vite-ignore */ `${'node:'}url`)
+    const pathMod: any = await import(/* @vite-ignore */ `${'node:'}path`)
+    const srcDir = pathMod.resolve(pathMod.dirname(urlMod.fileURLToPath(import.meta.url)), '..')
+    const nightCss = fsMod.readFileSync(pathMod.join(srcDir, 'chrome/ambient/night.css'), 'utf8') as string
+    const ambientCss = fsMod.readFileSync(pathMod.join(srcDir, 'styles/ambient.css'), 'utf8') as string
+
+    expect(ambientCss).not.toMatch(/\.night-aurora-svg\s*\{[^}]*overflow:\s*visible/)
+    expect(ambientCss).not.toMatch(/\.night-aurora-wave-a\s+\.(?:idle|run)-layer\s*\{[^}]*stroke:\s*url\(/)
+    expect(nightCss).toMatch(/\.night-aurora-svg\s*\{[^}]*overflow:\s*hidden/)
+    expect(nightCss).not.toMatch(/@keyframes\s+(?:auroraSway[AB]|switchAuroraBreath)\s*\{[^}]*scaleY\(/)
+    expect(nightCss).toMatch(
+      /@media\s*\(max-width:\s*768px\),\s*\(hover:\s*none\)\s*and\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.night-aurora-wave-a[\s\S]*?\.night-aurora-wave-b[\s\S]*?animation:\s*none;/,
+    )
+  })
 })

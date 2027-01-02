@@ -166,7 +166,7 @@ defineExpose({
 
       <g ref="nightAuroraBEl" class="night-aurora-wave-b">
         <path
-          d="M -20 156 C 168 68, 348 192, 544 276 C 688 338, 800 430, 920 535"
+          d="M -60 175 C 148 76, 344 192, 544 276 C 688 338, 800 430, 920 535"
           fill="none"
           stroke="rgba(162, 188, 252, 0.20)"
           stroke-width="34"
@@ -174,7 +174,7 @@ defineExpose({
           class="idle-layer"
         />
         <path
-          d="M -20 156 C 168 68, 348 192, 544 276 C 688 338, 800 430, 920 535"
+          d="M -60 175 C 148 76, 344 192, 544 276 C 688 338, 800 430, 920 535"
           fill="none"
           stroke="url(#cb-night-aurora-run-b)"
           stroke-width="44"

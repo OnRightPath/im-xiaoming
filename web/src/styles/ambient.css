@@ -186,9 +186,6 @@ html #app {
   .running .sky-map {
     opacity: 0.58;
   }
-  .night-aurora-svg {
-    overflow: visible;
-  }
   #cb-night-aurora-idle stop:nth-child(1) {
     stop-color: rgba(66, 219, 212, 0.24);
   }
@@ -209,11 +206,11 @@ html #app {
     stroke-width: 24px;
   }
   .night-aurora-wave-a .idle-layer {
-    stroke: url(#cb-aurora-switch-glow);
+    stroke: rgba(128, 196, 248, 0.22);
     stroke-width: 1.3px;
   }
   .night-aurora-wave-a .run-layer {
-    stroke: url(#cb-aurora-switch-glow);
+    stroke: rgba(148, 196, 250, 0.28);
     stroke-width: 1.6px;
   }
   .orbit-svg > .night-orbit-pose .night-dial-rotor > circle {

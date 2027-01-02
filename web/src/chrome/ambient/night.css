@@ -56,20 +56,16 @@
 }
 
 .switch-aurora-breath {
-  transform-box: view-box;
-  transform-origin: 20% 100%;
   animation: switchAuroraBreath 780ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes switchAuroraBreath {
   0% {
-    transform: translate(-12px, 8px) scaleY(0.94);
     opacity: 0;
   }
   32% {
     opacity: 0.88;
   }
   100% {
-    transform: translate(16px, -6px) scaleY(1.07);
     opacity: 0;
   }
 }
@@ -84,27 +80,25 @@
   width: min(940px, 84vw);
   height: min(520px, 60vh);
   display: block;
-  transform-origin: 0% 0%;
+  overflow: hidden;
+  contain: layout paint style;
+  transform: translateZ(0);
 }
 .night-aurora-wave-a {
-  transform-box: view-box;
-  transform-origin: 20% 100%;
   animation: auroraSwayA 7.6s ease-in-out infinite alternate;
   animation-play-state: var(--ambient-night-play, paused);
 }
 .night-aurora-wave-b {
-  transform-box: view-box;
-  transform-origin: 35% 100%;
   animation: auroraSwayB 9.8s ease-in-out infinite alternate;
   animation-play-state: var(--ambient-night-play, paused);
 }
 @keyframes auroraSwayA {
-  0% { transform: translate(-16px, 10px) scaleY(0.95); }
-  100% { transform: translate(24px, -12px) scaleY(1.07); }
+  0% { transform: translate(-14px, 8px); }
+  100% { transform: translate(20px, -10px); }
 }
 @keyframes auroraSwayB {
-  0% { transform: translate(20px, -8px) scaleY(1.06); }
-  100% { transform: translate(-22px, 10px) scaleY(0.93); }
+  0% { transform: translate(16px, -6px); }
+  100% { transform: translate(-18px, 8px); }
 }
 
 .aurora-pillar {
@@ -276,6 +270,18 @@
 @keyframes beaconPulse {
   0%, 100% { opacity: 0.22; }
   50% { opacity: 1; }
+}
+
+/* Mobile / touch GPUs (Android WebView, Chrome Mobile, GeckoView) flicker when
+   continuously re-rasterizing animated SVG paths directly under the composer's
+   backdrop-filter; keep the bottom-left aurora calm and static there. */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .night-aurora-wave-a,
+  .night-aurora-wave-b,
+  .aurora-pillar,
+  .ambient-backdrop.motion-active .aurora-pillar {
+    animation: none;
+  }
 }
 
 @media (max-width: 768px) {
